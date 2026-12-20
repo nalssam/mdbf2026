@@ -30,6 +30,7 @@
     let subscribed = false;
 
     // 로컬 월드 diff 누적 (늦게 온 참가자 동기화용)
+    const SYNC_CHUNK = 1500; // world:sync 한 메시지에 담는 변경 칸 수
     const worldDiffs = {};
     function foldDiff(key, d) {
       if (d && d.removed) worldDiffs[key] = { removed: true };
@@ -130,7 +131,11 @@
         case 'sync:req':
           // 새 참가자 요청 — 대표 응답자만 지형/퀴즈를 개별 전송
           if (payload.id !== myId && amPrimaryResponder()) {
-            if (Object.keys(worldDiffs).length) bsend('world:sync', { to: payload.id, diffs: worldDiffs });
+            // 땅을 캘 수 있게 되어 변경 칸이 많아질 수 있다 — 메시지 크기 한도를 넘지 않게 나눠 보낸다
+            const entries = Object.entries(worldDiffs);
+            for (let i = 0; i < entries.length; i += SYNC_CHUNK) {
+              bsend('world:sync', { to: payload.id, diffs: Object.fromEntries(entries.slice(i, i + SYNC_CHUNK)) });
+            }
           }
           // 진행 중 퀴즈는 교사가 보관 — 교사면 재전송
           if (isTeacher && currentQuiz && payload.id !== myId) bsend('quiz:launched', { quiz: currentQuiz });
