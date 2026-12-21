@@ -126,6 +126,8 @@
       animation: bq-spin 1.1s ease-in-out infinite;
     }
     @keyframes bq-spin { 50% { transform: rotate(180deg) scale(0.82); } 100% { transform: rotate(360deg); } }
+    #loading-overlay.failed .cube { animation: none; background: #c9c2b4; }
+    #loading-overlay.failed #loading-msg { max-width: 320px; line-height: 1.5; padding: 0 16px; }
     #loading-msg {
       font-family: var(--font-pixel); font-size: 15px; color: #fff;
       text-shadow: 2px 2px 0 rgba(0,0,0,.45); text-align: center;
@@ -200,6 +202,7 @@
   <div id="loading-overlay">
     <div class="cube"></div>
     <div id="loading-msg">월드를 만드는 중...</div>
+    <button id="loading-retry" class="btn grass" hidden>🔄 다시 시도</button>
   </div>
 
   <!-- HUD -->
@@ -369,6 +372,18 @@
     });
   })();
   </script>
-  <script type="module" src="js/game/main.js"></script>
+  <script>
+  // 게임을 시작하지 못하면 로딩 화면에 멈춰 있지 않고 알려준다 (파일 누락·네트워크 끊김·3D 미지원 기기)
+  function bqBootFailed(msg) {
+    var ov = document.getElementById("loading-overlay");
+    ov.classList.remove("hidden");
+    ov.classList.add("failed");
+    document.getElementById("loading-msg").textContent = msg;
+    var retry = document.getElementById("loading-retry");
+    retry.hidden = false;
+    retry.onclick = function () { location.reload(); };
+  }
+  </script>
+  <script type="module" src="js/game/main.js" onerror="bqBootFailed('⚠️ 게임 파일을 불러오지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.')"></script>
 </body>
 </html>

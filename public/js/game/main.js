@@ -1076,16 +1076,23 @@ function startGame(data) {
 
 // ---------- 부팅 ----------
 (async () => {
+  let data;
   for (let attempt = 0; ; attempt++) {
     try {
-      const data = await fetchState();
-      if (!data) return; // 세션 무효 — 리다이렉트 중
-      startGame(data);
-      return;
+      data = await fetchState();
+      break;
     } catch {
       // 일시적 네트워크 오류 — 세션을 지우지 않고 재시도
       $('loading-msg').textContent = '📡 서버 연결 중...';
       await new Promise((r) => setTimeout(r, Math.min(3000, 500 * (attempt + 1))));
     }
+  }
+  if (!data) return; // 세션 무효 — 리다이렉트 중
+  try {
+    startGame(data);
+  } catch (err) {
+    // 월드 생성 실패(3D 미지원 기기 등)는 다시 시도해도 같으므로 재시도하지 않고 알린다
+    console.error(err);
+    window.bqBootFailed('⚠️ 3D 월드를 만들지 못했어요. 다시 시도해도 안 되면 다른 브라우저나 기기로 접속해 주세요.');
   }
 })();
