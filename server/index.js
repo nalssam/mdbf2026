@@ -734,7 +734,7 @@ app.use((err, req, res, next) => {
 
 // 3D 월드 상태(블록 변경분)는 학급별 메모리로만 유지한다 — 서버 재시작 시 지형 리셋.
 const worlds = new Map(); // classId → { diffs, diffCount, players: Map<studentId, {id,name,avatar,hat,pet}> }
-const MAX_WORLD_DIFFS = 20000;
+const MAX_WORLD_DIFFS = 40000; // 땅을 캘 수 있게 되어 변경 칸이 늘었다
 const PLACEABLE_TYPES = new Set(['plank', 'brick', 'wood', 'leaf', 'crate', 'sand', 'snow', 'ice', 'glass', 'gold', 'tramp', 'fan']);
 const WORLD_R = 72; // 클라이언트 엔진과 동일한 아레나 반경
 
@@ -750,10 +750,12 @@ function validKey(key) {
   return typeof key === 'string' && key.length <= 20 && /^-?\d+,-?\d+,-?\d+$/.test(key);
 }
 
-// 바닥/외곽 벽은 어떤 경로로도 파괴 불가 (조작된 클라이언트 방어)
+// 기반암(세계 바닥)/외곽 벽은 어떤 경로로도 파괴 불가 (조작된 클라이언트 방어)
+// 지표(y=0)와 그 아래 흙·암반층(y=-1..-5)은 캘 수 있다 — 클라이언트 엔진의 WORLD_Y_MIN(-6)과 같은 값
+const WORLD_Y_MIN = -6;
 function isProtectedCell(key) {
   const [x, y, z] = key.split(',').map(Number);
-  if (y <= 0) return true;
+  if (y <= WORLD_Y_MIN) return true;
   if (y <= 2 && (Math.abs(x) >= WORLD_R || Math.abs(z) >= WORLD_R)) return true;
   return false;
 }
@@ -768,7 +770,7 @@ function setDiff(world, key, value) {
 }
 
 // 초당 이벤트 상한 (플러딩 방어) — 초과분은 조용히 버린다
-const RATE_LIMITS = { 'p:move': 20, 'p:shoot': 6, 'w:break': 15, 'w:place': 15, 'w:bomb': 3, 'p:style': 2, 'p:emote': 2, join: 5 };
+const RATE_LIMITS = { 'p:move': 20, 'p:shoot': 6, 'w:break': 15, 'w:place': 15, 'w:bomb': 12, 'p:style': 2, 'p:emote': 2, join: 5 };
 function allowRate(socket, evt) {
   const now = Math.floor(Date.now() / 1000);
   let rl = socket.data && socket.data.rl;
@@ -883,7 +885,7 @@ io.on('connection', (socket) => {
     socket.to(`w:${classId}`).emit('w:place', { key, type, by: studentId });
   });
 
-  safeOn(socket, 'w:bomb', ({ x, y, z, keys }) => {
+  safeOn(socket, 'w:bomb', ({ x, y, z, keys, more }) => {
     const { classId, role, studentId, world } = socket.data || {};
     if (role !== 'student' || !world || !Array.isArray(keys)) return;
     const w = getWorld(classId);
@@ -894,6 +896,7 @@ io.on('connection', (socket) => {
     }
     socket.to(`w:${classId}`).emit('w:bomb', {
       x: Number(x) || 0, y: Number(y) || 0, z: Number(z) || 0, keys: destroyed, by: studentId,
+      more: more === true, // 같은 폭발의 이어지는 묶음(연출 생략용)
     });
   });
 

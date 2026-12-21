@@ -244,10 +244,23 @@ function grantLoot() {
   renderHotbar();
 }
 
+// 폭발로 부서진 칸을 알린다 — 연쇄 폭발은 칸 수가 많으므로 200칸씩 나눠 보낸다(서버의 1회 한도와 같다).
+// 두 번째 묶음부터는 more 표시를 붙여, 받는 쪽이 폭발 연출을 한 번만 하게 한다.
+const BOMB_CHUNK = 200;
+function emitBomb(pos, destroyed) {
+  if (!socket.connected || !destroyed.length) return;
+  const keys = destroyed.map((d) => d.key);
+  for (let i = 0; i < keys.length; i += BOMB_CHUNK) {
+    const msg = { x: pos.x, y: pos.y, z: pos.z, keys: keys.slice(i, i + BOMB_CHUNK) };
+    if (i > 0) msg.more = true;
+    socket.emit('w:bomb', msg);
+  }
+}
+
 function doBreak(hit) {
   if (!hit || hit.kind !== 'block') return;
   if (!BLOCK_TYPES[hit.type] || !BLOCK_TYPES[hit.type].breakable) {
-    toast('이 블록은 부술 수 없어요', 1200);
+    toast(hit.type === 'bedrock' ? '🪨 기반암은 캘 수 없어요 — 세계의 바닥이에요' : '이 블록은 부술 수 없어요', 1400);
     return;
   }
   const type = engine.removeBlock(hit.key);
@@ -259,13 +272,13 @@ function doBreak(hit) {
     const [bx, by, bz] = engine.parseKey(hit.key);
     const center = new engine.THREE.Vector3(bx, by, bz);
     const destroyed = engine.explodeAt(center, { radius: 4.6 });
-    if (socket.connected && destroyed.length) socket.emit('w:bomb', { x: bx, y: by, z: bz, keys: destroyed.map((d) => d.key) });
+    emitBomb(center, destroyed);
     destroyed.filter((d) => d.type === 'crate').slice(0, 2).forEach(() => grantLoot());
     toast('💥 TNT 폭발!', 1200);
     return;
   }
   if (type === 'crate') grantLoot();
-  else if (Math.random() < 0.25) { inv.blocks += 1; renderHotbar(); }
+  else { inv.blocks += 1; renderHotbar(); } // 캔 블록은 가방에 들어온다 — 캐고, 모으고, 쌓기
 }
 
 function doPlace(hit) {
@@ -805,9 +818,7 @@ function startGame(data) {
 
   // ---------- 엔진 콜백 ----------
   engine.setOnBombExploded((pos, destroyed) => {
-    if (socket.connected) {
-      socket.emit('w:bomb', { x: pos.x, y: pos.y, z: pos.z, keys: destroyed.map((d) => d.key) });
-    }
+    emitBomb(pos, destroyed);
     // 폭탄으로 부순 상자도 전리품을 준다 (곡괭이/총과 동일한 규칙, 최대 2개)
     destroyed.filter((d) => d.type === 'crate').slice(0, 2).forEach(() => grantLoot());
   });
@@ -965,11 +976,12 @@ function startGame(data) {
     }
     toast('🧱 지금은 설치할 수 없어요!', 1800);
   });
-  socket.on('w:bomb', ({ x, y, z, keys, by }) => {
+  socket.on('w:bomb', ({ x, y, z, keys, by, more }) => {
     if (by === session.studentId) return;
     const diffs = {};
     for (const k of keys || []) diffs[k] = { removed: true };
     engine.applyDiffs(diffs);
+    if (more) return; // 같은 폭발의 이어지는 묶음 — 연출은 첫 묶음에서 이미 했다
     const pos = new engine.THREE.Vector3(x, y, z);
     engine.burst(pos, 0xff8c1a, 26);
     engine.burst(pos, 0x555555, 16);
@@ -1064,16 +1076,23 @@ function startGame(data) {
 
 // ---------- 부팅 ----------
 (async () => {
+  let data;
   for (let attempt = 0; ; attempt++) {
     try {
-      const data = await fetchState();
-      if (!data) return; // 세션 무효 — 리다이렉트 중
-      startGame(data);
-      return;
+      data = await fetchState();
+      break;
     } catch {
       // 일시적 네트워크 오류 — 세션을 지우지 않고 재시도
       $('loading-msg').textContent = '📡 서버 연결 중...';
       await new Promise((r) => setTimeout(r, Math.min(3000, 500 * (attempt + 1))));
     }
+  }
+  if (!data) return; // 세션 무효 — 리다이렉트 중
+  try {
+    startGame(data);
+  } catch (err) {
+    // 월드 생성 실패(3D 미지원 기기 등)는 다시 시도해도 같으므로 재시도하지 않고 알린다
+    console.error(err);
+    window.bqBootFailed('⚠️ 3D 월드를 만들지 못했어요. 다시 시도해도 안 되면 다른 브라우저나 기기로 접속해 주세요.');
   }
 })();

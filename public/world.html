@@ -126,6 +126,8 @@
       animation: bq-spin 1.1s ease-in-out infinite;
     }
     @keyframes bq-spin { 50% { transform: rotate(180deg) scale(0.82); } 100% { transform: rotate(360deg); } }
+    #loading-overlay.failed .cube { animation: none; background: #c9c2b4; }
+    #loading-overlay.failed #loading-msg { max-width: 320px; line-height: 1.5; padding: 0 16px; }
     #loading-msg {
       font-family: var(--font-pixel); font-size: 15px; color: #fff;
       text-shadow: 2px 2px 0 rgba(0,0,0,.45); text-align: center;
@@ -200,6 +202,7 @@
   <div id="loading-overlay">
     <div class="cube"></div>
     <div id="loading-msg">월드를 만드는 중...</div>
+    <button id="loading-retry" class="btn grass" hidden>🔄 다시 시도</button>
   </div>
 
   <!-- HUD -->
@@ -324,8 +327,9 @@
         <div class="k">⬆️</div><div>점프 버튼(또는 <b>스페이스바</b>) — 공중에서 한 번 더 누르면 <b>이중 점프!</b></div>
         <div class="k">🚀</div><div>🚀 제트엔진을 먹은 뒤 점프 버튼을 <b>꾹 누르면</b> 하늘을 날아요 (연료 게이지 확인!)</div>
         <div class="k">👆</div><div>화면을 드래그하면 카메라 회전, 블록을 탭하면 도구 사용 · 탭할 곳이 없으면 <b>내 앞</b>에 설치돼요</div>
-        <div class="k">⛏️</div><div>곡괭이: 벽돌·판자·상자를 부숴요 (상자에서 아이템이 나와요!)</div>
-        <div class="k">🧱</div><div>블록: 탭한 곳에 블록을 쌓아 나만의 공간을 만들어요</div>
+        <div class="k">⛏️</div><div>곡괭이: 벽돌·판자·상자는 물론 <b>땅도 캘 수 있어요!</b> 풀밭 아래로 흙 → 암반 → 깊은 광석층까지 파 내려가 보세요 (맨 아래 <b>기반암</b>은 못 캐요). 캔 블록은 🧱 블록 칸에 모여요 · 상자에서는 아이템이 나와요!</div>
+        <div class="k">🧱</div><div>블록: 탭한 곳에 블록을 쌓아 나만의 공간을 만들어요 — 깊은 구덩이에서는 벽을 계단 모양으로 캐거나 블록을 쌓아 올라와요</div>
+        <div class="k">🥾</div><div><b>자동 오르기</b>: 한 칸 높이 턱은 걸어가면 저절로 올라가요 (두 칸부터는 점프!)</div>
         <div class="k">🎨</div><div>장식 블록: 복습 보상으로 받은 모래·얼음·유리·💎보석 등을 설치! 슬롯을 다시 탭하면 종류가 바뀌어요</div>
         <div class="k">💎</div><div><b>새 광물 15종</b>: 화강암·현무암·사암·대리석·다이아몬드·에메랄드·루비·자수정·수정·흑요석 등이 맵 곳곳 <b>광맥</b>에 숨어 있어요. 곡괭이로 캐보세요!</div>
         <div class="k">🧨</div><div><b>TNT 폭탄 블록</b>: 총으로 쏘거나 곡괭이로 부수면 <b>대폭발</b>! 옆에 있던 TNT까지 연쇄 폭발해요 (서쪽 흑요석 요새에 보관소가 있어요)</div>
@@ -368,6 +372,18 @@
     });
   })();
   </script>
-  <script type="module" src="js/game/main.js"></script>
+  <script>
+  // 게임을 시작하지 못하면 로딩 화면에 멈춰 있지 않고 알려준다 (파일 누락·네트워크 끊김·3D 미지원 기기)
+  function bqBootFailed(msg) {
+    var ov = document.getElementById("loading-overlay");
+    ov.classList.remove("hidden");
+    ov.classList.add("failed");
+    document.getElementById("loading-msg").textContent = msg;
+    var retry = document.getElementById("loading-retry");
+    retry.hidden = false;
+    retry.onclick = function () { location.reload(); };
+  }
+  </script>
+  <script type="module" src="js/game/main.js" onerror="bqBootFailed('⚠️ 게임 파일을 불러오지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.')"></script>
 </body>
 </html>
