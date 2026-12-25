@@ -146,14 +146,19 @@ test('입장: 같은 닉네임 이어 하기, 이름 바꾸기, 남의 기록 �
   assert.ok(a.student.secret);
   assert.deepEqual([a.activeQuiz, a.myAnswers, a.pending, a.reviewQuiz, a.reviewAnswers], [null, {}, {}, null, {}]);
   assert.equal(a.student.practice, undefined);
+  assert.equal((await c.t('GET', '')).aiReady, false);
 
   // 같은 태블릿 + 같은 닉네임 → 이어 하기
   assert.equal((await join(c, '하늘', { studentId: a.student.id, secret: a.student.secret })).student.id, a.student.id);
   // 같은 태블릿 + 새 닉네임 → 새 학생
   const b = await join(c, '바다', { studentId: a.student.id, secret: a.student.secret });
   assert.notEqual(b.student.id, a.student.id);
+  // 거의 같이 들어온 같은 닉네임은 한 기록을 나눠 쓰지 않는다
+  assert.match((await bad(409, 'POST', 'join', { code: c.code, name: '하늘' })).error, /이미 접속 중인 닉네임/);
+  await visited(c, a);
   // 다른 태블릿에서 자기 닉네임으로 → 이어 하기
   assert.equal((await join(c, '하늘')).student.id, a.student.id);
+  await visited(c, a);
   // 틀린 secret은 태블릿 신분으로 치지 않는다 (닉네임으로 이어 하기)
   assert.equal((await join(c, '하늘', { studentId: b.student.id, secret: 'x' })).student.id, a.student.id);
   // 바다의 태블릿으로 하늘의 기록을 가져갈 수 없다
@@ -172,6 +177,44 @@ test('입장: 같은 닉네임 이어 하기, 이름 바꾸기, 남의 기록 �
   assert.equal((await ok('GET', `student/state?${q}`)).student.id, a.student.id);
   await bad(404, 'GET', `student/state?${new URLSearchParams({ ...me(c, a), secret: 'x' })}`);
   await bad(404, 'GET', `student/state?${new URLSearchParams({ ...me(c, a), studentId: 'constructor' })}`);
+});
+
+// 월드에 들어갔다가 나온 학생 (자리가 비었다)
+async function visited(c, a) {
+  const s = await studentSocket(c, a, 'classic');
+  s.s.disconnect();
+  for (let i = 0; i < 100 && (await c.t('GET', '')).students.find((x) => x.id === a.student.id).online; i++) await new Promise((r) => setTimeout(r, 20));
+}
+
+test('교사가 이름을 고친 뒤 옛 이름으로 들어와도 같은 기록을 잇는다', async () => {
+  const c = await newClass();
+  const a = await join(c, '나쁜말');
+  const mine = { studentId: a.student.id, secret: a.student.secret };
+  await c.t('PUT', `/students/${a.student.id}`, { name: '토끼' });
+  const back = await join(c, '나쁜말', mine);
+  assert.deepEqual([back.student.id, back.student.name], [a.student.id, '토끼']);
+  assert.equal(JSON.stringify(back).includes('oldNames'), false);
+  assert.equal((await c.t('GET', '')).students.length, 1);
+  // 같은 태블릿을 쓰는 다른 친구, secret이 없는 다른 태블릿은 새 학생이다
+  assert.notEqual((await join(c, '나쁜말', { ...mine, other: true })).student.id, a.student.id);
+  // 스스로 바꾼 이름은 그대로 따른다
+  assert.equal((await join(c, '사자', { ...mine, rename: true })).student.name, '사자');
+});
+
+test('학급에 학생 기록은 200명까지, 이미 있는 학생은 계속 들어온다', async () => {
+  const c = await newClass();
+  const first = await join(c, '학생0');
+  for (let i = 1; i < 200; i += 20) await Promise.all(Array.from({ length: Math.min(20, 200 - i) }, (_, k) => join(c, `학생${i + k}`)));
+  assert.match((await bad(409, 'POST', 'join', { code: c.code, name: '새친구' })).error, /학생이 너무 많아요/);
+  assert.equal((await join(c, '학생0', { studentId: first.student.id, secret: first.student.secret })).student.id, first.student.id);
+});
+
+test('한 주소에서 학급을 끝없이 만들 수 없다', async () => {
+  const make = (ip) => fetch(`${base}/api/teacher/classes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip }, body: '{"className":"많이"}' }).then((r) => r.status);
+  let ok200 = 0, last = 200;
+  for (let i = 0; i < 101; i++) { last = await make('203.0.113.9'); if (last === 200) ok200 += 1; }
+  assert.ok(last === 429 || ok200 > 100, `${last}`); // 시험 중에 시각이 바뀌면 처음부터 다시 센다
+  assert.equal(await make('203.0.113.10'), 200);
 });
 
 // ---------- 퀴즈 만들기·고치기 ----------
@@ -307,6 +350,23 @@ test('자료: 글·파일·주소', async () => {
   const pptx = new JSZip();
   pptx.file('ppt/slides/slide1.xml', '<p:sld><a:p><a:r><a:t>증산 작용</a:t></a:r></a:p></p:sld>');
   assert.match((await c.t('POST', '/material', file(await pptx.generateAsync({ type: 'nodebuffer' }), 'a.pptx'))).sourceText, /증산 작용/);
+  // 한 문장이 글꼴·언어별로 나뉜 슬라이드
+  const mixed = new JSZip();
+  mixed.file('ppt/slides/slide1.xml', '<p:sld><a:p><a:pPr/><a:r><a:rPr lang="ko-KR"/><a:t>이순신은 </a:t></a:r><a:r><a:rPr lang="en-US"/><a:t>1592</a:t></a:r><a:r><a:t>년에 거북선을 </a:t></a:r><a:br/><a:r><a:t>이끌었다.</a:t></a:r></a:p><a:p><a:endParaRPr/></a:p><a:tbl><a:tc><a:p><a:r><a:t>학익진</a:t></a:r></a:p></a:tc></a:tbl></p:sld>');
+  assert.equal((await c.t('POST', '/material', file(await mixed.generateAsync({ type: 'nodebuffer' }), 'b.pptx'))).sourceText, '[슬라이드 1]\n이순신은 1592년에 거북선을 이끌었다.\n학익진');
+  // 풀면 아주 커지는 파일과 항목이 너무 많은 파일은 읽지 않는다
+  const bomb = new JSZip();
+  for (let i = 1; i <= 6; i++) bomb.file(`ppt/slides/slide${i}.xml`, Buffer.alloc(20 * 1024 * 1024, 32));
+  assert.match((await c.tbad(422, 'POST', '/material', file(await bomb.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }), 'bomb.pptx'))).error, /너무 커요/);
+  const sheet = new JSZip();
+  sheet.file('xl/worksheets/sheet1.xml', Buffer.alloc(41 * 1024 * 1024, 32));
+  const packed = await sheet.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  assert.match((await c.tbad(422, 'POST', '/material', file(packed, 'bomb.xlsx'))).error, /너무 커요/);
+  packed.writeUInt32LE(100, packed.indexOf(Buffer.from([0x50, 0x4b, 1, 2])) + 24); // 크기를 100바이트라고 속인다
+  assert.equal((await call('POST', `teacher/classes/${c.classId}/material`, file(packed, 'liar.xlsx'), c.teacherKey)).status, 422);
+  const many = new JSZip();
+  for (let i = 0; i < 2100; i++) many.file(`x${i}.txt`, 'a');
+  assert.match((await c.tbad(422, 'POST', '/material', file(await many.generateAsync({ type: 'nodebuffer' }), 'many.docx'))).error, /너무 커요/);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['낱말', '뜻'], ['광합성', '빛으로 양분을 만드는 일']]), '표');
   assert.match((await c.t('POST', '/material', file(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), 'a.xlsx'))).sourceText, /광합성/);
@@ -333,6 +393,18 @@ test('자료: 글·파일·주소', async () => {
   const res = await fetch(`${base}/api/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{bad' });
   assert.equal(res.status, 400);
   assert.match((await res.json()).error, /[가-힣]/);
+});
+
+test('웹 글: 본문만 꺼내고, 닫히지 않은 태그가 많아도 금방 끝난다', () => {
+  const { htmlToText } = require('../server/extract.js');
+  const t = htmlToText('<title>제목</title><script>var a="<p>";</script><HEADER>머리</HEADER><!-- 숨김 --><nav>메뉴</nav><article><p>식물은 5 &lt; 7&nbsp;양분을</p>만든다<br />끝</article><footer>꼬리</footer>').replace(/[ \t]+/g, ' ');
+  assert.match(t, /식물은 5 < 7 양분을/); assert.match(t, /만든다 ?\n ?끝/);
+  assert.doesNotMatch(t, /머리|메뉴|꼬리|숨김|var a/);
+  for (const piece of ['<', '<script ', '<!--', '<nav', '<article ', '<title', '<header>x</header', '<a:t ']) {
+    const at = Date.now();
+    htmlToText(piece.repeat(Math.ceil(1e6 / piece.length)));
+    assert.ok(Date.now() - at < 2000, `${piece} ${Date.now() - at}ms`);
+  }
 });
 
 test('주소 가져오기: 이동할 때마다 다시 검사하고, 압축·euc-kr을 읽는다', async () => {
@@ -469,6 +541,22 @@ test('수업 한 시간: 시작 → 힌트 → 다시 도전 → 마감 → 복�
 });
 
 // ---------- 3D 월드 소켓 ----------
+test('다시 고르던 중에 마감하면 정답과 복습을 받을 수 있다', async () => {
+  const c = await newClass();
+  const a = await join(c, '구름');
+  const sa = await studentSocket(c, a);
+  const quiz = await makeQuiz(c);
+  await c.t('POST', `/quizzes/${quiz.id}/launch`);
+  await answer(c, a, quiz.id, 0, 0);
+  await c.t('POST', `/quizzes/${quiz.id}/close`);
+  await sa.wait('quiz:closed');
+  const st = await ok('GET', `student/state?${new URLSearchParams(me(c, a))}`);
+  assert.equal(st.reviewQuiz.id, quiz.id);
+  assert.deepEqual([st.reviewAnswers[0].correct, st.reviewAnswers[0].answerIndex, st.pending], [false, 1, {}]);
+  const view = await c.t('GET', `/live?quizId=${quiz.id}`);
+  assert.deepEqual([view.students[0].answers[0].correct, Boolean(view.students[0].trying[0])], [false, false]);
+});
+
 test('월드 소켓: 입장·이동·블록·장식 재고·폭탄·꾸미기', async () => {
   const c = await newClass();
   const a = await join(c, '하늘');

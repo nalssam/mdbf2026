@@ -5,7 +5,7 @@
 
   const PAL = {
     series1: '#2a78d6', // 기본 막대 색
-    status: { good: '#0ca30c', warning: '#fab219', serious: '#ec835a', none: '#c3c2b7' },
+    status: { good: '#0ca30c', warning: '#fab219', serious: '#ec835a', few: '#9db7d5', none: '#c3c2b7' },
   };
   C.PAL = PAL;
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

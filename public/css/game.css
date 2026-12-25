@@ -275,7 +275,8 @@ select.input { font-size: 16px; }
 .choice.picked-wrong { outline: 5px dashed #b93434; outline-offset: 2px; animation: shake 0.4s; }
 /* 첫 오답 뒤에 지운 보기 */
 .choice.gone { background: #6a6a6a; box-shadow: none; }
-.choice.gone .txt { text-decoration: line-through; text-decoration-thickness: 3px; }
+.choice.gone .txt { text-decoration: line-through; text-decoration-thickness: 1px; }
+.choice.gone.reveal-wrong { opacity: 1; } /* 정답과 견주어 볼 수 있게 또렷이 둔다 */
 .choice .mark {
   display: block; width: fit-content; margin-bottom: 6px; padding: 2px 8px;
   background: #fff; color: var(--ink); text-shadow: none; font-size: 0.8em; border: 2px solid var(--ink);
@@ -365,6 +366,11 @@ h1, h2, h3 { margin: 0 0 12px; word-break: keep-all; }
   .choice-grid { grid-template-columns: 1fr; }
   .choice { min-height: 60px; font-size: calc(17px * var(--fs)); }
   .block-panel { padding: 14px; }
+}
+/* 좁은 화면의 O/X: 표시가 두 줄로 갈라져 두 버튼 높이가 어긋나지 않게 */
+@media (max-width: 480px) {
+  .choice-grid.ox .choice { padding-left: 8px; padding-right: 8px; }
+  .choice-grid.ox .mark { font-size: 13px; padding: 2px 5px; white-space: nowrap; }
 }
 /* 가로로 든 휴대폰: 세로 공간이 귀하므로 버튼과 여백을 줄인다 */
 @media (max-height: 480px) {

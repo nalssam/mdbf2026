@@ -1,67 +1,87 @@
 // BlockQuest 3D 월드 엔진 — three.js 기반 복셀 샌드박스
 // 커스텀 AABB 물리(중력/점프/이중점프/제트팩/수영/자동 계단 오르기), 블록 채굴·설치, 폭탄/발사체,
 // 아이템, 퀴즈 블록, 맵/존 테마, 낮밤 사이클, NPC 동물, 포털, 원격 플레이어 렌더링을 담당한다.
-// 그래픽: 평평한 색 블록(복셀) 스타일 — 지형은 청크 메시(보이는 면만), 모델은 도형별 인스턴스 배치.
+// 그래픽: 블록(복셀) 스타일 — 지형은 청크 메시(보이는 면만, 코드로 그린 16칸 무늬), 모델은 도형별 인스턴스 배치.
 import * as THREE from 'three';
-import { createVoxelStore } from './terrain.js';
+import { createVoxelStore, SUN_DIR, TONE_MAX } from './terrain.js';
 import { createModelBatch, createParticlePool } from './voxel-batch.js';
 import * as VOX from './voxel.js';
 
 // ---------- 상수 ----------
-// color = 옆면(기본) 색, top/bottom = 윗면/아랫면 색, vary = 블록별 미세 명암(자연물만)
+// color = 옆면(기본) 색, top/bottom = 윗면/아랫면 색, vary = 블록별 명암 차이
+// tex = 면마다 쓰는 무늬 이름(terrain.js의 PAINT), variants = 같은 재료의 다른 무늬 수
 export const BLOCK_TYPES = {
   // 자연 지형 — 이제 캘 수 있다(땅속으로 파 내려가기)
-  grass: { color: 0x96704e, top: 0x7db274, bottom: 0x96704e, breakable: true, vary: 0.035 },
-  dirt: { color: 0x96704e, breakable: true, vary: 0.035 },
-  stone: { color: 0xbdb39e, breakable: true, vary: 0.03 },
-  plank: { color: 0xbe7747, breakable: true },
-  brick: { color: 0x9f4030, breakable: true },
-  wood: { color: 0x744627, top: 0xbe7747, breakable: true },
-  leaf: { color: 0x4c9b3f, breakable: true, vary: 0.03 },
-  crate: { color: 0xf6ac3e, top: 0xbe7747, breakable: true },
+  grass: { color: 0x96704e, top: 0x7db95e, bottom: 0x96704e, breakable: true, vary: 0.045, tex: { side: 'turfSide', top: 'turf', bottom: 'soil', variants: 3 } },
+  dirt: { color: 0x96704e, breakable: true, vary: 0.05, tex: { side: 'soil', variants: 2 } },
+  stone: { color: 0xb5b0a4, breakable: true, vary: 0.05, tex: { side: 'rock' } },
+  plank: { color: 0xc98a52, breakable: true, vary: 0.05, tex: { side: 'plank' } },
+  brick: { color: 0xb24c38, breakable: true, vary: 0.04, tex: { side: 'brick' } },
+  wood: { color: 0x7d5030, top: 0xc99560, breakable: true, vary: 0.05, tex: { side: 'bark', top: 'rings' } },
+  leaf: { color: 0x58a53f, breakable: true, vary: 0.08, tex: { side: 'leaves', variants: 2 } },
+  crate: { color: 0xeba648, breakable: true, vary: 0.02, tex: { side: 'crate' } },
   // 장식/지형 블록
-  sand: { color: 0xddae60, breakable: true, vary: 0.025 },
-  snow: { color: 0xe9f7ff, breakable: true, vary: 0.012 },
-  ice: { color: 0x83d3d9, breakable: true, slippery: true },
-  glass: { color: 0x5597ac, breakable: true },
-  gold: { color: 0xffcf59, breakable: true, sparkle: true },
+  sand: { color: 0xe9c27a, breakable: true, vary: 0.03, tex: { side: 'sandSide', top: 'dune', variants: 2 } },
+  snow: { color: 0xeff8ff, breakable: true, vary: 0.02, tex: { side: 'snowSide', top: 'snow', variants: 2 } },
+  ice: { color: 0x86d3e4, breakable: true, slippery: true, vary: 0.03, tex: { side: 'ice' } },
+  glass: { color: 0x5fa6c4, breakable: true, vary: 0.02, tex: { side: 'pane' } },
+  gold: { color: 0xf8c446, breakable: true, sparkle: true, vary: 0.02, tex: { side: 'ingot' } },
   // ── 광물·암석 15종 (저마다 고유한 성격) ──
-  granite:   { color: 0xc4977a, breakable: true, vary: 0.025 },   // 화강암 — 단단한 분홍빛 암석
-  basalt:    { color: 0x5a5560, breakable: true, vary: 0.03 },    // 현무암 — 검은 화산암
-  sandstone: { color: 0xf6d29a, breakable: true, vary: 0.02 },    // 사암 — 사막 지층
-  marble:    { color: 0xfffaf0, breakable: true },                // 대리석 — 매끈한 흰 돌(성 재료)
-  clay:      { color: 0xc7684f, breakable: true },                // 점토(테라코타)
-  copper:    { color: 0xe08a3c, breakable: true, sparkle: true }, // 구리 광석
-  coal:      { color: 0x2e3140, breakable: true },                // 석탄
-  moss:      { color: 0x88756d, top: 0x609a43, breakable: true }, // 이끼돌
-  diamond:   { color: 0x4fd8d6, breakable: true, sparkle: true }, // 다이아몬드
-  emerald:   { color: 0x2fbf71, breakable: true, sparkle: true }, // 에메랄드
-  ruby:      { color: 0xd8324a, breakable: true, sparkle: true }, // 루비
-  amethyst:  { color: 0x9a5fd6, breakable: true, sparkle: true }, // 자수정
-  crystal:   { color: 0x9fd4ff, breakable: true },                // 수정
-  obsidian:  { color: 0x33264d, breakable: true },                // 흑요석
-  tnt:       { color: 0xc64937, top: 0xffefcf, breakable: true, explosive: true }, // TNT 폭탄 — 부수거나 쏘면 폭발!
+  granite:   { color: 0xc4977a, breakable: true, vary: 0.04, tex: { side: 'granite' } },   // 화강암 — 분홍·흰·검은 알갱이
+  basalt:    { color: 0x787082, breakable: true, vary: 0.06, tex: { side: 'columns', top: 'hexes' } },    // 현무암 — 세로 기둥 모양 화산암
+  sandstone: { color: 0xefca8c, breakable: true, vary: 0.03, tex: { side: 'strata', top: 'slab' } }, // 사암 — 가로 지층 띠
+  marble:    { color: 0xf5efe4, breakable: true, vary: 0.02, tex: { side: 'marble' } },   // 대리석 — 비스듬한 회색 결
+  clay:      { color: 0xcf7355, breakable: true, vary: 0.04, tex: { side: 'terracotta', top: 'slab' } }, // 점토(테라코타) — 가로 줄
+  copper:    { color: 0xe88f3e, breakable: true, sparkle: true, gem: 'round', tex: { side: 'ore' } }, // 구리 — 둥근 알
+  coal:      { color: 0x2c2f3c, breakable: true, gem: 'square', rock: 0x7b7770, tex: { side: 'ore' } }, // 석탄 — 네모난 덩이
+  moss:      { color: 0x958c80, top: 0x6aa648, breakable: true, vary: 0.04, tex: { side: 'mossSide', top: 'mossTop', bottom: 'rock' } }, // 이끼돌
+  diamond:   { color: 0x57e0dd, breakable: true, sparkle: true, gem: 'rhomb', rock: 0x74808a, tex: { side: 'ore' } }, // 다이아몬드 — 마름모
+  emerald:   { color: 0x35c97a, breakable: true, sparkle: true, gem: 'tall', rock: 0x74807a, tex: { side: 'ore' } }, // 에메랄드 — 길쭉한 네모
+  ruby:      { color: 0xe23a52, breakable: true, sparkle: true, gem: 'round', rock: 0x7a6a6c, tex: { side: 'ore' } }, // 루비 — 둥근 알
+  amethyst:  { color: 0xb070ea, breakable: true, sparkle: true, gem: 'spike', rock: 0x6c6480, tex: { side: 'ore' } }, // 자수정 — 뾰족한 기둥
+  crystal:   { color: 0xb4e0ff, breakable: true, vary: 0.04, tex: { side: 'facets', top: 'ice' } },   // 수정 — 세로 결정 면
+  obsidian:  { color: 0x3b2c58, breakable: true, vary: 0.05, tex: { side: 'shards' } },   // 흑요석 — 날카로운 윤기
+  tnt:       { color: 0xd24a38, top: 0xffefcf, breakable: true, explosive: true, vary: 0, tex: { side: 'tnt', top: 'tntTop' } }, // TNT 폭탄 — 부수거나 쏘면 폭발!
   // 기능 블록
-  water: { color: 0x209fc1, breakable: false, swim: true }, // 충돌 없음
-  lava: { color: 0xf0642a, breakable: false, hazard: true, unlit: true }, // 충돌 없음, 닿으면 리스폰 (스스로 빛난다)
-  tramp: { color: 0x20344c, top: 0xf497a8, breakable: true, bouncy: true }, // 트램펄린
-  fan: { color: 0xbdb39e, top: 0x79e1dd, breakable: true, updraft: true }, // 상승 기류
+  water: { color: 0x2f9fd0, breakable: false, swim: true, vary: 0.01, tex: { side: 'wave' } }, // 충돌 없음
+  lava: { color: 0xf0642a, breakable: false, hazard: true, unlit: true, vary: 0, tex: { side: 'lava' } }, // 충돌 없음, 닿으면 리스폰 (스스로 빛난다)
+  tramp: { color: 0x2b4460, top: 0xf497a8, breakable: true, bouncy: true, vary: 0, tex: { side: 'springSide', top: 'spring' } }, // 트램펄린
+  fan: { color: 0xbdb39e, top: 0x79e1dd, breakable: true, updraft: true, vary: 0, tex: { side: 'grate', top: 'blades' } }, // 상승 기류
   // ── 복셀 개편으로 추가된 지형 블록 ──
-  bedrock: { color: 0x454a5a, breakable: false, vary: 0.05 }, // 기반암 — 세계의 바닥·경계(캘 수 없다)
-  frost: { color: 0xc8ddec, breakable: true, vary: 0.02 },   // 다져진 눈밭
-  leafDark: { color: 0x207449, breakable: true, vary: 0.03 },  // 짙은 잎
-  leafLight: { color: 0x8bc84d, breakable: true, vary: 0.03 }, // 밝은 잎
+  bedrock: { color: 0x565b6c, breakable: false, vary: 0.06, tex: { side: 'bedrock' } }, // 기반암 — 세계의 바닥(캘 수 없다)
+  frost: { color: 0xb9a08c, top: 0xe3eff8, breakable: true, vary: 0.02, tex: { side: 'turfSide', top: 'snow', bottom: 'soil', variants: 2 } },   // 눈 덮인 흙
+  leafDark: { color: 0x2f7f4c, breakable: true, vary: 0.08, tex: { side: 'leaves', variants: 2 } },  // 짙은 잎
+  leafLight: { color: 0x93cc4e, breakable: true, vary: 0.07, tex: { side: 'leaves', variants: 2 } }, // 밝은 잎
+  // ── 맵마다 다른 풍경을 만드는 재료 ──
+  cliff: { color: 0x9a948c, breakable: false, vary: 0.07, tex: { side: 'cliff' } }, // 세상 끝의 절벽(캘 수 없다)
+  cobble: { color: 0xc2b59c, breakable: true, vary: 0.05, tex: { side: 'cobble' } }, // 자갈길
+  slate: { color: 0x4f7fb5, breakable: true, vary: 0.05, tex: { side: 'tiles' } }, // 파란 지붕 기와
+  roof: { color: 0xcf5442, breakable: true, vary: 0.05, tex: { side: 'tiles' } }, // 빨간 지붕 기와
+  lamp: { color: 0xffe08a, breakable: true, unlit: true, vary: 0, tex: { side: 'lamp' } }, // 등불 (밤에도 밝다)
+  cactus: { color: 0x4f9d4a, top: 0x7cc060, breakable: true, vary: 0.05, tex: { side: 'cactus', top: 'slab' } }, // 선인장
+  leafSnow: { color: 0x2c7657, top: 0xf2faff, breakable: true, vary: 0.05, tex: { side: 'pineSide', top: 'snow', bottom: 'leaves' } }, // 눈 쌓인 솔잎
+  leafPink: { color: 0xf3a3bf, breakable: true, vary: 0.07, tex: { side: 'blossom', variants: 2 } }, // 꽃잎
+  char: { color: 0x46393a, top: 0x6b5048, breakable: true, vary: 0.06, tex: { side: 'bark', top: 'rings' } }, // 까맣게 탄 나무
+  ember: { color: 0x4d4350, breakable: true, vary: 0.04, tex: { side: 'ember' } }, // 불빛이 새는 식은 용암
+  coral: { color: 0xf08a7c, breakable: true, vary: 0.08, tex: { side: 'coral' } }, // 산호
 };
 
 // 맵(테마) 정의 — 존 배치는 인덱스 0=중앙, 1=북, 2=동, 3=남, 4=서
-// sky = 낮 하늘색(배경·안개 공용): 온대 #b6eaff / 건조 #ffdfae / 설원 #d0eaff
+// sky = 지평선 색(안개와 같다), top = 머리 위 하늘색, sun = 햇빛 색, hemi = [하늘빛, 땅빛], fog = [시작, 끝]
+// hero = 시작하자마자 남쪽에 보이는 상징물. 나머지 세 방향의 상징물은 marks에 [북, 동, 서]
 export const MAP_DEFS = {
-  classic: { label: '초원 왕국',   sky: 0xb6eaff, zones: ['plaza','snowfield','desert','forest','volcano'] },
-  desert:  { label: '사막 대탐험', sky: 0xffdfae, zones: ['desert','desert','plaza','desert','volcano'] },
-  snow:    { label: '눈의 왕국',   sky: 0xd0eaff, zones: ['snowfield','snowfield','forest','snowfield','plaza'] },
-  volcano: { label: '화산 모험',   sky: 0xffdfae, zones: ['volcano','volcano','plaza','desert','volcano'] },
-  sky:     { label: '하늘 섬',     sky: 0xb6eaff, zones: ['plaza','forest','snowfield','desert','forest'] },
-  ocean:   { label: '바다 마을',   sky: 0xb6eaff, zones: ['plaza','forest','desert','forest','snowfield'] },
+  classic: { label: '초원 왕국',   sky: 0xc9ecfb, top: 0x4aa3e6, sun: 0xffedcf, hemi: [0xf4f8ff, 0x8a9a7c], fog: [62, 150], cloud: 0xffffff, skyline: 'meadow',
+    zones: ['plaza','snowfield','desert','forest','volcano'], hero: 'palace', marks: ['iceCastle', 'ziggurat', 'fortress'] },
+  desert:  { label: '사막 대탐험', sky: 0xffe2b2, top: 0x55b1d8, sun: 0xffe6b8, hemi: [0xfff3dc, 0xb0946c], fog: [58, 150], cloud: 0xfff6e6, skyline: 'dunes',
+    zones: ['desert','desert','plaza','desert','volcano'], hero: 'pyramid', marks: ['ziggurat', 'village', 'fortress'] },
+  snow:    { label: '눈의 왕국',   sky: 0xe2f0fb, top: 0x74aee4, sun: 0xfff2e0, hemi: [0xf6faff, 0x9fb0c4], fog: [54, 140], cloud: 0xffffff, skyline: 'peaks',
+    zones: ['snowfield','snowfield','forest','snowfield','plaza'], hero: 'iceCastle', marks: ['lodge', 'treeVillage', 'village'] },
+  volcano: { label: '화산 모험',   sky: 0xf7b277, top: 0x5a4270, sun: 0xffd2a0, hemi: [0xffe4cc, 0x8a6a68], fog: [54, 145], cloud: 0x8a7180, skyline: 'craters',
+    zones: ['volcano','desert','plaza','volcano','volcano'], hero: 'volcano', marks: ['ziggurat', 'village', 'fortress'] },
+  sky:     { label: '하늘 섬',     sky: 0xd9f1ff, top: 0x3f8fe8, sun: 0xfff0d6, hemi: [0xf6fbff, 0x94a8b8], fog: [66, 160], cloud: 0xffffff, skyline: 'isles',
+    zones: ['plaza','snowfield','desert','forest','forest'], hero: 'islands', marks: ['iceCastle', 'ziggurat', 'treeVillage'] },
+  ocean:   { label: '바다 마을',   sky: 0xcdf1fb, top: 0x2b97de, sun: 0xfff0d2, hemi: [0xf4fbff, 0x8fa8a0], fog: [64, 155], cloud: 0xffffff, skyline: 'sea',
+    zones: ['plaza','forest','desert','desert','snowfield'], hero: 'lighthouse', marks: ['treeVillage', 'shipwreck', 'iceCastle'] },
 };
 
 // 꾸미기(모자/펫) 정의
@@ -305,42 +325,105 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   renderer.toneMapping = THREE.ACESFilmicToneMapping; // 모델 재질에만 적용(지형·무광 재질은 toneMapped=false)
   renderer.toneMappingExposure = 0.9;
   const scene = new THREE.Scene();
-  const dayColor = new THREE.Color(map.sky);
-  const nightColor = new THREE.Color(0x0e1230);
-  const bgColor = dayColor.clone();
+  // 지평선 색(= 안개 색)과 머리 위 색. 하늘은 이 둘을 잇는 그러데이션이다
+  const dayColor = new THREE.Color(map.sky), dayTop = new THREE.Color(map.top);
+  const nightColor = new THREE.Color(0x1d2450), nightTop = new THREE.Color(0x070a22);
+  const bgColor = dayColor.clone(), topColor = dayTop.clone();
   scene.background = bgColor; // 낮/밤 보간을 위해 매 프레임 색을 갱신한다
-  scene.fog = new THREE.Fog(map.sky, 55, 130);
+  scene.fog = new THREE.Fog(map.sky, map.fog[0], map.fog[1]);
   const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 260);
 
-  // 따뜻한 해 + 하늘/땅 반구광 (그림자 맵 없음 — 그림자는 발밑 원반으로)
-  // 기본 카메라는 +Z 쪽에서 플레이어를 바라본다 → 해 (-7,16,9)는 화면 왼쪽 위·앞쪽에서 비춘다
-  const hemi = new THREE.HemisphereLight(0xfff4de, 0x738e88, HEMI_DAY);
+  // 따뜻한 해 + 하늘/땅 반구광 (그림자 맵 없음 — 땅의 그늘은 지형 메셔가 굽고, 움직이는 것은 발밑 원반으로)
+  // 시작 카메라는 북쪽 뒤에서 남쪽을 본다 → 해가 뒤쪽 왼편에 있어 처음 보는 면이 모두 햇빛을 받는다
+  const sunDir = new THREE.Vector3(...SUN_DIR).normalize();
+  const hemi = new THREE.HemisphereLight(map.hemi[0], map.hemi[1], HEMI_DAY);
   scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xffe7c7, SUN_DAY);
-  sun.position.set(-7, 16, 9);
+  const sun = new THREE.DirectionalLight(map.sun, SUN_DAY);
+  sun.position.set(...SUN_DIR);
   scene.add(sun);
 
   // 장식용 난수 — 게임 난수(rnd) 순서를 건드리지 않는 별도 생성기
   const decoRnd = mulberry32((classSeed ^ 0x5bd1e995) >>> 0);
 
-  // 구름 (장식): 밝은 무광 상자 3개짜리 12송이 → 인스턴스 메시 1개
-  const cloudDay = new THREE.Color(0xfaffff);
-  const cloudMat = new THREE.MeshBasicMaterial({ color: 0xfaffff, toneMapped: false });
-  const cloudMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), cloudMat, 36);
-  {
-    const m = new THREE.Matrix4();
-    let n = 0;
-    for (let i = 0; i < 12; i++) {
-      const cx = (i * 23 % 128) - 64, cy = 31 + (i % 4) * 3, cz = ((i * 37) % 128) - 64;
-      for (const bx of VOX.cloudBoxes(1 + (i % 3) * 0.3)) {
-        m.makeScale(bx.w, bx.h, bx.d);
-        m.setPosition(cx + bx.x, cy + bx.h / 2, cz);
-        cloudMesh.setMatrixAt(n++, m);
-      }
+  // 하늘: 늘 카메라를 감싸는 돔. 지형을 다 그린 뒤 빈 곳에만 칠한다(renderOrder)
+  // 그러데이션은 꼭짓점에서 계산해 픽셀마다 하는 일이 거의 없다 (느린 태블릿 배려)
+  const skyVert = 'vColor = pow(max(vColor, 0.0), vec3(1.0 / 2.2)); vec4 p = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0); gl_Position = p.xyww;'; // 화면용 색 변환도 꼭짓점에서
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false, toneMapped: false,
+    uniforms: { uTop: { value: topColor }, uLow: { value: bgColor }, uSun: { value: sunDir }, uSunColor: { value: new THREE.Color(map.sun) }, uDay: { value: 1 } },
+    vertexShader: `varying vec3 vColor; uniform vec3 uTop, uLow, uSun, uSunColor; uniform float uDay;
+      void main() {
+        vec3 d = normalize(position);
+        float s = max(dot(d, uSun), 0.0);
+        vColor = mix(uLow, uTop, 1.0 - pow(1.0 - clamp(d.y, 0.0, 1.0), 2.6)) + uSunColor * (pow(s, 6.0) * 0.16 + pow(s, 30.0) * 0.2) * uDay;
+        ${skyVert}
+      }`,
+    fragmentShader: `varying vec3 vColor;
+      void main() { gl_FragColor = vec4(vColor, 1.0); }`,
+  });
+  const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 20), skyMat);
+  skyMesh.frustumCulled = false; skyMesh.renderOrder = 5; skyMesh.matrixAutoUpdate = false;
+  scene.add(skyMesh);
+  // 계단 모양 해와 달 — 네모를 겹쳐 둥글게 (달은 해의 반대편, 하나씩만 보인다)
+  const orb = (dir, r, core, halo) => {
+    const u = new THREE.Vector3(0, 1, 0).cross(dir).normalize(), v = dir.clone().cross(u), pos = [], col = [], idx = [];
+    for (const [k, hex] of [[1.5, halo], [1, core]]) for (const [w, h] of [[1, 0.42], [0.8, 0.72], [0.42, 1]]) {
+      const o = pos.length / 3, c = new THREE.Color(hex);
+      for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { const p = dir.clone().addScaledVector(u, a * w * r * k).addScaledVector(v, b * h * r * k); pos.push(p.x, p.y, p.z); col.push(c.r, c.g, c.b); }
+      idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
     }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx);
+    const m = new THREE.Mesh(g, new THREE.ShaderMaterial({
+      side: THREE.DoubleSide, depthWrite: false, vertexColors: true, fog: false, toneMapped: false,
+      vertexShader: `varying vec3 vColor; void main() { vColor = color; ${skyVert} }`,
+      fragmentShader: 'varying vec3 vColor; void main() { gl_FragColor = vec4(vColor, 1.0); }',
+    }));
+    m.frustumCulled = false; m.renderOrder = 6; m.matrixAutoUpdate = false;
+    scene.add(m);
+    return m;
+  };
+  const sunOrb = orb(sunDir, 0.1, 0xfffbe4, new THREE.Color(map.sun).lerp(dayTop, 0.3).getHex());
+  const moonOrb = orb(new THREE.Vector3(-sunDir.x, sunDir.y, -sunDir.z), 0.075, 0xe4eaff, 0x39427a);
+
+  // 구름 (장식): 넓적한 상자를 여러 개 겹친 뭉게구름 → 인스턴스 메시 1개. 아주 천천히 흘러간다
+  const cloudDay = new THREE.Color(map.cloud), cloudNight = new THREE.Color(0x2a3158);
+  const cloudMat = new THREE.MeshBasicMaterial({ color: map.cloud, toneMapped: false, fog: false, vertexColors: true });
+  const cloudGeo = new THREE.BoxGeometry(1, 1, 1);
+  {
+    // 면마다 밝기를 달리해 납작해 보이지 않게: 윗면 밝게, 아랫면은 하늘빛 그늘
+    const c = new Float32Array(24 * 3), low = new THREE.Color(map.sky).lerp(new THREE.Color(map.top), 0.35);
+    const FACE = [0.93, 0.98, 1, 0, 0.95, 0.9];
+    for (let i = 0; i < 24; i++) { const k = FACE[i >> 2]; for (let j = 0; j < 3; j++) c[i * 3 + j] = k ? k : [low.r, low.g, low.b][j] * 0.35 + 0.6; }
+    cloudGeo.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  }
+  const cloudList = VOX.cloudField(map.skyline);
+  const cloudMesh = new THREE.InstancedMesh(cloudGeo, cloudMat, cloudList.length);
+  {
+    const m = new THREE.Matrix4(), tint = new THREE.Color();
+    cloudList.forEach((b, i) => {
+      m.makeScale(b.w, b.h, b.d); m.setPosition(b.x, b.y + b.h / 2, b.z);
+      cloudMesh.setMatrixAt(i, m); cloudMesh.setColorAt(i, tint.setScalar(b.tone));
+    });
     cloudMesh.computeBoundingSphere();
   }
+  cloudMesh.name = 'clouds';
   scene.add(cloudMesh);
+
+  // 먼 풍경: 세상 밖으로 이어지는 땅·산·바다를 큰 블록으로 그린 메시 1개 (들어갈 수 없는 배경)
+  const farMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, fog: false });
+  {
+    const green = mapId === 'snow' ? 0xe3eff8 : 0x7db95e;
+    const zoneLook = { plaza: green, forest: green, snowfield: 0xe3eff8, desert: 0xe9c27a, volcano: 0x5f5966 };
+    const d = VOX.buildSkyline(map.skyline, { inner: WORLD_R, haze: map.sky, floorAt: (x, z) => zoneLook[map.zones[z < -Math.abs(x) ? 1 : x > Math.abs(z) ? 2 : z > Math.abs(x) ? 3 : 4]] });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(d.position, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(d.color, 3));
+    g.setIndex(new THREE.BufferAttribute(d.index, 1));
+    const far = new THREE.Mesh(g, farMat);
+    far.frustumCulled = false; far.matrixAutoUpdate = false; far.renderOrder = 4; far.name = 'skyline';
+    scene.add(far);
+  }
 
   // 별 (밤에만 표시)
   const starGeo = new THREE.BufferGeometry();
@@ -362,7 +445,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
 
   // ---------- 복셀 월드 ----------
   // 고정 격자 저장소(타입 id) + 청크 메셔. blocks는 기존 코드/테스트용 Map 모양 창구다.
-  const store = createVoxelStore({ R: WORLD_R, yMin: WORLD_Y_MIN, yMax: WORLD_Y_MAX, chunk: 24, blockTypes: BLOCK_TYPES, seed: classSeed | 0 });
+  const store = createVoxelStore({ R: WORLD_R, yMin: WORLD_Y_MIN, yMax: WORLD_Y_MAX, chunk: 24, blockTypes: BLOCK_TYPES, seed: classSeed | 0, oneMesh: true });
   const ID = store.idOf;
   const typeAt = (x, y, z) => store.names[store.get(x, y, z)]; // 비어 있으면 undefined
   const blocks = {
@@ -406,7 +489,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
   function zoneAt(x, z) { return map.zones[zoneIndexAt(x, z)]; }
   // 존별 지표 / 겉흙(y=-1) / 속흙(y=-2) / 깊은 암반(y=-3..-5)
-  const ZONE_FLOOR = { plaza: 'grass', snowfield: 'frost', desert: 'sand', forest: 'grass', volcano: 'basalt' };
+  const GREEN = mapId === 'snow' ? 'frost' : 'grass'; // 눈의 왕국은 숲도 광장도 눈밭이다
+  const ZONE_FLOOR = { plaza: GREEN, snowfield: 'frost', desert: 'sand', forest: GREEN, volcano: 'basalt' };
   const ZONE_SOIL = { plaza: ['dirt', 'dirt'], snowfield: ['frost', 'dirt'], desert: ['sand', 'sandstone'], forest: ['dirt', 'dirt'], volcano: ['basalt', 'basalt'] };
   const ZONE_ROCK = { plaza: 'stone', snowfield: 'stone', desert: 'sandstone', forest: 'stone', volcano: 'basalt' };
 
@@ -427,14 +511,26 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const c = cellNoise(x0 + salt, z0 + 1), d = cellNoise(x0 + 1 + salt, z0 + 1);
     return (a + (b - a) * sx) * (1 - sz) + (c + (d - c) * sx) * sz;
   }
-  function skyHole(x, z) {
-    const d = Math.hypot(x, z);
-    if (d < 26 || Math.abs(x) > 66 || Math.abs(z) > 66) return false; // 중앙 광장/외곽 보호
-    for (const c of ZONE_CENTERS) if (Math.hypot(x - c.x, z - c.z) < 11) return false; // 존 중심부 보호
-    if (cellNoise(Math.floor(x / 4), Math.floor(z / 4)) >= 0.2) return false;
-    // 4×4 타일 안에서 3×3만 뚫어 좁은 다리를 남긴다 (떠 있는 섬 느낌)
-    return ((x % 4) + 4) % 4 !== 0 && ((z % 4) + 4) % 4 !== 0;
+  // 섬 맵(하늘·바다): 그 칸이 땅 가장자리에서 얼마나 안쪽인가 (0보다 작으면 허공/바다). 다른 맵은 늘 땅이다
+  const ISLETS = [[54, 54], [-54, -54], [54, -54], [-54, 54]]; // 보물 상자가 놓이는 구석 섬
+  function landDepth(x, z) {
+    if (mapId !== 'sky' && mapId !== 'ocean') return 99;
+    const w = (valueNoise(x, z, 5, 911) - 0.5) * 3;
+    let m = 24 - Math.hypot(x, z);
+    for (let i = 1; i < 5; i++) m = Math.max(m, 18 - Math.hypot(x - ZONE_CENTERS[i].x, z - ZONE_CENTERS[i].z));
+    for (const c of ISLETS) m = Math.max(m, 9 - Math.hypot(x - c[0], z - c[1]));
+    return m + w;
   }
+
+  // 맵마다 다른 건축 재료: 성벽·띠·지붕·꼭대기 장식·길·나무
+  const KIT = {
+    classic: { wall: 'marble', trim: 'slate', cap: 'slate', tip: 'gold', road: 'cobble', tree: 'oak', house: ['marble', 'roof'] },
+    desert: { wall: 'sandstone', trim: 'clay', cap: 'clay', tip: 'gold', road: 'clay', tree: 'palm', house: ['sandstone', 'clay'] },
+    snow: { wall: 'stone', trim: 'ice', cap: 'snow', tip: 'crystal', road: 'cobble', tree: 'pine', house: ['wood', 'snow'] },
+    volcano: { wall: 'basalt', trim: 'ember', cap: 'obsidian', tip: 'ruby', road: 'cobble', tree: 'char', house: ['clay', 'obsidian'] },
+    sky: { wall: 'marble', trim: 'gold', cap: 'slate', tip: 'diamond', road: 'marble', tree: 'pink', house: ['marble', 'slate'] },
+    ocean: { wall: 'plank', trim: 'wood', cap: 'roof', tip: 'lamp', road: 'plank', tree: 'palm', house: ['marble', 'roof'] },
+  }[mapId];
 
   const crownPoints = []; // 왕관 지점 (중앙 타워 꼭대기 gold 좌표)
   const courseDefs = []; // 타임어택 코스 {cx, cz, pts, cells, start, goal} (plaza 점프코스)
@@ -445,153 +541,99 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     return [clampW(cx + Math.floor(rnd() * (r * 2 + 1)) - r), clampW(cz + Math.floor(rnd() * (r * 2 + 1)) - r)];
   }
   const setIfEmpty = (x, y, z, type) => { if (store.get(x, y, z) === 0) setBlock(x, y, z, type); };
-  // 나무: 기둥 + 계단식 수관(짙은 잎 → 잎 → 밝은 잎). leafType 'snow'는 눈 덮인 침엽수
-  function genTree(tx, tz, h, leafType, base = 0) {
-    for (let y = 1; y <= h; y++) setBlock(tx, base + y, tz, 'wood');
+  // 나무 — 맵과 땅에 따라 모양이 다르다. 잎은 둥근 덩어리에서 군데군데를 덜어 내 뭉게뭉게하게 만든다
+  function clump(cx, cy, cz, rx, ry, top, mid, low) {
+    const R0 = Math.ceil(rx), Y0 = Math.ceil(ry);
+    for (let dy = -Y0; dy <= Y0; dy++) for (let dx = -R0; dx <= R0; dx++) for (let dz = -R0; dz <= R0; dz++) {
+      const d = (dx * dx + dz * dz) / (rx * rx) + (dy * dy) / (ry * ry), n = cellNoise3(cx + dx, cy + dy, cz + dz);
+      if (d > 1 || (d > 0.62 && n < 0.3)) continue;
+      setIfEmpty(cx + dx, cy + dy, cz + dz, dy > ry * 0.3 ? top : dy < -ry * 0.35 ? low : n > 0.72 ? top : mid);
+    }
+  }
+  function genTree(tx, tz, h, kind, base = 0) {
+    const trunk = kind === 'char' ? 'char' : 'wood', n = cellNoise(tx, tz);
+    const stem = (to) => { for (let y = 1; y <= to; y++) setBlock(tx, base + y, tz, trunk); };
     const top = base + h;
-    if (leafType === 'snow') {
-      setBlock(tx, top + 1, tz, 'wood');
-      for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
-        const m = Math.abs(dx) + Math.abs(dz);
-        if (m === 0) continue;
-        if (m <= 2) setIfEmpty(tx + dx, top, tz + dz, 'leafDark');
-        if (m <= 1) setIfEmpty(tx + dx, top + 1, tz + dz, 'snow');
+    if (kind === 'pine') { // 눈 쌓인 전나무: 위로 갈수록 좁아지는 층
+      stem(h + 2);
+      for (let k = 0; k < 4; k++) {
+        const y = top - 1 + k, r = [2.3, 1.5, 1.5, 1][k];
+        for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) if (Math.hypot(dx, dz) <= r && (dx || dz)) setIfEmpty(tx + dx, y, tz + dz, 'leafSnow');
       }
-      setBlock(tx, top + 2, tz, 'snow');
-      return;
+      setBlock(tx, top + 3, tz, 'leafSnow'); setBlock(tx, top + 4, tz, 'snow');
+    } else if (kind === 'palm') { // 야자: 살짝 휜 줄기 + 사방으로 늘어진 잎
+      const [bx, bz] = [[1, 0], [-1, 0], [0, 1], [0, -1]][Math.floor(n * 4)], H = h + 2;
+      for (let y = 1; y <= H; y++) { const k = y > H * 0.55 ? 1 : 0; setBlock(tx + bx * k, base + y, tz + bz * k, 'wood'); }
+      const cx = tx + bx, cz = tz + bz, cy = base + H + 1;
+      setBlock(cx, cy, cz, 'leafLight');
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        setIfEmpty(cx + dx, cy, cz + dz, 'leaf'); setIfEmpty(cx + dx * 2, cy, cz + dz * 2, 'leafLight'); setIfEmpty(cx + dx * 3, cy - 1, cz + dz * 3, 'leaf');
+      }
+      for (const [dx, dz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) { setIfEmpty(cx + dx, cy - 1, cz + dz, 'leafDark'); setIfEmpty(cx + dx * 2, cy - 2, cz + dz * 2, 'leaf'); }
+    } else if (kind === 'cactus') { // 선인장: 굵은 줄기 + 위로 꺾인 팔
+      for (let y = 1; y <= h; y++) setBlock(tx, base + y, tz, 'cactus');
+      const [ax, az] = n < 0.5 ? [1, 0] : [0, 1];
+      if (h >= 3) { setIfEmpty(tx + ax, base + 2, tz + az, 'cactus'); setIfEmpty(tx + ax, base + 3, tz + az, 'cactus'); }
+      if (h >= 4) setIfEmpty(tx - ax, base + 3, tz - az, 'cactus');
+    } else if (kind === 'char') { // 불탄 나무: 잎 없이 갈라진 가지
+      stem(h + 2);
+      const [ax, az] = n < 0.5 ? [1, 0] : [0, 1];
+      setIfEmpty(tx + ax, top, tz + az, 'char'); setIfEmpty(tx + ax * 2, top + 1, tz + az * 2, 'char'); setIfEmpty(tx + ax * 2, top + 2, tz + az * 2, 'char');
+      setIfEmpty(tx - ax, top + 1, tz - az, 'char'); setIfEmpty(tx - ax * 2, top + 2, tz - az * 2, n > 0.7 ? 'ember' : 'char');
+    } else if (kind === 'pink') { // 꽃나무
+      stem(h); clump(tx, top + 1, tz, 2.6, 1.9, 'leafPink', 'leafPink', 'leafPink');
+    } else { // 둥근 활엽수 / 키 큰 포플러
+      stem(h);
+      if (n < 0.28) clump(tx, top + 2, tz, 1.7, 3.2, 'leafLight', 'leaf', 'leafDark');
+      else clump(tx, top + 1, tz, n > 0.75 ? 2.9 : 2.4, 1.9, 'leafLight', 'leaf', 'leafDark');
     }
-    for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
-      const ax = Math.abs(dx), az = Math.abs(dz);
-      if (ax === 0 && az === 0) continue;
-      if (!(ax === 2 && az === 2)) setIfEmpty(tx + dx, top, tz + dz, 'leafDark');
-      if (ax <= 1 && az <= 1) setIfEmpty(tx + dx, top + 1, tz + dz, leafType);
-    }
-    setBlock(tx, top + 1, tz, leafType);
-    for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) setIfEmpty(tx + dx, top + 2, tz + dz, 'leafLight');
+  }
+  const treeFor = (kind, x, z) => {
+    if (kind === 'snowfield') return 'pine';
+    if (kind === 'volcano') return 'char';
+    if (kind === 'desert') return cellNoise(x + 9, z - 5) < 0.3 ? 'palm' : 'cactus';
+    if (KIT.tree === 'pink') return cellNoise(x + 9, z - 5) < 0.6 ? 'pink' : 'oak';
+    return KIT.tree === 'char' ? 'oak' : KIT.tree;
+  };
+  // 비워 둘 자리: 중앙 성, 사방으로 난 길, 상징물 둘레, 허공·바다
+  function reserved(x, z, pad = 0) {
+    if (Math.max(Math.abs(x), Math.abs(z)) <= 13 + pad || Math.min(Math.abs(x), Math.abs(z)) <= 5 + pad || landDepth(x, z) < 2 + pad) return true;
+    for (let i = 1; i < 5; i++) if (Math.max(Math.abs(x - ZONE_CENTERS[i].x), Math.abs(z - ZONE_CENTERS[i].z)) <= (i === 3 ? 15 : 10) + pad) return true;
+    return false;
   }
 
-  // 존별 구조물 생성 (모든 맵 공통 규칙, 존 중심 좌표 기준)
+  // 존별 자연물·작은 구조물 (존 중심 좌표 기준, 상징물과 길은 비켜 간다)
   function genZone(kind, cx, cz) {
+    const center = cx === 0 && cz === 0;
     if (kind === 'plaza') {
-      // 나무 7
-      for (let i = 0; i < 7; i++) {
-        const [tx, tz] = zoneSpot(cx, cz, 15);
-        if (Math.abs(tx - cx) < 4 && Math.abs(tz - cz) < 4) continue; // 중앙 타워 자리 확보
-        genTree(tx, tz, 3 + Math.floor(rnd() * 2), 'leaf');
-      }
-      // 벽돌 유적 4
-      for (let i = 0; i < 4; i++) {
-        const [bx, bz] = zoneSpot(cx, cz, 13);
-        if (Math.abs(bx - cx) < 5 && Math.abs(bz - cz) < 5) continue;
-        const w = 3 + Math.floor(rnd() * 2);
-        for (let dx = 0; dx < w; dx++) for (let dy = 1; dy <= 2; dy++) {
-          if (dx === Math.floor(w / 2) && dy === 1) continue; // 출입구
-          setBlock(bx + dx, dy, bz, 'brick');
-        }
-      }
-      // 나선 점프 코스 (타임어택)
-      // (자리는 큰 건물이 다 선 뒤 placeCourses가 정한다 — 탑이나 요새에 파묻히지 않게. 난수는 쓰지 않는다)
+      // 점프 코스 자리는 큰 건물이 다 선 뒤 placeCourses가 정한다 — 탑이나 요새에 파묻히지 않게
       courseDefs.push({ cx, cz });
-      // 중앙 타워: stone 기둥 높이 8 + 꼭대기 gold (왕관 지점)
-      for (let y = 1; y <= 8; y++) setBlock(cx, y, cz, 'stone');
+      // 왕관 탑: 기둥 높이 8 + 꼭대기 gold
+      for (let y = 1; y <= 8; y++) setBlock(cx, y, cz, y % 4 === 0 ? KIT.trim : KIT.wall);
       setBlock(cx, 9, cz, 'gold');
       crownPoints.push({ x: cx, y: 9, z: cz });
-    } else if (kind === 'snowfield') {
-      // ice 패치 8~12곳 (3×3)
-      const patches = 8 + Math.floor(rnd() * 5);
-      for (let i = 0; i < patches; i++) {
-        const [ix, iz] = zoneSpot(cx, cz, 14);
-        for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) setBlock(ix + dx, 0, iz + dz, 'ice');
-      }
-      // 침엽수 (wood 기둥 + 눈 덮인 잎)
-      for (let i = 0; i < 6; i++) {
-        const [tx, tz] = zoneSpot(cx, cz, 15);
-        genTree(tx, tz, 3 + Math.floor(rnd() * 2), 'snow');
-      }
-      // 눈사람 2 (snow 2단)
-      for (let i = 0; i < 2; i++) {
-        const [sx, sz] = zoneSpot(cx, cz, 12);
-        setBlock(sx, 1, sz, 'snow'); setBlock(sx, 2, sz, 'snow');
-      }
+    }
+    if (center) return; // 성 안뜰은 genCastle이 꾸민다
+    const spots = (n, r, pad, fn) => { for (let i = 0; i < n; i++) { const [x, z] = zoneSpot(cx, cz, r); if (!reserved(x, z, pad) && floorOk(x, z)) fn(x, z, i); } };
+    spots(kind === 'forest' ? 34 : kind === 'volcano' ? 12 : 16, 19, 1, (x, z) => genTree(x, z, 3 + Math.floor(cellNoise(x, z + 3) * 2.6), treeFor(kind, x, z)));
+    if (kind === 'snowfield') {
+      spots(12, 18, 0, (x, z) => { for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) if (floorOk(x + dx, z + dz) && dx * dz === 0) setBlock(x + dx, 0, z + dz, 'ice'); });
+      spots(5, 18, 0, (x, z) => { setBlock(x, 1, z, 'snow'); setBlock(x, 2, z, 'snow'); setIfEmpty(x + 1, 1, z, 'snow'); });
     } else if (kind === 'desert') {
-      // 선인장 (leaf 기둥 2~3단) 6
-      for (let i = 0; i < 6; i++) {
-        const [dxp, dzp] = zoneSpot(cx, cz, 14);
-        const h = 2 + Math.floor(rnd() * 2);
-        for (let y = 1; y <= h; y++) setBlock(dxp, y, dzp, 'leaf');
-      }
-      // 피라미드 (사암 계단형, 한 변 7) 1
-      const [pxp, pzp] = zoneSpot(cx, cz, 9);
-      for (let lvl = 0; lvl < 4; lvl++) {
-        const half = 3 - lvl;
-        for (let dx = -half; dx <= half; dx++) for (let dz = -half; dz <= half; dz++) {
-          setBlock(pxp + dx, lvl + 1, pzp + dz, lvl === 3 ? 'gold' : 'sandstone');
-        }
-      }
-      // 오아시스 (water 3×3) 1 — 물 밑에 sand 바닥을 깔아 가슴 깊이로
-      const [ox, oz] = zoneSpot(cx, cz, 12);
-      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
-        setBlock(ox + dx, -1, oz + dz, 'sand');
-        setBlock(ox + dx, 0, oz + dz, 'water');
-      }
-    } else if (kind === 'forest') {
-      // 나무 밀도 3배
-      for (let i = 0; i < 21; i++) {
-        const [tx, tz] = zoneSpot(cx, cz, 16);
-        genTree(tx, tz, 3 + Math.floor(rnd() * 2), 'leaf');
-      }
-      // 거대 나무 1 (높이 7, 넓은 계단식 수관)
-      const [gx, gz] = zoneSpot(cx, cz, 9);
-      for (let y = 1; y <= 7; y++) setBlock(gx, y, gz, 'wood');
-      for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
-        const ax = Math.abs(dx), az = Math.abs(dz);
-        if (ax + az <= 4 && ax + az > 0 && Math.max(ax, az) <= 3) setIfEmpty(gx + dx, 7, gz + dz, 'leafDark');
-        if (ax <= 2 && az <= 2 && !(ax === 2 && az === 2)) setIfEmpty(gx + dx, 8, gz + dz, 'leaf');
-        if (ax <= 1 && az <= 1) setIfEmpty(gx + dx, 9, gz + dz, 'leafLight');
-      }
-      setBlock(gx, 10, gz, 'leafLight');
-      // 통나무집 (wood 골조 + plank 지붕) 1
-      const [hx, hz] = zoneSpot(cx, cz, 11);
-      for (let dx = 0; dx < 5; dx++) for (let dz = 0; dz < 4; dz++) {
-        const edge = dx === 0 || dx === 4 || dz === 0 || dz === 3;
-        if (edge) {
-          for (let dy = 1; dy <= 2; dy++) {
-            if (dx === 2 && dz === 0) continue; // 출입구
-            setBlock(hx + dx, dy, hz + dz, 'wood');
-          }
-        }
-        setBlock(hx + dx, 3, hz + dz, 'plank'); // 지붕
-      }
+      spots(4, 18, 1, (x, z) => { for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) { setBlock(x + dx, -1, z + dz, 'sand'); setBlock(x + dx, 0, z + dz, 'water'); } setBlock(x, -1, z, 'sand'); }); // 오아시스
+      spots(6, 18, 0, (x, z) => { for (let y = 1; y <= 3; y++) setIfEmpty(x, y, z, y === 3 ? 'clay' : 'sandstone'); setIfEmpty(x + 1, 1, z, 'sandstone'); }); // 바람에 깎인 바위
     } else if (kind === 'volcano') {
-      // lava 웅덩이 3~5곳 (2×2)
-      const pools = 3 + Math.floor(rnd() * 3);
-      for (let i = 0; i < pools; i++) {
-        const [lx, lz] = zoneSpot(cx, cz, 13);
-        if (Math.abs(lx) < 5 && Math.abs(lz) < 5) continue; // 스폰 지점 보호
-        for (let dx = 0; dx < 2; dx++) for (let dz = 0; dz < 2; dz++) setBlock(lx + dx, 0, lz + dz, 'lava');
-      }
-      // stone 기둥 4
-      for (let i = 0; i < 4; i++) {
-        const [sx, sz] = zoneSpot(cx, cz, 13);
-        const h = 2 + Math.floor(rnd() * 3);
-        for (let y = 1; y <= h; y++) setBlock(sx, y, sz, 'stone');
-      }
-      // gold 광맥 (2×1) 4
-      for (let i = 0; i < 4; i++) {
-        const [gx, gz] = zoneSpot(cx, cz, 13);
-        setBlock(gx, 1, gz, 'gold'); setBlock(gx + 1, 1, gz, 'gold');
-      }
+      spots(7, 18, 2, (x, z) => { for (let dx = 0; dx < 3; dx++) for (let dz = 0; dz < 2; dz++) setBlock(x + dx, 0, z + dz, 'lava'); }); // 용암 웅덩이
+      spots(9, 18, 0, (x, z, i) => { const h = 2 + (i % 4); for (let y = 1; y <= h; y++) setBlock(x, y, z, 'basalt'); for (let y = 1; y < h; y++) setIfEmpty(x + 1, y, z, y === 1 ? 'ember' : 'basalt'); }); // 현무암 기둥
+      spots(4, 18, 0, (x, z) => { setBlock(x, 1, z, 'gold'); setBlock(x + 1, 1, z, 'gold'); });
     }
-    // 존마다 아이템 상자
-    for (let i = 0; i < 3; i++) {
-      const [cxx, czz] = zoneSpot(cx, cz, 14);
-      if (store.get(cxx, 1, czz) === 0) setBlock(cxx, 1, czz, 'crate');
-    }
+    spots(4, 17, 0, (x, z) => { if (store.get(x, 1, z) === 0) setBlock(x, 1, z, 'crate'); }); // 상자
   }
 
   // ---------- 대형 랜드마크 (맵을 매우 복잡하게: 성 · 신전 · 미로 · 광맥 · 다리) ----------
   const inBounds = (x, z) => Math.abs(x) < WORLD_R - 1 && Math.abs(z) < WORLD_R - 1;
   function put(x, y, z, type) { if (inBounds(x, z) && y >= 1) setBlock(x, y, z, type); }
+  const floorOk = (x, z) => { const t = inBounds(x, z) && typeAt(x, 0, z); return !!t && !BLOCK_TYPES[t].swim && !BLOCK_TYPES[t].hazard; }; // 디딜 땅이 있는 칸
   // 벽/기둥 상자 (속을 비우면 hollow=true)
   function box(x0, y0, z0, x1, y1, z1, type, hollow) {
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) {
@@ -599,15 +641,34 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       put(x, y, z, type);
     }
   }
-  // 사각 성탑: 3×3 벽 + 크레넬레이션 + 창(glass) + 꼭대기 장식
-  function keepTower(cx, cz, h, wallType, capType) {
-    for (let y = 1; y <= h; y++) for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
-      if (Math.abs(dx) === 1 || Math.abs(dz) === 1) put(cx + dx, y, cz + dz, (y % 3 === 0 && (dx === 0 || dz === 0)) ? 'glass' : wallType);
+  // 뾰족지붕: 한 층마다 half가 1씩 줄어드는 계단식 지붕 + 꼭대기 장식
+  function spire(cx, y, cz, half, step, type, tip) {
+    let yy = y;
+    for (let r = half; r >= 0; r--) for (let k = 0; k < (r === half ? 1 : step); k++) { box(cx - r, yy, cz - r, cx + r, yy, cz + r, type, r > 1 && k === 0 ? false : r > 1); yy++; }
+    if (tip) put(cx, yy, cz, tip);
+    return yy;
+  }
+  // 성탑: 벽 + 가로띠 + 창 + 뾰족지붕
+  function keepTower(cx, cz, h, wall, trim, cap, tip, r = 1, step = 1) {
+    for (let y = 1; y <= h; y++) for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
+      if (Math.abs(dx) < r && Math.abs(dz) < r) continue;
+      const win = (dx === 0 || dz === 0) && y > 2 && y % 4 === 3;
+      put(cx + dx, y, cz + dz, win ? 'glass' : y === h || y === 1 ? trim : wall);
     }
-    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
-      if ((Math.abs(dx) === 1 || Math.abs(dz) === 1) && (dx + dz + 2) % 2 === 0) put(cx + dx, h + 1, cz + dz, wallType);
+    return spire(cx, h + 1, cz, r + 1, step, cap, tip);
+  }
+  // 집: 앞(-z)에 문이 있는 네모집 + 맞배지붕
+  function cottage(x, z, w, d, wall, roof, y0 = 0) {
+    for (let dx = 0; dx < w; dx++) for (let dz = 0; dz < d; dz++) for (let y = 1; y <= 3; y++) {
+      const ex = dx === 0 || dx === w - 1, ez = dz === 0 || dz === d - 1;
+      if (!ex && !ez) continue;
+      if (dz === 0 && dx === w >> 1 && y <= 2) continue; // 문
+      put(x + dx, y0 + y, z + dz, ex && ez ? 'wood' : y === 2 && (dx === 1 || dx === w - 2 || (ex && dz === d >> 1)) ? 'glass' : wall);
     }
-    if (capType) put(cx, h + 1, cz, capType);
+    for (let k = 0; k * 2 <= w + 1; k++) for (let dz = -1; dz <= d; dz++) {
+      for (const dx of [k - 1, w - k]) if (dx >= -1 && dx <= w && k - 1 <= w - k) put(x + dx, y0 + 4 + k, z + dz, roof);
+      if (dz === 0 || dz === d - 1) for (let dx = k; dx < w - k; dx++) put(x + dx, y0 + 4 + k, z + dz, wall);
+    }
   }
   // 언덕 높이(칸별) — 구조물 배치가 끝난 뒤 genHills가 채운다. 그 전에는 전부 0(평지)
   const GN = 2 * WORLD_R + 1;
@@ -618,6 +679,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     for (let i = 0; i < n; i++) {
       const dx = Math.floor(rnd() * 3) - 1, dz = Math.floor(rnd() * 3) - 1;
       const hh = 1 + Math.floor(rnd() * 2);
+      if (!floorOk(cx + dx, cz + dz) || store.get(cx + dx, hillAt(cx + dx, cz + dz) + 1, cz + dz)) continue; // 허공·물·건물 위에는 놓지 않는다
       const base = hillAt(cx + dx, cz + dz);
       for (let y = 1; y <= hh; y++) put(cx + dx, base + y, cz + dz, type);
     }
@@ -632,85 +694,218 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
         const bx = x + (Math.abs(x1 - x0) >= Math.abs(z1 - z0) ? 0 : w);
         const bz = z + (Math.abs(x1 - x0) >= Math.abs(z1 - z0) ? w : 0);
         put(bx, y, bz, type);
-        if (Math.abs(w) === 1 && i % 3 === 0) put(bx, y + 1, bz, 'brick'); // 난간 기둥
+        if (Math.abs(w) === 1 && i % 3 === 0) put(bx, y + 1, bz, 'wood'); // 난간 기둥
       }
     }
   }
 
   const RC = 12; // 중앙 성벽 반경
+  // ── 중앙 성: 남쪽은 낮은 담과 넓은 성문(바깥 풍경이 보인다), 나머지는 높은 벽과 탑 ──
+  function genCastle() {
+    const K = KIT;
+    for (let t = -RC; t <= RC; t++) {
+      for (const [x, z] of [[t, -RC], [RC, t], [-RC, t]]) { // 북·동·서 벽 (가운데 3칸은 성문)
+        if (Math.abs(t) <= 1) continue;
+        for (let y = 1; y <= 4; y++) put(x, y, z, y === 4 ? K.trim : K.wall);
+        if (t % 2 === 0) put(x, 5, z, K.wall);
+      }
+      if (Math.abs(t) >= 6) { put(t, 1, RC, K.wall); if (t % 2 === 0) put(t, 2, RC, K.trim); } // 남쪽 낮은 담
+    }
+    for (const sx of [-RC, RC]) { keepTower(sx, -RC, 9, K.wall, K.trim, K.cap, K.tip); keepTower(sx, RC, 5, K.wall, K.trim, K.cap, K.tip); }
+    for (const sx of [-1, 1]) genGatePost(sx);
+    // 안뜰 둘레의 나무와 등불 (앞쪽 시야는 비운다)
+    for (const [x, z] of [[-8, 1], [8, -2], [-7, -8], [7, -8]]) genTree(x, z, 3, treeFor(map.zones[0], x, z));
+    for (const [x, z] of [[-7, 10], [-3, -5], [3, -5]]) { put(x, 1, z, K.trim); put(x, 2, z, 'lamp'); }
+    put(-9, 1, 8, 'crate'); put(-9, 1, 9, 'crate'); put(-9, 2, 9, 'crate');
+  }
+  // 성문 기둥: 맵마다 다른 윤곽 (문은 9칸 너비, 위를 막지 않아 멀리 있는 상징물이 보인다)
+  function genGatePost(s) {
+    const K = KIT, x = s * 5, z = RC, col = (y0, y1, t) => { for (let y = y0; y <= y1; y++) put(x, y, z, t); };
+    if (mapId === 'desert') { // 끝이 금빛인 오벨리스크
+      box(x - 1, 1, z - 1, x + 1, 1, z + 1, 'clay'); col(2, 6, 'sandstone'); put(x, 4, z, 'clay'); put(x, 7, z, 'gold');
+    } else if (mapId === 'snow') { // 얼음 기둥 + 눈 모자
+      box(x, 1, z - 1, x, 2, z + 1, 'ice'); col(1, 5, 'ice'); put(x, 6, z, 'crystal'); put(x + s, 1, z, 'snow'); put(x, 3, z - 1, 'snow'); put(x, 3, z + 1, 'snow');
+    } else if (mapId === 'volcano') { // 안으로 굽은 현무암 뿔
+      box(x, 1, z - 1, x + s, 2, z + 1, 'basalt'); col(1, 5, 'basalt'); put(x, 3, z, 'ember'); put(x - s, 6, z, 'obsidian'); put(x, 6, z, 'obsidian'); put(x - s, 7, z, 'ember');
+    } else if (mapId === 'sky') { // 흰 기둥 + 꽃 화관
+      put(x, 1, z, 'gold'); col(2, 5, 'marble'); put(x, 6, z, 'gold'); clump(x, 8, z, 1.6, 1.4, 'leafPink', 'leafPink', 'leafPink');
+    } else if (mapId === 'ocean') { // 나무 말뚝 + 등불 + 붉은 지붕
+      col(1, 4, 'wood'); put(x, 5, z, 'lamp'); box(x - 1, 6, z - 1, x + 1, 6, z + 1, 'roof'); put(x, 7, z, 'roof'); put(x + s, 1, z, 'crate');
+    } else { // 흰 돌기둥 + 파란 지붕 + 등불
+      box(x, 1, z - 1, x, 1, z + 1, 'cobble'); col(1, 4, 'marble'); put(x, 3, z - 1, 'lamp'); box(x - 1, 5, z - 1, x + 1, 5, z + 1, 'slate'); put(x, 6, z, 'slate'); put(x, 7, z, 'gold');
+    }
+  }
+  // 성에서 사방으로 난 길 (섬 맵에서는 다리가 된다) + 구석 섬으로 가는 나무다리
+  function genRoads() {
+    const lay = (x, z, w) => { if (!inBounds(x, z)) return; const t = typeAt(x, 0, z), wild = !t || BLOCK_TYPES[t].swim; if (wild || w < 1) setBlock(x, 0, z, wild ? 'plank' : KIT.road); };
+    for (let d = 3; d <= 32; d++) for (let w = -2; w <= 2; w++) {
+      const e = Math.abs(w) < 2 ? 0 : cellNoise(d, w * 31) < 0.35 ? 0 : 1; // 가장자리는 들쭉날쭉
+      lay(w, d, e); lay(w, -d, e); lay(d, w, e); lay(-d, w, e);
+    }
+    if (mapId === 'sky' || mapId === 'ocean') for (const sx of [-1, 1]) for (const sz of [-1, 1]) for (let z = 12; z <= 50; z++) for (let w = 0; w < 3; w++) if (!floorOk(sx * (50 + w), sz * z)) setBlock(sx * (50 + w), 0, sz * z, 'plank');
+  }
+  // 길 옆 구름다리: 계단으로 올라 존까지 걷는다 (가운데 길 위를 덮지 않는다)
+  function genWalks() {
+    for (const [dx, dz] of [[0, -1], [1, 0], [-1, 0]]) {
+      const side = 9, at = (d, w) => [dx * d + (dz ? side + w : 0), dz * d + (dx ? side + w : 0)];
+      for (let k = 1; k <= 3; k++) for (let w = -1; w <= 1; w++) for (let y = 1; y <= k; y++) put(...((p) => [p[0], y, p[1]])(at(RC + 1 + k, w)), 'plank');
+      const a = at(RC + 5, 0), b = at(35, 0);
+      skyBridge(a[0], a[1], b[0], b[1], 4, 'plank');
+      for (let d = RC + 8; d <= 35; d += 6) for (let y = 1; y <= 3; y++) { const p = at(d, 0); put(p[0], y, p[1], 'wood'); }
+    }
+  }
+
+  // ---------- 상징물 (맵마다 고르는 조합이 다르다 — MAP_DEFS의 hero·marks) ----------
+  const MARKS = {
+    // 흰 왕궁: 파란 지붕 탑 다섯 개와 큰 문
+    palace(cx, cz) {
+      box(cx - 8, 1, cz - 4, cx + 8, 7, cz + 7, 'marble', true);
+      box(cx - 8, 1, cz - 4, cx + 8, 1, cz - 4, 'cobble'); box(cx - 8, 7, cz - 4, cx + 8, 7, cz - 4, 'slate');
+      for (let k = 0; k < 4; k++) box(cx - 8 + k, 8 + k, cz - 3 + k, cx + 8 - k, 8 + k, cz + 6 - k, 'slate', true);
+      for (const x of [-6, -4, 4, 6]) for (let y = 3; y <= 5; y++) put(cx + x, y, cz - 4, 'glass');
+      for (let x = -1; x <= 1; x++) for (let y = 1; y <= 4; y++) if (y < 4 || x === 0) setBlock(cx + x, y, cz - 4, undefined);
+      for (const x of [-2, 2]) { put(cx + x, 4, cz - 5, 'lamp'); put(cx + x, 1, cz - 5, 'gold'); }
+      for (const x of [-9, 9]) { keepTower(cx + x, cz - 5, 9, 'marble', 'slate', 'slate', 'gold', 1, 2); keepTower(cx + x, cz + 7, 8, 'marble', 'slate', 'slate', 'gold', 1, 2); }
+      box(cx - 2, 8, cz, cx + 2, 14, cz + 4, 'marble', true); box(cx - 2, 14, cz, cx + 2, 14, cz, 'gold');
+      for (const y of [12, 13]) { put(cx - 1, y, cz, 'glass'); put(cx + 1, y, cz, 'glass'); }
+      const top = spire(cx, 15, cz + 2, 3, 1, 'slate', 'wood');
+      for (let k = 1; k <= 3; k++) { put(cx - k, top, cz + 2, 'roof'); if (k < 3) put(cx - k, top - 1, cz + 2, 'roof'); } // 깃발
+      for (const [x, z] of [[-4, 3], [0, 4], [4, 3]]) put(cx + x, 1, cz + z, 'gold');
+    },
+    // 큰 피라미드: 금빛 꼭대기, 지층 띠, 가운데 방의 보물
+    pyramid(cx, cz) {
+      const H = 16;
+      for (let y = 1; y <= H; y++) { const r = H - y; box(cx - r, y, cz - r, cx + r, y, cz + r, y > H - 3 ? 'gold' : y % 5 === 0 ? 'clay' : 'sandstone'); }
+      for (let z = cz - H; z <= cz; z++) for (let x = -1; x <= 1; x++) for (let y = 1; y <= 3; y++) setBlock(cx + x, y, z, undefined); // 들어가는 길
+      box(cx - 3, 1, cz - 2, cx + 3, 4, cz + 3, 'lamp'); for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) for (let y = 1; y <= 3; y++) setBlock(cx + x, y, cz + z, undefined);
+      for (const x of [-2, 2]) { put(cx + x, 1, cz + 2, 'gold'); put(cx + x, 1, cz, 'ruby'); put(cx + x, 1, cz + 1, 'emerald'); }
+      for (const x of [-2, 2]) for (let y = 1; y <= 5; y++) put(cx + x, y, cz - H + 2, y === 5 ? 'gold' : 'clay'); // 문기둥
+      for (let x = -1; x <= 1; x++) put(cx + x, 5, cz - H + 2, 'clay');
+      for (const x of [-13, 13]) { for (let y = 1; y <= 9; y++) put(cx + x, y, cz - 14, y === 1 || y === 5 ? 'clay' : 'sandstone'); put(cx + x, 10, cz - 14, 'gold'); }
+    },
+    // 얼음 성: 높이가 다른 뾰족 탑들
+    iceCastle(cx, cz) {
+      box(cx - 7, 1, cz - 6, cx + 7, 5, cz + 6, 'ice', true); box(cx - 7, 5, cz - 6, cx + 7, 5, cz - 6, 'snow'); box(cx - 7, 5, cz + 6, cx + 7, 5, cz + 6, 'snow');
+      for (let x = -1; x <= 1; x++) for (let y = 1; y <= 3; y++) setBlock(cx + x, y, cz - 6, undefined);
+      for (const [x, z, h] of [[-8, -7, 9], [8, -7, 7], [-8, 7, 6], [8, 7, 9]]) keepTower(cx + x, cz + z, h, 'marble', 'ice', 'ice', 'crystal', 1, 2);
+      box(cx - 2, 1, cz - 1, cx + 2, 11, cz + 3, 'crystal', true); for (const y of [6, 11]) box(cx - 2, y, cz - 1, cx + 2, y, cz + 3, 'snow', true);
+      for (let x = -1; x <= 1; x++) for (let y = 1; y <= 3; y++) if (x === 0) setBlock(cx + x, y, cz - 1, undefined);
+      spire(cx, 12, cz + 1, 2, 2, 'ice', 'diamond');
+      for (const x of [-4, 4]) { box(cx + x, 1, cz, cx + x, 10, cz + 1, 'ice'); put(cx + x, 11, cz, 'crystal'); }
+      for (let i = 0; i < 8; i++) { const [sx, sz] = zoneSpot(cx, cz, 16); oreVein(sx, sz, i % 2 ? 'diamond' : 'crystal', 3); }
+    },
+    // 큰 화산: 분화구와 흘러내리는 용암
+    volcano(cx, cz) {
+      const H = 17;
+      for (let x = -16; x <= 16; x++) for (let z = -16; z <= 16; z++) {
+        const d = Math.hypot(x, z), wob = (valueNoise(cx + x, cz + z, 4, 77) - 0.5) * 3;
+        let h = Math.round(Math.min(H, 21.5 - (d + wob) * 1.32));
+        if (d < 3.6) h = H - 3;
+        if (h < 1) continue;
+        const flow = z < 0 && d < 13.5 && Math.abs(x - 2 - Math.sin(z * 0.45) * 1.6) < (d < 8 ? 1.6 : 1.1), side = z < 0 && d < 12 && Math.abs(x + 4 - z * 0.35 - Math.sin(z * 0.6)) < 1;
+        for (let y = 1; y < h; y++) put(cx + x, y, cz + z, (flow || side) && y > h - 3 ? 'lava' : cellNoise3(x, y, z) < 0.06 ? 'ember' : 'basalt');
+        put(cx + x, h, cz + z, d < 3.6 || flow || side ? 'lava' : d < 6 ? 'obsidian' : cellNoise(x, z) < 0.08 ? 'ember' : 'basalt');
+      }
+      for (let i = 0; i < 6; i++) { const [sx, sz] = zoneSpot(cx, cz, 18); oreVein(sx, sz, i % 2 ? 'ruby' : 'coal', 3); }
+    },
+    // 떠 있는 섬 세 개: 꽃나무, 작은 신전, 떨어지는 폭포
+    islands(cx, cz) {
+      const isle = (ix, y0, iz, r) => {
+        for (let x = -r - 1; x <= r + 1; x++) for (let z = -r - 1; z <= r + 1; z++) {
+          const d = Math.hypot(x, z) + (cellNoise(ix + x, iz + z) - 0.5); if (d > r) continue;
+          const deep = Math.round((1 - d / r) * Math.min(5, r * 1.05)) + 1;
+          for (let y = 0; y <= deep; y++) put(ix + x, y0 - y, iz + z, y === 0 ? 'grass' : y < 2 ? 'dirt' : cellNoise3(x, y, z) < 0.1 ? 'amethyst' : 'stone');
+        }
+      };
+      isle(cx, 9, cz, 7); isle(cx - 13, 6, cz - 5, 4); isle(cx + 12, 12, cz + 3, 4);
+      box(cx - 3, 10, cz + 1, cx + 3, 10, cz + 4, 'marble'); // 신전
+      for (const x of [-3, -1, 1, 3]) for (const z of [1, 4]) for (let y = 11; y <= 13; y++) put(cx + x, y, cz + z, 'marble');
+      box(cx - 4, 14, cz, cx + 4, 14, cz + 5, 'slate'); box(cx - 2, 15, cz + 1, cx + 2, 15, cz + 4, 'slate'); put(cx, 16, cz + 2, 'gold'); put(cx, 11, cz + 3, 'diamond');
+      genTree(cx - 5, cz - 2, 2, 'pink', 9); genTree(cx + 5, cz - 1, 2, 'pink', 9); genTree(cx - 13, cz - 5, 2, 'pink', 6); genTree(cx + 12, cz + 3, 2, 'pink', 12);
+      for (let y = 1; y <= 9; y++) for (let x = 0; x <= 1; x++) put(cx + x, y, cz - 7, 'water'); // 폭포와 못
+      for (let x = -3; x <= 4; x++) for (let z = -10; z <= -5; z++) if (Math.hypot(x - 0.5, z + 7) < 3.6) setBlock(cx + x, 0, cz + z, 'water');
+      [[-7, 2, -9], [-10, 4, -9], [-9, 7, -3], [8, 10, 2]].forEach(([x, y, z]) => box(cx + x - 1, y, cz + z, cx + x, y, cz + z + 1, 'plank')); // 디딤판
+      put(cx + 7, 1, cz - 8, 'fan'); put(cx - 6, 1, cz - 10, 'tramp');
+    },
+    // 빨강·하양 등대와 바닷가 집
+    lighthouse(cx, cz) {
+      for (let x = -7; x <= 7; x++) for (let z = -6; z <= 7; z++) { const h = Math.round(3.4 - Math.hypot(x, z) * 0.45 + cellNoise(cx + x, cz + z)); for (let y = 1; y <= h; y++) put(cx + x, y, cz + z, y === h ? 'moss' : 'stone'); }
+      for (let y = 1; y <= 12; y++) { const r = y < 6 ? 3.3 : 2.5; for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) { const d = Math.hypot(x, z); if (d <= r && d > r - 1.2) put(cx + x, y, cz + z, x === 0 && z < 0 && y % 6 === 5 ? 'glass' : Math.floor((y - 1) / 3) % 2 ? 'marble' : 'roof'); } }
+      box(cx - 3, 13, cz - 3, cx + 3, 13, cz + 3, 'plank'); box(cx - 1, 14, cz - 1, cx + 1, 15, cz + 1, 'lamp'); for (const x of [-3, 3]) for (const z of [-3, 3]) put(cx + x, 14, cz + z, 'wood');
+      spire(cx, 16, cz, 2, 1, 'roof', 'gold');
+      cottage(cx - 14, cz - 6, 5, 5, 'marble', 'roof'); cottage(cx + 9, cz - 7, 5, 5, 'plank', 'slate'); cottage(cx + 10, cz + 3, 5, 5, 'marble', 'roof');
+      for (const [x, z] of [[-8, -11], [8, -12], [-14, 3]]) genTree(cx + x, cz + z, 4, 'palm');
+    },
+    // 난파선: 모래톱에 얹힌 나무배와 돛
+    shipwreck(cx, cz) {
+      for (let z = -9; z <= 9; z++) {
+        const w = Math.max(0, Math.round(3.6 - Math.max(0, Math.abs(z) - 4) * 0.62)), rise = Math.abs(z) > 6 ? 1 : 0;
+        for (let x = -w; x <= w; x++) for (let y = 1; y <= 4 + rise; y++) {
+          const hull = Math.abs(x) >= w - (y === 1 ? 1 : 0) || y === 1 || y === 3; // 갑판은 3층
+          if (hull && !(x === w && Math.abs(z) < 2 && y < 3)) put(cx + x, y, cz + z, y === 4 + rise || y === 2 ? 'wood' : 'plank');
+        }
+      }
+      for (const [z, h] of [[-3, 14], [4, 11]]) { for (let y = 3; y <= h; y++) put(cx, y, cz + z, 'wood'); for (let y = 6; y <= h - 1; y++) for (let x = -3; x <= 3; x++) if (x && cellNoise(x + z, y) > 0.16) put(cx + x, y, cz + z, y % 4 === 0 ? 'roof' : 'snow'); }
+      for (let i = 0; i < 6; i++) put(cx - 2 + (i % 3), 2, cz + 5 + Math.floor(i / 3), i % 2 ? 'gold' : 'crate');
+      for (let i = 0; i < 10; i++) { const [x, z] = zoneSpot(cx, cz, 15); if (floorOk(x, z) && !store.get(x, 1, z)) { put(x, 1, z, 'coral'); if (i % 2) put(x, 2, z, 'coral'); } }
+    },
+    // 계단 신전 + 돌 미로
+    ziggurat(cx, cz) {
+      for (let l = 0; l < 5; l++) { const r = 8 - Math.round(l * 1.5); box(cx - r, l * 2 + 1, cz - r, cx + r, l * 2 + 2, cz + r, 'sandstone', l < 4); box(cx - r, l * 2 + 2, cz - r, cx + r, l * 2 + 2, cz + r, 'clay', true); box(cx - r + 1, l * 2 + 2, cz - r + 1, cx + r - 1, l * 2 + 2, cz + r - 1, 'sandstone'); }
+      for (let k = 0; k < 10; k++) for (let w = -1; w <= 1; w++) for (let y = 1; y <= k; y++) put(cx - 10 + k, y, cz + w, 'granite'); // 서쪽 계단
+      box(cx - 1, 11, cz - 1, cx + 1, 11, cz + 1, 'gold'); put(cx, 12, cz, 'ruby');
+      const mx = cx - 4, mz = cz + 12;
+      for (let x = 0; x < 14; x++) for (let z = 0; z < 12; z++) if ((x % 2 === 0 || z % 2 === 0) && rnd() < 0.68 && floorOk(mx + x, mz + z)) { put(mx + x, 1, mz + z, 'granite'); put(mx + x, 2, mz + z, 'moss'); }
+      for (let i = 0; i < 8; i++) { const [sx, sz] = zoneSpot(cx, cz, 16); oreVein(sx, sz, i % 3 === 0 ? 'ruby' : i % 3 === 1 ? 'gold' : 'copper', 3); }
+    },
+    // 나무집 마을: 굵은 나무 위의 집과 흔들다리
+    treeVillage(cx, cz) {
+      const posts = [[cx - 8, cz - 6], [cx + 7, cz - 5], [cx + 6, cz + 7], [cx - 7, cz + 6]];
+      for (let i = 0; i < 4; i++) { const a = posts[i], b = posts[(i + 1) % 4]; skyBridge(a[0], a[1], b[0], b[1], 7, 'plank'); }
+      for (const [px, pz] of posts) {
+        for (let y = 1; y <= 12; y++) put(px, y, pz, 'wood');
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) put(px + dx, 1, pz + dz, 'wood');
+        box(px - 2, 7, pz - 2, px + 2, 7, pz + 2, 'plank');
+        for (const dx of [-2, 2]) for (const dz of [-2, 2]) for (let y = 8; y <= 10; y++) put(px + dx, y, pz + dz, 'wood');
+        put(px + 1, 8, pz, 'lamp');
+        { const l = KIT.tree === 'pink' ? 'leafPink' : KIT.tree === 'pine' ? 'leafSnow' : 0; clump(px, 12, pz, 3.6, 2.2, l || 'leafLight', l || 'leaf', KIT.tree === 'pine' ? l : 'leafDark'); }
+      }
+      for (let k = 1; k <= 6; k++) for (let y = 1; y <= k; y++) put(cx - 8 + 9 - k, y, cz - 9, 'plank'); // 오르는 계단
+      box(cx - 6, 7, cz - 9, cx - 5, 7, cz - 7, 'plank');
+      for (let i = 0; i < 8; i++) { const [sx, sz] = zoneSpot(cx, cz, 16); oreVein(sx, sz, i % 2 ? 'emerald' : 'moss', 3); }
+    },
+    // 흑요석 요새 + TNT 보관소
+    fortress(cx, cz) {
+      box(cx - 7, 1, cz - 7, cx + 7, 6, cz + 7, 'basalt', true); box(cx - 7, 6, cz - 7, cx + 7, 6, cz + 7, 'ember', true);
+      for (let t = -7; t <= 7; t += 2) for (const e of [-7, 7]) { put(cx + t, 7, cz + e, 'obsidian'); put(cx + e, 7, cz + t, 'obsidian'); }
+      for (let x = -5; x <= 5; x++) for (let z = -5; z <= 5; z++) setBlock(cx + x, 6, cz + z, undefined); // 하늘이 보이는 안뜰
+      for (const dx of [-7, 7]) for (const dz of [-7, 7]) keepTower(cx + dx, cz + dz, 10, 'obsidian', 'ember', 'basalt', 'ruby', 1, 2);
+      for (let z = -1; z <= 1; z++) for (let y = 1; y <= 4; y++) setBlock(cx + 7, y, cz + z, undefined); // 성 쪽 문
+      box(cx - 2, 1, cz - 2, cx + 2, 7, cz + 2, 'obsidian', true); put(cx, 8, cz, 'diamond');
+      for (let x = cx - 8; x <= cx + 8; x++) if (inBounds(x, cz - 10)) setBlock(x, 0, cz - 10, 'lava');
+      for (let i = 0; i < 8; i++) { const [sx, sz] = zoneSpot(cx, cz, 16); oreVein(sx, sz, i % 3 === 0 ? 'diamond' : i % 3 === 1 ? 'ruby' : 'coal', 3); }
+    },
+    // 광장 마을: 왕관 탑을 둘러싼 집들과 우물
+    village(cx, cz) {
+      for (const [x, z, w, d] of [[-10, -9, 5, 5], [4, -10, 6, 5], [-11, 4, 6, 5], [5, 5, 5, 5]]) cottage(cx + x, cz + z, w, d, KIT.house[0], KIT.house[1]);
+      for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) if (x || z) setBlock(cx + x, 0, cz + z, KIT.road);
+      for (const [x, z] of [[-3, -3], [3, 3], [3, -3], [-3, 3]]) { put(cx + x, 1, cz + z, 'wood'); put(cx + x, 2, cz + z, 'lamp'); }
+    },
+    // 통나무 오두막 + 눈집
+    lodge(cx, cz) {
+      cottage(cx - 9, cz - 4, 9, 8, 'wood', 'snow'); cottage(cx + 4, cz - 8, 5, 5, 'plank', 'snow');
+      for (let x = -4; x <= 4; x++) for (let z = -4; z <= 4; z++) for (let y = 1; y <= 4; y++) { const d = Math.hypot(x, y - 1, z); if (d <= 4 && d > 2.9 && !(z > 1 && x === 0 && y < 3)) put(cx + 6 + x, y, cz + 5 + z, (x + y + z) % 3 ? 'snow' : 'ice'); }
+      for (let i = 0; i < 6; i++) { const [sx, sz] = zoneSpot(cx, cz, 16); oreVein(sx, sz, i % 2 ? 'diamond' : 'copper', 3); }
+    },
+  };
   function genLandmarks() {
     const C = ZONE_CENTERS;
-    // ── 1) 중앙 대성(Grand Castle): 성벽 링 + 4모서리 탑 + 사방 성문 ──
-    for (let x = -RC; x <= RC; x++) for (let z = -RC; z <= RC; z++) {
-      const edge = Math.abs(x) === RC || Math.abs(z) === RC;
-      if (!edge) continue;
-      // 사방 성문(중앙 3칸)은 비워 통행
-      if ((Math.abs(x) <= 1 && Math.abs(z) === RC) || (Math.abs(z) <= 1 && Math.abs(x) === RC)) continue;
-      for (let y = 1; y <= 5; y++) put(x, y, z, y >= 4 ? 'marble' : 'brick');
-      if ((x + z) % 2 === 0) put(x, 6, z, 'marble'); // 크레넬레이션
-    }
-    keepTower(-RC, -RC, 10, 'marble', 'gold');
-    keepTower(RC, -RC, 10, 'marble', 'gold');
-    keepTower(-RC, RC, 10, 'marble', 'gold');
-    keepTower(RC, RC, 10, 'marble', 'gold');
-    // 성문 아치 위 다이아 장식
-    put(0, 6, RC, 'diamond'); put(0, 6, -RC, 'diamond'); put(RC, 6, 0, 'diamond'); put(-RC, 6, 0, 'diamond');
-    // ── 2) 사방 존을 잇는 공중 다리 (중앙 성문 → 각 존 중심) ──
-    skyBridge(0, -RC - 1, C[1].x, C[1].z + 10, 3, 'plank');
-    skyBridge(RC + 1, 0, C[2].x - 10, C[2].z, 3, 'plank');
-    skyBridge(0, RC + 1, C[3].x, C[3].z - 10, 3, 'plank');
-    skyBridge(-RC - 1, 0, C[4].x + 10, C[4].z, 3, 'plank');
-
-    // ── 3) 북: 얼음·수정 궁전 ──
-    {
-      const cx = C[1].x, cz = C[1].z;
-      box(cx - 6, 1, cz - 6, cx + 6, 5, cz + 6, 'ice', true); // 얼음 성벽(속 빔)
-      for (let dx = -6; dx <= 6; dx += 12) for (let dz = -6; dz <= 6; dz += 12) keepTower(cx + dx, cz + dz, 9, 'marble', 'crystal');
-      put(cx, 1, cz, 'crystal'); box(cx - 1, 1, cz - 1, cx + 1, 8, cz + 1, 'crystal'); // 중앙 수정 첨탑
-      put(cx, 9, cz, 'diamond');
-      for (let i = 0; i < 10; i++) { const [sx, sz] = zoneSpot(cx, cz, 15); oreVein(sx, sz, i % 2 ? 'diamond' : 'crystal', 3); }
-    }
-    // ── 4) 동: 사암 지구라트 + 미로 ──
-    {
-      const cx = C[2].x, cz = C[2].z;
-      for (let lvl = 0; lvl < 6; lvl++) { // 6단 계단식 지구라트(속 빔)
-        const half = 7 - lvl;
-        box(cx - half, lvl + 1, cz - half, cx + half, lvl + 1, cz + half, lvl === 5 ? 'gold' : 'sandstone', lvl < 5);
-      }
-      // 사암 미로 (격자 벽, 결정적 구멍)
-      const mx = cx - 4, mz = cz + 12;
-      for (let x = 0; x < 14; x++) for (let z = 0; z < 14; z++) {
-        if ((x % 2 === 0 || z % 2 === 0) && rnd() < 0.72) { put(mx + x, 1, mz + z, 'granite'); put(mx + x, 2, mz + z, 'moss'); }
-      }
-      for (let i = 0; i < 8; i++) { const [sx, sz] = zoneSpot(cx, cz, 16); oreVein(sx, sz, i % 3 === 0 ? 'ruby' : i % 3 === 1 ? 'gold' : 'copper', 3); }
-    }
-    // ── 5) 남: 트리하우스 마을 + 공중 다리 ──
-    {
-      const cx = C[3].x, cz = C[3].z;
-      const posts = [[cx - 8, cz - 6], [cx + 7, cz - 5], [cx + 6, cz + 7], [cx - 7, cz + 6], [cx, cz]];
-      for (const [px, pz] of posts) {
-        for (let y = 1; y <= 7; y++) put(px, y, pz, 'wood');
-        box(px - 2, 8, pz - 2, px + 2, 8, pz + 2, 'plank'); // 나무집 바닥
-        box(px - 2, 9, pz - 2, px + 2, 10, pz + 2, 'wood', true); // 벽
-        for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) put(px + dx, 11, pz + dz, (dx + dz) % 2 ? 'leaf' : 'leafDark'); // 지붕
-        for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) put(px + dx, 12, pz + dz, 'leafLight');
-      }
-      for (let i = 0; i < posts.length - 1; i++) skyBridge(posts[i][0], posts[i][1], posts[i + 1][0], posts[i + 1][1], 8, 'plank');
-      for (let i = 0; i < 8; i++) { const [sx, sz] = zoneSpot(cx, cz, 16); oreVein(sx, sz, i % 2 ? 'emerald' : 'moss', 3); }
-    }
-    // ── 6) 서: 흑요석 요새 + TNT 보관소 ──
-    {
-      const cx = C[4].x, cz = C[4].z;
-      box(cx - 7, 1, cz - 7, cx + 7, 6, cz + 7, 'basalt', true); // 현무암 성벽
-      for (let dx = -7; dx <= 7; dx += 14) for (let dz = -7; dz <= 7; dz += 14) keepTower(cx + dx, cz + dz, 11, 'obsidian', 'ruby');
-      box(cx - 2, 1, cz - 2, cx + 2, 7, cz + 2, 'obsidian', true); // 중앙 흑요석 아성
-      put(cx, 8, cz, 'diamond');
-      // 용암 해자 (요새 앞) — 바닥 한 줄을 용암으로 (floor 교체)
-      for (let x = cx - 8; x <= cx + 8; x++) if (inBounds(x, cz - 9)) setBlock(x, 0, cz - 9, 'lava');
-      // TNT 보관소 — 요새 안뜰의 폭탄 더미 (쏘거나 부수면 연쇄 폭발!)
-      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) { put(cx + dx, 1, cz + dz + 4, 'tnt'); put(cx + dx, 2, cz + dz + 4, 'tnt'); }
-      for (let i = 0; i < 8; i++) { const [sx, sz] = zoneSpot(cx, cz, 16); oreVein(sx, sz, i % 3 === 0 ? 'diamond' : i % 3 === 1 ? 'ruby' : 'coal', 3); }
-    }
+    genCastle(); genRoads(); genWalks();
+    [map.marks[0], map.marks[1], map.hero, map.marks[2]].forEach((name, i) => MARKS[name](C[i + 1].x, C[i + 1].z + (i === 2 ? 3 : 0)));
+    // TNT 보관소 — 서쪽 상징물 앞의 폭탄 더미 (쏘거나 부수면 연쇄 폭발!)
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (let y = 1; y <= 2; y++) put(C[4].x + 13 + dx, y, C[4].z + 6 + dz, 'tnt');
+    // 성문 밖 길 양옆의 나무 — 첫 화면의 가운데 거리를 채운다 (문항이 놓일 x ±5 안쪽은 비운다)
+    for (const [x, z, h] of [[-10, 17, 3], [11, 18, 4], [-15, 21, 4], [16, 20, 3], [-9, 27, 4], [10, 28, 3]]) if (floorOk(x, z)) genTree(x, z, h, treeFor(z > 24 ? map.zones[3] : map.zones[0], x, z));
   }
   // ── 7) 맵 전역에 흩뿌린 광맥·바위 (탐험·채굴 재미) — 언덕이 생긴 뒤 지면 위에 올린다 ──
   function genScatter() {
@@ -718,7 +913,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     for (let i = 0; i < 70; i++) {
       const ang = rnd() * Math.PI * 2, rad = 22 + rnd() * (WORLD_R - 28);
       const vx = clampW(Math.round(Math.cos(ang) * rad)), vz = clampW(Math.round(Math.sin(ang) * rad));
-      if (Math.hypot(vx, vz) < RC + 3) continue; // 중앙 성 안뜰은 비움
+      if (reserved(vx, vz, -2)) continue; // 성·길·상징물 자리는 비움
       oreVein(vx, vz, veinTypes[Math.floor(rnd() * veinTypes.length)], 2 + Math.floor(rnd() * 3));
     }
   }
@@ -738,7 +933,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   const HILL_MAX = 5;
   function genHills() {
     const dist = new Float32Array(GN * GN).fill(1e3);
-    const centerFlat = mapId === 'ocean' ? 28 : 22;
+    const centerFlat = 22;
     for (let x = -WORLD_R; x <= WORLD_R; x++) for (let z = -WORLD_R; z <= WORLD_R; z++) {
       const top = store.topY(x, z, WORLD_Y_MIN - 1);
       const surf = typeAt(x, 0, z);
@@ -815,18 +1010,39 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       const kind = zoneAt(x, z);
       taken.push([x, z]);
       if (kind === 'plaza' || kind === 'forest') {
-        if (pick < 0.8) genTree(x, z, 3 + Math.floor(size * 3), 'leaf', base);
+        if (pick < 0.8) genTree(x, z, 3 + Math.floor(size * 3), treeFor(kind, x, z), base);
         else { setBlock(x, base + 1, z, 'moss'); if (size > 0.5) setIfEmpty(x + 1, hillAt(x + 1, z) + 1, z, 'stone'); }
       } else if (kind === 'snowfield') {
-        if (pick < 0.7) genTree(x, z, 3 + Math.floor(size * 2), 'snow', base);
-        else { setBlock(x, base + 1, z, 'snow'); if (size > 0.4) setBlock(x, base + 2, z, 'ice'); }
+        if (pick < 0.75) genTree(x, z, 3 + Math.floor(size * 2.6), 'pine', base);
+        else { setBlock(x, base + 1, z, 'ice'); if (size > 0.4) setBlock(x, base + 2, z, 'crystal'); }
       } else if (kind === 'desert') {
-        if (pick < 0.65) { const h = 2 + Math.floor(size * 3); for (let y = 1; y <= h; y++) setBlock(x, base + y, z, 'leaf'); if (h >= 3) setIfEmpty(x + 1, base + 2, z, 'leaf'); }
+        if (pick < 0.7) genTree(x, z, 2 + Math.floor(size * 3), treeFor(kind, x, z), base);
         else { setBlock(x, base + 1, z, 'sandstone'); if (size > 0.5) setBlock(x, base + 2, z, 'clay'); }
+      } else if (pick < 0.45) {
+        genTree(x, z, 2 + Math.floor(size * 3), 'char', base);
       } else {
         const h = 1 + Math.floor(size * 4);
-        for (let y = 1; y <= h; y++) setBlock(x, base + y, z, y === h && pick < 0.3 ? 'coal' : pick < 0.6 ? 'basalt' : 'obsidian');
+        for (let y = 1; y <= h; y++) setBlock(x, base + y, z, y === h && pick < 0.55 ? 'ember' : pick < 0.8 ? 'basalt' : 'obsidian');
       }
+    }
+  }
+
+  // 작은 장식(풀·꽃·돌멩이) — 부딪히지 않는다. 성문 앞에 촘촘하고 멀리는 드문드문
+  function genDecor() {
+    const dr = mulberry32((classSeed ^ 0x3c6ef372) >>> 0);
+    const LIST = {
+      plaza: ['tuft', 'tuft', 'flowerR', 'flowerY', 'flowerW', 'tuft'], forest: ['tuft', 'mushroom', 'tuft', 'flowerP', 'flowerW'],
+      snowfield: ['drift', 'drift', 'pebble', 'gemlet'], desert: ['bush', 'pebble', 'pebble', 'tuft'], volcano: ['ash', 'ash', 'pebble'],
+    };
+    if (mapId === 'ocean') LIST.desert = LIST.plaza = ['shell', 'tuft', 'reed', 'flowerY', 'pebble'];
+    if (mapId === 'sky') LIST.plaza = ['flowerP', 'flowerW', 'tuft', 'tuft', 'flowerY'];
+    for (let i = 0; i < 330; i++) {
+      const near = i < 130, a = dr(), b = dr(), c = dr();
+      const x = near ? Math.round((a - 0.5) * 34) : Math.floor(a * 133) - 66, z = near ? Math.round(3 + b * 28) : Math.floor(b * 133) - 66;
+      if (Math.abs(x) <= 2 && z > 0) continue; // 길 위에는 두지 않는다
+      const y = hillAt(x, z), kind = zoneAt(x, z), t = typeAt(x, y, z);
+      if (store.topY(x, z, -99) !== y || t !== ZONE_FLOOR[kind]) continue;
+      store.addDecor(x, y + 1, z, LIST[kind][Math.floor(c * LIST[kind].length)]);
     }
   }
 
@@ -834,7 +1050,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   const COURSE_OFFSETS = [[6, 6], [-6, 6], [0, 5], [-9, -9], [3, 1], [3, -9], [9, 2], [-15, 2], [9, -9], [-15, -9], [-3, -17]];
   const portalAt = (cx, cz) => [[cx + 9, cz - 9], [cx - 9, cz + 9]]; // seedPortals의 plaza 쪽 자리와 같다
   function courseCost(def, layout) {
-    const soft = { wood: 1, leaf: 1, leafDark: 1, leafLight: 1, snow: 1, crate: 1 };
+    const soft = { wood: 1, leaf: 1, leafDark: 1, leafLight: 1, leafSnow: 1, leafPink: 1, cactus: 1, char: 1, snow: 1, crate: 1 };
     let cost = 0;
     const at = (x, y, z, w) => { const t = typeAt(x, y, z); if (t) cost += soft[t] ? w * 0.3 : w; };
     for (const [x, y, z] of layout.cells) {
@@ -842,6 +1058,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       for (let k = 0; k <= 3; k++) at(x, y + k, z, 2);
       // 시작 지점·성문 앞길·우리 반 탑 자리는 비워 둔다
       if (Math.abs(x) <= 2 && z >= 4 && z <= 24) cost += 8;
+      if (def.cz === 0 && z >= 3 && Math.abs(x) <= (z + 1) * 1.3) cost += 4; // 첫 화면에서 바깥 풍경을 가린다
+      if (!floorOk(x, z)) cost += 6; // 떨어지면 허공·물
       if (Math.abs(x - MONUMENT.x) <= 4 && Math.abs(z - MONUMENT.z) <= 2) cost += 8;
       for (const [px, pz] of portalAt(def.cx, def.cz)) if (Math.abs(x - px) <= 1 && Math.abs(z - pz) <= 1) cost += 8;
     }
@@ -874,21 +1092,24 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     // 지층: 지표(y=0) → 흙 2층 → 광물이 박힌 암반 3층 → 기반암(y=-6). 외곽 기둥은 전부 기반암(벽 포함)
     for (let x = -WORLD_R; x <= WORLD_R; x++) {
       for (let z = -WORLD_R; z <= WORLD_R; z++) {
+        const land = landDepth(x, z);
         if (Math.abs(x) === WORLD_R || Math.abs(z) === WORLD_R) {
-          for (let y = WORLD_Y_MIN; y <= 2; y++) setBlock(x, y, z, 'bedrock'); // 외곽 벽
+          if (mapId === 'sky') continue; // 하늘 섬에는 벽이 없다
+          const rim = mapId === 'ocean' ? 1 : 2 + (cellNoise(x >> 1, z >> 1) < 0.4 ? 1 : 0);
+          for (let y = WORLD_Y_MIN; y <= rim; y++) setBlock(x, y, z, 'cliff'); // 외곽 절벽
           continue;
         }
-        if (mapId === 'sky' && skyHole(x, z)) continue; // 하늘 섬 특수: 구멍 (바닥 없음)
+        if (mapId === 'sky' && land < 0) continue; // 섬과 섬 사이는 허공
         const kind = zoneAt(x, z);
         const soil = ZONE_SOIL[kind] || ZONE_SOIL.plaza;
-        const d = Math.hypot(x, z);
-        setBlock(x, WORLD_Y_MIN, z, 'bedrock');
-        for (let y = WORLD_Y_MIN + 1; y <= -3; y++) setBlock(x, y, z, deepBlock(x, y, z, kind));
-        if (mapId === 'ocean' && d > 20 && d <= 26) {
-          // 바다 마을 특수: 존 경계 링을 water로 (밑에 sand 바닥)
+        const bottom = mapId === 'sky' ? WORLD_Y_MIN + Math.max(1, Math.min(4, 5 - Math.floor(land * 0.8))) : WORLD_Y_MIN; // 섬 아래쪽은 가장자리로 갈수록 얇다
+        for (let y = bottom; y <= -3; y++) setBlock(x, y, z, y === bottom && bottom <= WORLD_Y_MIN + 1 ? 'bedrock' : deepBlock(x, y, z, kind));
+        if (land < 0) { // 바다: 얕은 모래 바닥 위의 물
           setBlock(x, -2, z, 'sandstone');
           setBlock(x, -1, z, 'sand');
           setBlock(x, 0, z, 'water');
+        } else if (mapId === 'ocean' && land < 1.6) { // 모래사장
+          setBlock(x, -2, z, 'sandstone'); setBlock(x, -1, z, 'sand'); setBlock(x, 0, z, 'sand');
         } else {
           setBlock(x, -2, z, soil[1]);
           setBlock(x, -1, z, soil[0]);
@@ -908,6 +1129,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const dist = genHills();
     genScatter();
     genNature(dist);
+    genDecor();
     stampCourses(); // 뒤에 생긴 잎·바위가 덮은 발판을 다시 깔고 머리 위를 비운다
     // 시작 지점과 성문까지의 길, 우리 반 탑 자리를 비우고 맨바닥으로 만든다 (난수 소비 없음)
     const clearArea = (x0, x1, z0, z1, h) => {
@@ -917,9 +1139,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
         if (!t || BLOCK_TYPES[t].hazard || BLOCK_TYPES[t].swim) setBlock(x, 0, z, ZONE_FLOOR[zoneAt(x, z)] || 'grass');
       }
     };
-    clearArea(-1, 1, 1, RC, 5); // 카메라가 물러설 뒤쪽부터 성문까지
-    clearArea(-2, 2, SPAWN.z - 1, RC - 1, 5); // 성문을 가리는 나뭇가지
-    clearArea(-1, 1, RC + 1, RC + 2, 2); // 성문 밖 다리 밑
+    clearArea(-2, 2, 1, RC, 5); // 카메라가 물러설 뒤쪽부터 성문까지
+    clearArea(-3, 3, SPAWN.z - 1, RC + 10, 6); // 성문과 그 앞길을 가리는 나뭇가지
     clearArea(-4, 4, SPAWN.z - 3, RC - 1, 0); // 발 디딜 자리에 용암·물 없음
     clearArea(MONUMENT.x - 3, MONUMENT.x + 3, MONUMENT.z - 1, MONUMENT.z + 1, 6);
   }
@@ -936,40 +1157,65 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   function topY(x, z) { return store.topY(x, z, 0); }
 
   // ---------- 지형 렌더링: 청크 메시 (보이는 면만, 정점색) ----------
+  // 무늬 판은 배열 텍스처 1장(층 = 재료·면) — 좌표는 셰이더가 블록 위치에서 바로 구해 정점 자료가 늘지 않는다
+  const tileTex = new THREE.DataArrayTexture(store.tiles.data, store.tiles.size, store.tiles.size, store.tiles.layers);
+  tileTex.format = THREE.RGBAFormat; tileTex.type = THREE.UnsignedByteType; tileTex.colorSpace = THREE.SRGBColorSpace;
+  tileTex.wrapS = tileTex.wrapT = THREE.RepeatWrapping;
+  tileTex.magFilter = THREE.NearestFilter; tileTex.minFilter = THREE.LinearMipmapNearestFilter; tileTex.generateMipmaps = true;
+  tileTex.anisotropy = Math.min(2, renderer.capabilities.getMaxAnisotropy());
+  tileTex.needsUpdate = true;
+  const flow = { value: 0 }; // 물·용암이 흐른 시간
+  function useTiles(mat) {
+    mat.onBeforeCompile = (sh) => {
+      sh.uniforms.uTiles = { value: tileTex }; sh.uniforms.uFlow = flow;
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', `#include <common>
+          attribute vec4 tile; uniform float uFlow; varying vec2 vTile; flat varying float vLayer; flat varying float vGlow;`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+          vTile = (abs(normal.y) > 0.5 ? position.xz : abs(normal.x) > 0.5 ? position.zy : position.xy) + 0.5;
+          vTile.y += tile.y > 1.5 ? uFlow * 6.0 : tile.y * uFlow;
+          vLayer = tile.x; vGlow = tile.z;`);
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+          uniform sampler2DArray uTiles; varying vec2 vTile; flat varying float vLayer; flat varying float vGlow;`)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          diffuseColor.rgb *= texture(uTiles, vec3(vTile, vLayer)).rgb;`)
+        .replace('#include <opaque_fragment>', `outgoingLight = mix(outgoingLight, diffuseColor.rgb, vGlow); // 용암·등불은 밤에도 밝다
+          #include <opaque_fragment>`);
+    };
+    return mat;
+  }
   // 빛 받는 지형 재질: 톤매핑 밖의 램버트 — 바탕색 #e0e8f5가 따뜻한 조명을 상쇄해 햇빛 받는 윗면이 선언한 색으로 보인다
-  const terrainMat = new THREE.MeshLambertMaterial({ color: 0xe0e8f5, vertexColors: true, toneMapped: false });
-  const glowMat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true, toneMapped: false }); // 용암(스스로 빛남)
+  const terrainMat = useTiles(new THREE.MeshLambertMaterial({ color: new THREE.Color(0xe0e8f5).multiplyScalar(TONE_MAX), vertexColors: true, toneMapped: false }));
   const chunkMeshes = new Array(store.chunkCount).fill(null);
   function rebuildChunk(ci) {
-    const data = store.meshChunk(ci);
-    const slot = chunkMeshes[ci] || (chunkMeshes[ci] = { lit: null, unlit: null });
-    for (const kind of ['lit', 'unlit']) {
-      const d = data[kind];
-      let m = slot[kind];
-      if (!d) {
-        if (m) { scene.remove(m); m.geometry.dispose(); slot[kind] = null; }
-        continue;
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(d.position, 3));
-      geo.setAttribute('normal', new THREE.BufferAttribute(d.normal, 3));
-      geo.setAttribute('color', new THREE.BufferAttribute(d.color, 3));
-      geo.setIndex(new THREE.BufferAttribute(d.index, 1));
-      geo.computeBoundingSphere();
-      if (m) { m.geometry.dispose(); m.geometry = geo; }
-      else {
-        m = new THREE.Mesh(geo, kind === 'lit' ? terrainMat : glowMat);
-        m.matrixAutoUpdate = false;
-        m.name = 'terrain-chunk';
-        scene.add(m);
-        slot[kind] = m;
-      }
+    const d = store.meshChunk(ci).lit;
+    let m = chunkMeshes[ci];
+    if (!d) {
+      if (m) { scene.remove(m); m.geometry.dispose(); chunkMeshes[ci] = null; }
+      return;
     }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(d.position, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(d.normal, 4));
+    geo.setAttribute('color', new THREE.BufferAttribute(d.color, 4, true));
+    geo.setAttribute('tile', new THREE.BufferAttribute(d.tile, 4));
+    geo.setIndex(new THREE.BufferAttribute(d.index, 1));
+    geo.computeBoundingSphere();
+    if (m) { m.geometry.dispose(); m.geometry = geo; return; }
+    m = chunkMeshes[ci] = new THREE.Mesh(geo, terrainMat);
+    m.matrixAutoUpdate = false;
+    m.name = 'terrain-chunk';
+    scene.add(m);
   }
   function flushDirty() {
-    if (!store.dirty.size) return;
-    for (const ci of store.dirty) rebuildChunk(ci);
-    store.dirty.clear();
+    if (store.dirty.size) {
+      for (const ci of store.dirty) { rebuildChunk(ci); store.later.delete(ci); }
+      store.dirty.clear();
+      return;
+    }
+    // 그늘만 달라진 이웃 청크는 한가한 프레임에 하나씩
+    for (const ci of store.later) { rebuildChunk(ci); store.later.delete(ci); break; }
   }
   store.markAllDirty();
   flushDirty();
@@ -1089,7 +1335,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     if (dy) { aim.pitchTo = null; aim.pitchBack = null; } // 직접 시점을 맞췄으면 자동 수평 맞춤을 그만둔다
   }
   // 조준 시점(총을 들었을 때): 어깨너머로 비켜 서고 시선을 수평 가까이 — 십자선이 내 캐릭터를 가리지 않는다
-  const AIM_SIDE = 0.9, AIM_UP = 0.4, AIM_PITCH = 0.14;
+  const AIM_SIDE = 0.9, AIM_UP = 0.4, AIM_PITCH = 0.01; // 거의 수평 — 총알이 땅에 박히지 않고 곧게 멀리 간다
   const aim = { on: false, k: 0, pitchTo: null, pitchBack: null };
   function setAimMode(on) {
     on = !!on;
@@ -1267,7 +1513,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     // 접지 판정 (아래로 살짝 밀어보기)
     player.grounded = aabbSolid(player.pos.x, player.pos.y - 0.05, player.pos.z) && player.vel.y <= 0;
     if (wantStep && player.grounded && autoStep && !aabbSolid(player.pos.x, player.pos.y + 1.02, player.pos.z)) {
-      player.vel.y = STEP_UP_V; // 한 칸(1.26블록)만 넘는 작은 점프 — 이중 점프 1회는 남겨 둔다
+      player.vel.y = STEP_UP_V + PLAYER.GRAVITY * dt * 0.5; // 한 칸(1.26블록)만 넘는 작은 점프(느린 기기에서 긴 프레임 때문에 낮아지는 만큼 보탠다) — 이중 점프 1회는 남겨 둔다
       player.grounded = false;
       player.jumpsUsed = 1;
       player.coyote = 0;
@@ -1306,7 +1552,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   const NEAR_IN = 2.2, NEAR_OUT = 2.7; // 1인칭 전환 거리(들어갈 때/나올 때 — 경계에서 깜빡이지 않게 차이를 둔다)
   const UP = new THREE.Vector3(0, 1, 0);
   let nearView = false;
-  const _right = new THREE.Vector3();
+  const _right = new THREE.Vector3(), _flat = new THREE.Vector3();
+  let duck = 0; // 카메라를 낮춘 정도 (0~1)
   function updateCamera(dt) {
     // 조준 전환은 약 0.2초에 걸쳐 부드럽게 (움직임 줄이기에서는 바로)
     aim.k = calm ? (aim.on ? 1 : 0) : Math.max(0, Math.min(1, aim.k + (aim.on ? dt : -dt) * 5));
@@ -1323,6 +1570,15 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     // 카메라가 지형에 파묻히지 않도록 DDA로 거리 클램프 (장애물보다 멀어지면 안 된다)
     const clearDist = (from) => { const h = raycastVoxel(from, dir, cam.dist); return h ? Math.max(0.4, Math.min(cam.dist, h.dist - 0.45)) : cam.dist; };
     let dist = clearDist(target);
+    // 다리·처마 밑: 1인칭으로 바뀌기 전에 카메라를 낮춰 본다. 뒤가 트여 있으면 그대로 뒤에서 따라간다
+    const flat = cam.pitch > 0.02 ? raycastVoxel(target, _flat.set(Math.sin(cam.yaw), 0, Math.cos(cam.yaw)), 5.2) : true;
+    const wantDuck = dist < (duck > 0 ? 4 : 3) && !flat;
+    duck = calm ? (wantDuck ? 1 : 0) : Math.max(0, Math.min(1, duck + (wantDuck ? dt : -dt) * 6));
+    if (duck > 0) {
+      const p = cam.pitch * (1 - duck);
+      dir.set(Math.sin(cam.yaw) * Math.cos(p), Math.sin(p), Math.cos(cam.yaw) * Math.cos(p));
+      dist = Math.max(clearDist(target), wantDuck ? NEAR_OUT : 0);
+    }
     // 좁은 곳(굴·수직 갱도·벽에 등을 댄 자리)에서는 카메라가 캐릭터 머리 속으로 밀려 들어간다.
     // 그때는 1인칭으로 바꿔 캐릭터를 숨기고 눈높이에서 정면을 본다 — 굴을 파 들어갈 때 앞이 보인다.
     const wantNear = dist < (nearView ? NEAR_OUT : NEAR_IN);
@@ -1504,7 +1760,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       }
     }
     // 좀비 폭발 피해 (범위 내 좀비에게 큰 피해)
-    damageZombiesInRadius(pos, radius + 0.6, 160);
+    // 친구가 터뜨린 것은 내 점수가 되지 않는다
+    if (!remote) damageZombiesInRadius(pos, radius + 0.6, 160);
     // 연출
     burst(pos, 0xf6ac3e, 30);
     burst(pos, 0x88756d, 20);
@@ -1707,7 +1964,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     list.push('jet', 'jet', 'firework', 'firework');
     for (let i = 0; i < 40; i++) list.push('coin');
     for (const type of list) {
-      const x = Math.floor(irnd() * 133 - 66), z = Math.floor(irnd() * 133 - 66);
+      let x = Math.floor(irnd() * 133 - 66), z = Math.floor(irnd() * 133 - 66);
+      // 섬 맵에서 허공·바다 위라면 가운데 쪽으로 당겨 땅 위에 놓는다
+      for (let k = 0; k < 40 && landDepth(x, z) < 1; k++) { x -= Math.sign(x) * Math.min(2, Math.abs(x)); z -= Math.sign(z) * Math.min(2, Math.abs(z)); }
       let y = 1;
       while (store.get(x, y, z) !== 0 && y < 14) y++;
       spawnItem(type, new THREE.Vector3(x, y + 0.4, z));
@@ -1766,9 +2025,16 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       treasureGroup.add(g);
     });
   }
-  function openTreasure(g) {
+  function setLidOpen(g) {
     g.userData.opened = true;
     g.userData.lid.rotation.x = -1.0; // 뚜껑 열림 연출 (뒤쪽 경첩 기준)
+  }
+  // 오늘 이미 연 상자는 열린 채로 둔다 (보상은 없다)
+  function markTreasuresOpened(indexes) {
+    for (const g of treasureGroup.children) if (indexes.includes(g.userData.treasureIndex)) setLidOpen(g);
+  }
+  function openTreasure(g) {
+    setLidOpen(g);
     burst(g.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 0xffcf59, 26);
     burst(g.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 0xfffaf0, 12, 0.5);
     emit('treasureOpen', g.userData.treasureIndex);
@@ -1852,6 +2118,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
         const c = new THREE.Vector3(x + ox, gy + 1.3 + oy, z);
         score += (sees(camPos, c) ? 2 : 0) + (sees(eye, c) ? 1 : 0);
       }
+      // 캐릭터 몸과 이름표 뒤에 숨지 않게 화면에서 옆으로 비켜난 자리를 먼저 고른다
+      const away = z - camPos.z;
+      if ((Math.abs(x) - 0.75) / away > 0.1) score += 4;
       found.push({ x, z, y: gy, score });
     }
     const top = found.reduce((a, f) => Math.max(a, f.score), 0);
@@ -2234,6 +2503,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     scene.add(ring);
     return { x, z, y: gy + 0.5, mesh: ring, other: null, standT: 0, color: colors[0] };
   }
+  // 먼 쪽 포털은 상징물 앞 길가에 세운다 (건물 속이나 화산 꼭대기가 아니라)
+  const farPortal = (c) => (c.x === 0 ? [7, Math.sign(c.z) * 31] : [Math.sign(c.x) * 31, 5]);
   function seedPortals() {
     const pi = Math.max(0, map.zones.indexOf('plaza'));
     const farIdx = [1, 2, 3, 4].filter((i) => i !== pi).slice(0, 2);
@@ -2242,7 +2513,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     farIdx.forEach((fi, k) => {
       const pc = ZONE_CENTERS[pi], fc = ZONE_CENTERS[fi];
       const a = makePortalEnd(clampW(pc.x + offsets[k][0]), clampW(pc.z + offsets[k][1]), colors[k]);
-      const b = makePortalEnd(clampW(fc.x + 4), clampW(fc.z + 4), colors[k]);
+      const b = makePortalEnd(...farPortal(fc), colors[k]);
       a.other = b; b.other = a;
       portals.push(a, b);
     });
@@ -2387,8 +2658,16 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const bright = 0.5 + 0.5 * Math.cos(getTimeOfDay() * Math.PI * 2); // 1=낮, 0=밤 (sin 보간)
     hemi.intensity = HEMI_DAY * (0.24 + 0.76 * bright);
     sun.intensity = SUN_DAY * (0.09 + 0.91 * bright);
-    cloudMat.color.copy(cloudDay).multiplyScalar(0.2 + 0.8 * bright); // 무광 구름도 밤에는 어둡게
+    cloudMat.color.copy(cloudNight).lerp(cloudDay, bright); // 무광 구름도 밤에는 어둡게
     bgColor.copy(nightColor).lerp(dayColor, bright);
+    topColor.copy(nightTop).lerp(dayTop, bright);
+    skyMat.uniforms.uDay.value = bright;
+    sunOrb.visible = bright > 0.5; moonOrb.visible = !sunOrb.visible;
+    farMat.color.setRGB(0.1 + 0.9 * bright, 0.13 + 0.87 * bright, 0.26 + 0.74 * bright);
+    if (!calm) { // 물결과 구름은 아주 천천히 — 움직임 줄이기에서는 멈춘다
+      flow.value = (flow.value + dt * 0.18) % 16;
+      cloudMesh.position.x = Math.sin(worldTime * 0.012) * 14;
+    }
     scene.fog.color.copy(bgColor);
     stars.visible = bright < 0.3; // 밤에만 별
     if (bright < 0.35) {
@@ -2904,7 +3183,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     applyDiffs,
     dropBomb, explodeAt, setOnBombExploded: (cb) => { onBombExploded = cb; },
     shoot, shootFrom, setOnProjectileHit: (cb) => { onProjectileHit = cb; },
-    burst,
+    burst, markTreasuresOpened,
     setQuizBlocks, updateQuizBlockState, celebrateQuizBlock, nearestQuizBlock,
     nextQuiz, cycleQuizTarget, setClassStage,
     // 안전 모드·조준 시점·보상·접근성

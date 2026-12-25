@@ -259,6 +259,14 @@
     connect();
   });
 
+  // ---------- 저장 공간 (정적 모드) ----------
+  // 가득 차면 새 결과가 이 창에만 남으므로, 비울 때까지 계속 알려 준다
+  const showStorage = () => show('storage-banner', Boolean(window.bqStorageFull));
+  window.addEventListener('bq-storage', () => show('storage-banner', true));
+  window.addEventListener('bq-storage-ok', () => show('storage-banner', false));
+  showStorage();
+  onClick('btn-storage-backup', () => saveBackup());
+
   // ---------- 주소·QR ----------
   // 지금 페이지 기준으로 첫 화면 주소를 만든다 — 하위 경로(/mdbf2026/)에서도 정확
   function joinUrl() {
@@ -293,6 +301,8 @@
   onClick('btn-net-share', pickShare);
 
   // ---------- 우리 반 ----------
+  let labels = new Map(); // 같은 별명을 쓰는 학생을 구분하는 이름 (학생 id → '민준 (2)')
+  const nameOf = (s) => labels.get(s.id) || s.name;
   function goalHtml() {
     const g = Core.classGoal(cls.leaderboard.classCorrect);
     return `<div class="goal-text">우리 반이 함께 맞힌 문제 <b>${BQ.fmt(g.total)}개</b>${g.next === null ? ' · 모든 단계를 이뤘어요!' : ` · 다음 단계까지 <b>${BQ.fmt(g.next - g.total)}개</b>`}</div>
@@ -335,18 +345,18 @@
   }
   function renderStudents() {
     const rows = [...cls.leaderboard.rankings];
-    if ($('dash-sort').value === 'name') rows.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    if ($('dash-sort').value === 'name') rows.sort(byName);
     const online = rows.filter((r) => r.online).length;
     $('dash-count').textContent = `${rows.length}명${rows.length ? ` · 접속 ${online}명` : ''}`;
     $('dash-goal').innerHTML = goalHtml();
     $('dash-students').innerHTML = rows.length ? rows.map((r) => `
       <div class="student-row" data-id="${esc(r.id)}">
         <img src="${BQ.avatarDataURL(r.avatar, 32)}" width="36" height="36" alt="" />
-        <span class="nm">${esc(r.name)} <span class="dot ${r.online ? 'on' : ''}"></span> <span class="t-hint">${r.online ? '접속 중' : '나감'}</span></span>
+        <span class="nm">${esc(nameOf(r))} <span class="dot ${r.online ? 'on' : ''}"></span> <span class="t-hint">${r.online ? '접속 중' : '나감'}</span></span>
         <span class="st">정답 ${r.correct}/${r.answered} · 배움 ${BQ.fmt(r.points)}점</span>
         <span class="acts">
-          <button type="button" class="btn small" data-act="rename" aria-label="${esc(r.name)} 이름 바꾸기">이름 바꾸기</button>
-          <button type="button" class="btn small" data-act="kick" aria-label="${esc(r.name)} 내보내기">내보내기</button>
+          <button type="button" class="btn small" data-act="rename" aria-label="${esc(nameOf(r))} 이름 바꾸기">이름 바꾸기</button>
+          <button type="button" class="btn small" data-act="kick" aria-label="${esc(nameOf(r))} 내보내기">내보내기</button>
         </span>
       </div>`).join('') : '<div class="t-empty">아직 들어온 학생이 없어요. 코드나 QR을 보여 주세요.</div>';
     renderStrip();
@@ -360,7 +370,7 @@
     if (!st) return;
     try {
       if (btn.dataset.act === 'rename') {
-        const r = await ask({ title: `「${st.name}」 이름 바꾸기`, input: { label: '새 별명', value: st.name, max: 16 }, buttons: [{ label: '바꾸기', value: 'ok', cls: 'gold' }, { label: '취소', value: '' }] });
+        const r = await ask({ title: `「${nameOf(st)}」 이름 바꾸기`, input: { label: '새 별명', value: st.name, max: 16 }, buttons: [{ label: '바꾸기', value: 'ok', cls: 'gold' }, { label: '취소', value: '' }] });
         const name = r && r.value ? Core.cleanName(r.text) : '';
         if (!r || !r.value || name === st.name) return;
         if (!name) { toast('별명을 적어 주세요.', true); return; }
@@ -368,10 +378,11 @@
         await loadClass();
         toast(`「${name}」${josa(name, '으로', '로')} 바꿨어요.`);
       } else {
-        if (!(await confirmDo(`「${st.name}」 학생을 내보낼까요?`, '<p>이 학생의 점수와 풀이 기록이 학급에서 사라져요. 코드를 알면 새 기록으로 다시 들어올 수 있어요.</p>', '내보내기', 'danger'))) return;
+        if (!(await confirmDo(`「${nameOf(st)}」 학생을 내보낼까요?`, '<p>이 학생의 점수와 풀이 기록이 학급에서 사라져요. 코드를 알면 새 기록으로 다시 들어올 수 있어요.</p>', '내보내기', 'danger'))) return;
+        const shown = nameOf(st);
         await api(`/students/${encodeURIComponent(id)}`, { method: 'DELETE' });
         await loadClass();
-        toast(`「${st.name}」 학생을 내보냈어요.`);
+        toast(`「${shown}」 학생을 내보냈어요.`);
       }
     } catch (err) { toast(err.message, true); }
   });
@@ -396,13 +407,16 @@
     const s = { classId, teacherKey: session.teacherKey, code: cls.code, name: cls.name, teacherName: cls.teacherName || '', mapKey: cls.mapKey || 'classic' };
     await copyText(`${new URL('teacher.html', location.href).href}?class=${encodeURIComponent(classId)}#k=${encodeURIComponent(JSON.stringify(s))}`, '선생님 링크를 복사했어요. 학생에게는 보내지 마세요.');
   });
-  onClick('btn-backup-save', async () => {
+  async function saveBackup() {
     const data = await window.BQShim.exportTeacherData(classId);
     download(`블록퀘스트 백업 ${cls.name} ${dateTag()}.json`, JSON.stringify(data), 'application/json');
     toast('백업 파일을 저장했어요. 학생 별명과 결과가 들어 있으니 잘 보관해 주세요.');
-  });
+  }
+  onClick('btn-backup-save', saveBackup);
   onClick('btn-backup-load', () => $('backup-file').click());
   onClick('btn-forget', async () => {
+    // 학급이 사라지면 학생 화면의 퀴즈를 끝낼 방법이 없다 (서버 학급은 그대로 남는다)
+    if (IS_STATIC && liveQuiz()) throw new Error('진행 중인 퀴즈를 먼저 끝내 주세요.');
     const html = IS_STATIC
       ? '<p>이 컴퓨터에 있는 퀴즈와 결과가 모두 사라지고 되돌릴 수 없어요. 필요하면 먼저 [백업 저장]을 눌러 주세요.</p>'
       : '<p>학급과 결과는 서버에 남아 있어요. 다시 열려면 [선생님 링크]가 필요하니 먼저 복사해 두세요.</p>';
@@ -466,10 +480,8 @@
   (function setupMake() {
     if (!IS_STATIC) {
       // 서버에서는 자동 만들기가 가장 빠르므로 맨 앞에 둔다
-      $('auto-card-title').textContent = '🤖 AI 자동 만들기';
       $('auto-card-sub').textContent = '파일·주소·글로 초안을 만들어요';
       $('make-cards').prepend(document.querySelector('.make-card[data-make="auto"]'));
-      $('auto-note').textContent = 'PDF, 파워포인트(pptx), 한글(hwpx), 워드(docx), 엑셀, 글 파일이나 기사·유튜브 주소를 넣으면 학습목표와 문항 초안을 만들어요.';
       setMake('auto');
       return;
     }
@@ -481,6 +493,13 @@
     document.querySelector('.material-tabs').prepend(document.querySelector('[data-mtab="text"]'));
     setMaterial('text');
   })();
+  // 서버에 AI 키가 없으면 AI가 만든다고 말하지 않는다
+  function renderAutoCard() {
+    if (IS_STATIC) return;
+    const what = 'PDF, 파워포인트(pptx), 한글(hwpx), 워드(docx), 엑셀, 글 파일이나 기사·유튜브 주소를 넣으면 학습목표와 문항 초안을 만들어요.';
+    $('auto-card-title').textContent = cls.aiReady ? '🤖 AI 자동 만들기' : '⚙️ 자료에서 자동 만들기';
+    $('auto-note').textContent = cls.aiReady ? what : `${what} 이 서버에는 AI 키가 없어서 간단한 규칙으로 초안을 만들어요.`;
+  }
   function setMaterial(kind) {
     document.querySelectorAll('.material-tabs .btn').forEach((b) => { const on = b.dataset.mtab === kind; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
     for (const m of ['file', 'url', 'text']) show(`mtab-${m}`, m === kind);
@@ -491,7 +510,8 @@
   const refreshPrompt = () => { $('ask-preview').textContent = promptText(); };
   for (const id of ['ask-count', 'ask-grade', 'ask-topic']) $(id).addEventListener('input', refreshPrompt);
   refreshPrompt();
-  onClick('btn-copy-prompt', () => copyText(promptText(), '요청문을 복사했어요. AI 대화창에 수업 자료와 함께 붙여넣어 주세요.'));
+  const copyPrompt = () => copyText(promptText(), '요청문을 복사했어요. AI 대화창에 수업 자료와 함께 붙여넣어 주세요.');
+  onClick('btn-copy-prompt', copyPrompt);
 
   function previewPaste() {
     const text = $('paste-text').value;
@@ -500,11 +520,22 @@
     $('btn-paste-make').disabled = !n;
     $('btn-paste-make').textContent = n ? `${n}문항 확인하러 가기 →` : '확인하러 가기 →';
     if (!pasted) { $('paste-preview').innerHTML = ''; return; }
-    const mark = (q) => (q.answerIndex >= 0 && q.choices[q.answerIndex] ? `정답: ${esc(q.choices[q.answerIndex])}` : '<b>정답을 못 찾았어요</b>');
+    if (!n) {
+      // 한 문항도 못 읽었으면 줄마다 틀린 곳을 늘어놓지 않고, 할 일 하나만 알려 준다
+      $('paste-preview').innerHTML = `<div class="found">아직 문항을 찾지 못했어요</div>
+        <div class="errs"><p>AI에게 <b>[요청문 복사]</b>의 형식대로 다시 써 달라고 해 주세요.</p><button type="button" class="btn small grass">요청문 복사</button></div>`;
+      onClick($('paste-preview').querySelector('button'), copyPrompt);
+      return;
+    }
+    // 보기가 숫자일 때 몇 번 보기인지 헷갈리지 않게 번호와 내용을 함께 보여 준다
+    const mark = (q) => {
+      const a = q.answerIndex >= 0 ? q.choices[q.answerIndex] : '';
+      return !a ? '<b>정답을 못 찾았어요</b>' : `정답: ${esc(q.choices.length === 2 ? a : `${q.answerIndex + 1}번 (${a})`)}`;
+    };
     $('paste-preview').innerHTML = `
-      <div class="found">${n ? `문항 ${n}개${pasted.objectives.length ? ` · 학습목표 ${pasted.objectives.length}개` : ''}를 찾았어요` : '아직 문항을 찾지 못했어요'}</div>
+      <div class="found">문항 ${n}개${pasted.objectives.length ? ` · 학습목표 ${pasted.objectives.length}개` : ''}를 찾았어요</div>
       ${pasted.errors.length ? `<div class="errs"><b>살펴볼 곳 ${pasted.errors.length}군데</b><ul>${pasted.errors.slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join('')}${pasted.errors.length > 8 ? `<li>그 밖에 ${pasted.errors.length - 8}군데 더 있어요.</li>` : ''}</ul></div>` : ''}
-      ${n ? `<ol>${pasted.questions.map((q) => `<li>${esc(q.prompt)} <span class="t-hint">${mark(q)}</span></li>`).join('')}</ol>` : ''}`;
+      <ol>${pasted.questions.map((q) => `<li>${esc(q.prompt)} <span class="t-hint">${mark(q)}</span></li>`).join('')}</ol>`;
   }
   let pasteTimer = null;
   $('paste-text').addEventListener('input', () => { clearTimeout(pasteTimer); pasteTimer = setTimeout(previewPaste, 200); });
@@ -898,9 +929,19 @@
   }
 
   async function startQuiz(id, how) {
-    const q = quizById(id);
+    let q = quizById(id);
     if (!q) return;
     if (q.status === 'live') { switchTab('live'); return; }
+    // 고치던 퀴즈를 저장하지 않고 시작하면 학생은 고치기 전 문제를 푼다
+    if (ed && ed.quiz.id === id && dirty()) {
+      const r = await ask({
+        title: '고친 내용이 아직 저장되지 않았어요', html: '<p>저장하지 않고 시작하면 학생은 고치기 전 문제를 풀어요.</p>',
+        buttons: [{ label: '저장하고 시작', value: 'save', cls: 'gold' }, { label: '저장 안 하고 시작', value: 'skip' }, { label: '취소', value: '' }],
+      });
+      if (!r || (r === 'save' && !(await saveQuiz()))) return;
+      q = quizById(id);
+      if (!q) return;
+    }
     if (Core.needsReview(q) || !Core.validateQuiz(q).ok) {
       if (!(await canReplaceEditor())) return;
       openEditor(q);
@@ -1018,16 +1059,17 @@
     if (tab === 'live') renderLive();
     if (pjMode === 'join') renderProjectorInfo();
   }
-  const byName = (a, b) => String(a.name).localeCompare(String(b.name), 'ko');
+  const byName = (a, b) => String(nameOf(a)).localeCompare(String(nameOf(b)), 'ko');
   const nums = (list) => (list.length > 4 ? `${list.slice(0, 4).join(', ')}번 등 ${list.length}문항` : `${list.join(', ')}번`);
   const hasStarted = (s) => s.answers.some(Boolean) || (s.trying || []).some(Boolean);
   // 지금 살펴볼 학생: 세 가지 이유 중 하나라도 있으면 보여준다
   function stuckReasons(s) {
-    if (!s.online || s.completedAt) return [];
+    if (!s.online) return [];
+    const wrong = s.answers.flatMap((a, i) => (a && !a.correct && !a.repaired ? [i + 1] : []));
+    if (s.completedAt) return wrong.length >= 2 ? [`다 풀었어요. ${wrong.length}문항은 복습이 필요해요`] : [];
     const out = [];
     const idle = Math.floor((Date.now() - (progressAt.get(s.id) || { at: Date.now() }).at) / 60000);
     const trying = (s.trying || []).flatMap((t, i) => (t ? [i + 1] : []));
-    const wrong = s.answers.flatMap((a, i) => (a && !a.correct && !a.repaired ? [i + 1] : []));
     if (wrong.length >= 2) out.push(`${nums(wrong)} 틀림`);
     if (trying.length) out.push(`${nums(trying)} 힌트 보고 다시 푸는 중`);
     if (idle >= 2) out.push(hasStarted(s) ? `${idle}분째 새로 푼 문제가 없어요` : `${idle}분째 아직 시작 전이에요`);
@@ -1055,7 +1097,7 @@
       + T({ label: '첫 시도 정답률', value: cells.length ? BQCharts.pct(cells.filter((a) => a.firstCorrect).length / cells.length) : '-', sub: `답 ${cells.length}개` });
     const stuck = students.map((s) => ({ s, why: stuckReasons(s) })).filter((x) => x.why.length);
     $('live-stuck').innerHTML = stuck.length
-      ? stuck.map(({ s, why }) => `<div class="help-row"><b>${esc(s.name)}</b><span>${esc(why.join(' · '))}</span></div>`).join('')
+      ? stuck.map(({ s, why }) => `<div class="help-row"><b>${esc(nameOf(s))}</b><span>${esc(why.join(' · '))}</span></div>`).join('')
       : `<div class="t-empty">${students.length ? '지금은 막혀 있는 학생이 없어요.' : '아직 들어온 학생이 없어요.'}</div>`;
     const el = $('live-matrix'); const sc = el.querySelector('.table-scroll'); const left = sc ? sc.scrollLeft : 0;
     drawMatrix(el, d, students, (i) => questionDialog(d.quiz.id, i));
@@ -1064,7 +1106,7 @@
   function drawMatrix(el, d, students, onCol) {
     const n = d.quiz.questionCount;
     BQCharts.matrix(el, {
-      rows: students.map((s) => ({ label: s.name, online: s.online, score: BQ.fmt(s.score), cells: Array.from({ length: n }, (_, i) => BQCharts.cellState(s.answers[i], s.trying && s.trying[i])) })),
+      rows: students.map((s) => ({ label: nameOf(s), online: s.online, score: BQ.fmt(s.score), cells: Array.from({ length: n }, (_, i) => BQCharts.cellState(s.answers[i], s.trying && s.trying[i])) })),
       cols: Array.from({ length: n }, (_, i) => i + 1),
       foot: Array.from({ length: n }, (_, i) => { const a = students.map((s) => s.answers[i]).filter(Boolean); return a.length ? BQCharts.pct(a.filter((x) => x.firstCorrect).length / a.length) : '-'; }),
       onCol,
@@ -1114,7 +1156,7 @@
       const weak = s.objectives.flatMap((o, i) => (BQCharts.level(o) === 'low' ? [i + 1] : []));
       const wrong = ((byId[s.id] || {}).answers || []).flatMap((a, i) => (a && !a.correct && !a.repaired ? [i + 1] : []));
       return { s, weak, wrong };
-    }).filter(({ s, weak }) => s.answered >= BQCharts.MIN_ANSWERS && (s.mastery === 'low' || weak.length)).sort((a, b) => a.s.understanding - b.s.understanding);
+    }).filter(({ s, weak }) => s.mastery === 'low' || weak.length).sort((a, b) => a.s.understanding - b.s.understanding);
   }
   const weakQuestions = () => insight.data.perQuestion.filter((q) => q.answered > 0 && BQCharts.low(q.correctRate));
   function renderInsights() {
@@ -1125,14 +1167,14 @@
       + T({ label: '도움이 필요한 학생', value: `${helpList().length}명` });
     $('insight-notes').innerHTML = data.totalAnswered ? data.notes.map((n) => `<div class="note-item">${esc(n)}</div>`).join('') : '<div class="t-empty">아직 이 퀴즈를 푼 학생이 없어요.</div>';
     const help = helpList();
-    $('insight-help').innerHTML = help.length ? help.map(({ s, weak, wrong }) => `<div class="help-row"><b>${esc(s.name)}</b><span>이해도 ${BQCharts.pct(s.understanding)}</span>${weak.length ? `<span>어려운 목표 ${weak.join(', ')}</span>` : ''}${wrong.length ? `<span>틀린 문항 ${nums(wrong)}</span>` : ''}</div>`).join('')
+    $('insight-help').innerHTML = help.length ? help.map(({ s, weak, wrong }) => `<div class="help-row"><b>${esc(nameOf(s))}</b><span>이해도 ${BQCharts.pct(s.understanding)}</span>${weak.length ? `<span>어려운 목표 ${weak.join(', ')}</span>` : ''}${wrong.length ? `<span>틀린 문항 ${nums(wrong)}</span>` : ''}</div>`).join('')
       : `<div class="t-empty">${data.totalAnswered ? '눈에 띄게 어려워하는 학생은 없어요. (2문항 이상 푼 학생 기준)' : '아직 자료가 없어요.'}</div>`;
     BQCharts.bars($('chart-questions'), {
       items: data.perQuestion.map((q) => ({ label: `${q.index + 1}번`, value: q.correctRate, sub: q.prompt })),
       detail: (i) => BQCharts.choices(data.perQuestion[i]),
     });
     BQCharts.bars($('chart-objectives'), { items: data.perObjective.map((o, i) => ({ label: `목표 ${i + 1}`, value: o.correctRate, sub: `${o.objective} (문항 ${o.questionCount}개)` })) });
-    const students = [...data.perStudent].sort(byName);
+    const students = [...data.perStudent].sort(byName).map((s) => ({ ...s, name: nameOf(s) }));
     BQCharts.objectiveTable($('insight-objectives'), { students, objectives: data.quiz.objectives });
     const m = data.masteryCounts; const st = BQCharts.PAL.status;
     BQCharts.donut($('chart-mastery'), {
@@ -1140,6 +1182,7 @@
         { label: '잘 알아요 (80% 이상)', value: m.high, color: st.good, symbol: '○' },
         { label: '조금 더 (50~79%)', value: m.mid, color: st.warning, symbol: '△' },
         { label: '도움 필요 (50% 미만)', value: m.low, color: st.serious, symbol: '!' },
+        ...(m.few ? [{ label: '자료 부족 (한 문항만 풂)', value: m.few, color: st.few, symbol: '?' }] : []),
         { label: '아직 안 풂', value: m.none, color: st.none, symbol: '–' },
       ],
       centerTop: `${p.joined}명`, centerBottom: '우리 반',
@@ -1166,7 +1209,7 @@
     toast(`어려웠던 ${weak.length}문항을 모았어요. 숫자나 보기를 조금 바꾸면 더 좋아요.`);
   });
   onClick('btn-csv', () => {
-    download(`${cls.name} ${insight.data.quiz.title} ${dateTag()}.csv`, Core.resultsCsv(insight.data, insight.live), 'text/csv;charset=utf-8');
+    download(`${cls.name} ${insight.data.quiz.title} ${dateTag()}.csv`, Core.resultsCsv({ ...insight.data, perStudent: insight.data.perStudent.map((s) => ({ ...s, name: nameOf(s) })) }, insight.live), 'text/csv;charset=utf-8');
     toast('결과 파일을 저장했어요. 엑셀에서 바로 열 수 있어요.');
   });
   onClick('btn-print', () => { renderPrint(); window.print(); });
@@ -1178,7 +1221,7 @@
     const weakObj = data.perObjective.map((o, i) => ({ ...o, i })).filter((o) => o.correctRate != null).sort((a, b) => a.correctRate - b.correctRate);
     const hard = data.perQuestion.filter((q) => q.answered).sort((a, b) => a.correctRate - b.correctRate).slice(0, 3);
     const help = helpList();
-    const students = [...data.perStudent].sort(byName);
+    const students = [...data.perStudent].sort(byName).map((s) => ({ ...s, name: nameOf(s) }));
     const half = Math.ceil(students.length / 2);
     const cut = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
     const el = $('print-report');
@@ -1189,7 +1232,7 @@
       <h2>가장 어려웠던 문항</h2>
       ${hard.length ? `<ul>${hard.map((q) => `<li>${q.index + 1}번 (${BQCharts.pct(q.correctRate)}) ${esc(cut(q.prompt, 90))} <b>정답: ${esc(q.choices[q.answerIndex])}</b>${q.commonWrong ? ` · 많이 고른 오답: ${esc(q.choices[q.commonWrong.choiceIndex])} (${q.commonWrong.count}명)` : ''}</li>`).join('')}</ul>` : '<p>아직 자료가 없어요.</p>'}
       <h2>도움이 필요한 학생</h2>
-      <p>${help.length ? help.slice(0, 12).map(({ s, weak }) => `${esc(s.name)}${weak.length ? ` (목표 ${weak.join(', ')})` : ''}`).join(' · ') + (help.length > 12 ? ` 외 ${help.length - 12}명` : '') : '없음 (2문항 이상 푼 학생 기준)'}</p>
+      <p>${help.length ? help.slice(0, 12).map(({ s, weak }) => `${esc(nameOf(s))}${weak.length ? ` (목표 ${weak.join(', ')})` : ''}`).join(' · ') + (help.length > 12 ? ` 외 ${help.length - 12}명` : '') : '없음 (2문항 이상 푼 학생 기준)'}</p>
       <h2>학생별 학습목표 이해도 <small>○ 80% 이상 · △ 50~79% · ! 50% 미만</small></h2>
       <div class="two"><div id="print-a"></div><div id="print-b"></div></div>`;
     BQCharts.objectiveTable(el.querySelector('#print-a'), { students: students.slice(0, half), objectives: data.quiz.objectives, plain: true });
@@ -1298,6 +1341,8 @@
     // 읽는 사이에 더 새로운 점수가 도착했다면 옛 점수로 덮어쓰지 않는다
     if (cls && lbUpdatedAt > startedAt) fresh.leaderboard = cls.leaderboard;
     cls = fresh;
+    labels = Core.sameNameLabels(cls.students);
+    renderAutoCard();
     const s = { classId, code: cls.code, name: cls.name, teacherName: cls.teacherName || '', mapKey: cls.mapKey || 'classic' };
     if (Object.keys(s).some((k) => session[k] !== s[k])) { Object.assign(session, s); if (savedClasses().some((c) => c.classId === classId)) rememberClass({ ...session }); }
     renderDash(); renderQuizList(); renderProjectorInfo();

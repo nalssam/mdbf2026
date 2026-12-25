@@ -233,9 +233,19 @@
   const candidate = params.has('code')
     ? (urlCode && ((last && last.code === urlCode && last.studentId && last) || seats().find((s) => s.code === urlCode)))
     : (last && last.studentId && last.code !== SOLO_CODE && last);
-  if (candidate && candidate.name) { showResume(candidate); checkSeat(candidate); }
+  const seatGone = params.get('why') === 'seat'; // 자리가 정리되어 돌아왔다
+  if (seatGone && urlCode) showForm({ code: urlCode });
+  else if (candidate && candidate.name) { showResume(candidate); checkSeat(candidate); }
   else if (urlCode) showForm({ code: urlCode });
   else if (params.has('code')) showForm({ code: '' });
+
+  // 까닭은 한 번만 알려 준다 (새로고침하면 사라진다)
+  if (seatGone) {
+    $('seat-note').textContent = '이 자리가 정리됐어요. 닉네임을 적고 다시 들어와요.';
+    show('seat-note', true);
+    params.delete('why');
+    history.replaceState(null, '', `${location.pathname}?${params}${location.hash}`);
+  }
 
   // ---------- 퀴즈가 담긴 링크 ----------
   const shareText = (location.hash.match(/^#q=(.+)$/) || [])[1];

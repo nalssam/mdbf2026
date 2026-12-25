@@ -18,8 +18,10 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: true } });
 
+const AI_READY = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN); // 교사 화면이 단추 이름을 정할 때 쓴다
 const PORT = process.env.PORT || 3000;
 const MAX_FILE_MB = 25;
+const MAX_STUDENTS = 200; // 한 학급에 남길 수 있는 학생 기록
 // defParamCharset: busboy가 한글 파일명을 latin-1로 잘못 해석하지 않도록 UTF-8 지정
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_MB * 1024 * 1024 }, defParamCharset: 'utf8' });
 
@@ -128,9 +130,23 @@ function studentState(cls, student) {
 
 // ---------- 교사(관리자) API ----------
 
+// 학급 만들기는 누구나 할 수 있으므로 한 주소에서 한 시간에 만들 수 있는 수를 막아 둔다 (메모리에만 센다)
+const CLASSES_PER_HOUR = 100; // 연수처럼 한 학교 공유기에서 여러 선생님이 만드는 경우를 남겨 둔다
+const madeClasses = { hour: 0, counts: new Map() };
+function countClass(req) {
+  const hour = Math.floor(Date.now() / 3600000);
+  if (madeClasses.hour !== hour) { madeClasses.hour = hour; madeClasses.counts.clear(); }
+  // 배포 환경에서는 앞단(프록시)이 진짜 주소를 x-forwarded-for의 첫 칸에 적어 준다
+  const address = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim().slice(0, 60) || req.socket.remoteAddress || '';
+  const n = (madeClasses.counts.get(address) || 0) + 1;
+  if (n > CLASSES_PER_HOUR) throw httpError(429, '학급을 너무 많이 만들었어요. 한 시간 뒤에 다시 해 주세요.');
+  madeClasses.counts.set(address, n);
+}
+
 app.post('/api/teacher/classes', (req, res) => {
   const { className, teacherName, mapKey } = req.body || {};
   if (!className || !String(className).trim()) throw httpError(400, '학급 이름을 입력해 주세요.');
+  countClass(req);
   const id = randomId('cls');
   const cls = {
     id,
@@ -162,6 +178,7 @@ app.get('/api/teacher/classes/:id', (req, res) => {
     students: Object.values(cls.students).map(publicStudent),
     quizzes: Object.values(cls.quizzes).sort((a, b) => b.createdAt - a.createdAt),
     leaderboard: leaderboard(cls),
+    aiReady: AI_READY(),
   });
 });
 
@@ -290,8 +307,10 @@ const roundTitle = (title, round) => {
   const tail = ` (${round}회차)`;
   return String(title).replace(/\s*\(\d+회차\)$/, '').slice(0, 80 - tail.length) + tail;
 };
-function closeQuiz(quiz) {
+function closeQuiz(cls, quiz) {
   if (quiz.status !== 'live') return;
+  // 다시 고르던 문항은 여기서 정리한다 — 학생이 정답을 보고 복습할 수 있다
+  for (const [sid, sub] of Object.entries(submissionsOf(cls, quiz.id))) BQCore.settlePending(quiz, sub, has(cls.students, sid) ? cls.students[sid] : null);
   quiz.status = 'closed';
   quiz.closedAt = Date.now();
 }
@@ -310,7 +329,7 @@ app.post('/api/teacher/classes/:id/quizzes/:qid/launch', (req, res) => {
     quiz = { ...structuredClone(quiz), id: randomId('qz'), originId, round, title: roundTitle(quiz.title, round), status: 'draft', createdAt: Date.now(), launchedAt: null, closedAt: null };
     cls.quizzes[quiz.id] = quiz;
   }
-  if (cls.activeQuizId !== quiz.id && has(cls.quizzes, cls.activeQuizId)) closeQuiz(cls.quizzes[cls.activeQuizId]);
+  if (cls.activeQuizId !== quiz.id && has(cls.quizzes, cls.activeQuizId)) closeQuiz(cls, cls.quizzes[cls.activeQuizId]);
   // 이미 진행 중인 퀴즈를 또 시작하면 launchId가 그대로라 학생 화면은 아무 일도 하지 않는다
   if (quiz.status !== 'live') {
     quiz.status = 'live';
@@ -327,7 +346,7 @@ app.post('/api/teacher/classes/:id/quizzes/:qid/close', (req, res) => {
   const cls = requireTeacher(req);
   const quiz = requireQuiz(cls, req.params.qid);
   const wasLive = quiz.status === 'live';
-  closeQuiz(quiz);
+  closeQuiz(cls, quiz);
   if (cls.activeQuizId === quiz.id) cls.activeQuizId = null;
   save();
   if (wasLive) io.to(roomClass(cls)).emit('quiz:closed', { quizId: quiz.id });
@@ -342,6 +361,8 @@ app.put('/api/teacher/classes/:id/students/:sid', (req, res) => {
   const name = BQCore.cleanName((req.body || {}).name);
   if (!name) throw httpError(400, '닉네임을 입력해 주세요.');
   if (sameName(cls, name, student.id)) throw httpError(409, '이미 다른 학생이 쓰는 닉네임이에요.');
+  // 태블릿이 꺼져 있던 학생은 옛 이름으로 들어온다 — 그때도 같은 기록을 찾게 옛 이름을 남긴다
+  if (student.name !== name) student.oldNames = [student.name, ...(student.oldNames || []).filter((n) => n !== student.name && n !== name)].slice(0, 5);
   student.name = name;
   save();
   io.to(roomStudent(cls.id, student.id)).emit('student:renamed', { name });
@@ -385,6 +406,15 @@ app.get('/api/teacher/classes/:id/insights', (req, res) => {
 
 const sameName = (cls, name, exceptId) => Object.values(cls.students).find((s) => s.name === name && s.id !== exceptId) || null;
 
+// 방금 입장했지만 아직 소켓이 붙지 않은 학생 (studentId → 시각). 거의 같이 들어온 같은 닉네임이 한 기록을 나눠 쓰지 않게 한다.
+const JOIN_GUARD_MS = 30000;
+const joinedAt = new Map();
+const justJoined = (id) => Date.now() - (joinedAt.get(id) || 0) < JOIN_GUARD_MS;
+function markJoined(id) {
+  if (joinedAt.size > 2000) for (const k of joinedAt.keys()) if (!justJoined(k)) joinedAt.delete(k);
+  joinedAt.set(id, Date.now());
+}
+
 // 누구의 기록으로 들어오는지 정한다. 새 학생이면 null.
 function findJoining(cls, { name, studentId, secret, rename, other }) {
   // 이 태블릿에 저장된 기록 (studentId와 secret이 모두 맞을 때만 믿는다)
@@ -394,8 +424,8 @@ function findJoining(cls, { name, studentId, secret, rename, other }) {
     return mine;
   }
   const byName = sameName(cls, name, null);
-  if (!byName) return null;
-  if (byName.online) throw httpError(409, '이미 접속 중인 닉네임이에요. 다른 닉네임을 적어 주세요.');
+  if (!byName) return mine && other !== true && (mine.oldNames || []).includes(name) ? mine : null; // 교사가 이름을 고친 것을 아직 모르는 태블릿
+  if (byName.online || justJoined(byName.id)) throw httpError(409, '이미 접속 중인 닉네임이에요. 다른 닉네임을 적어 주세요.');
   // 태블릿을 바꾼 학생은 닉네임만으로 이어서 할 수 있다.
   // 하지만 이 태블릿이 다른 학생 것이거나 본인이 아니라고 했다면 남의 기록을 주지 않는다.
   if (mine || other === true) throw httpError(409, '이미 있는 닉네임이에요. 이름 뒤에 숫자를 붙이는 것처럼 다른 닉네임을 적어 주세요.');
@@ -410,14 +440,20 @@ app.post('/api/join', (req, res) => {
   if (!name) throw httpError(400, '닉네임을 입력해 주세요.');
   let student = findJoining(cls, { ...body, name });
   if (!student) {
+    if (Object.keys(cls.students).length >= MAX_STUDENTS) throw httpError(409, '학급에 등록된 학생이 너무 많아요. 선생님께 말씀드려 주세요.');
     student = BQCore.newStudent({ id: randomId('st'), secret: randomId('sec'), name, avatar: body.avatar });
     cls.students[student.id] = student;
     io.to(roomTeacher(cls)).emit('student:joined', { student: publicStudent(student) });
   } else {
     if (!student.secret) student.secret = randomId('sec'); // 기존 데이터 마이그레이션
-    student.name = name;
+    const old = student.oldNames || [];
+    if (body.rename === true || !old.includes(name)) { // 교사가 고친 이름은 옛 이름으로 들어와도 그대로 둔다
+      student.name = name;
+      if (old.includes(name)) student.oldNames = old.filter((n) => n !== name);
+    }
     if (body.avatar) student.avatar = BQCore.avatarKey(body.avatar);
   }
+  markJoined(student.id);
   save();
   broadcastLeaderboard(cls);
   res.json(studentState(cls, student));
@@ -668,6 +704,7 @@ io.on('connection', (socket) => {
     counts.t += 1;
     if (isWorld) counts.w += 1;
     sockCounts.set(countKey, counts);
+    joinedAt.delete(student.id); // 이제 online으로 안다
     if (!student.online) {
       student.online = true;
       save();
@@ -803,7 +840,7 @@ io.on('connection', (socket) => {
 
 server.listen(PORT, () => {
   console.log(`BlockQuest 서버 실행 중: http://localhost:${server.address().port}`);
-  console.log(`퀴즈 자동 생성: ${process.env.ANTHROPIC_API_KEY ? `Claude API (${MODEL})` : '자동 규칙 (ANTHROPIC_API_KEY를 넣으면 Claude 사용)'}`);
+  console.log(`퀴즈 자동 생성: ${AI_READY() ? `Claude API (${MODEL})` : '자동 규칙 (ANTHROPIC_API_KEY를 넣으면 Claude 사용)'}`);
 });
 
 // 배포·재시작으로 꺼질 때 마지막 0.3초의 기록도 남긴다

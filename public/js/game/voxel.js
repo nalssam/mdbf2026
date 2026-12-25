@@ -650,13 +650,86 @@ export function buildBomb() {
   return b.finish({ kind: 'bomb', shadow: [0.6, 0.6] });
 }
 
-// ---------- 구름 (밝은 상자 3개: 가운데가 높다) ----------
-export function cloudBoxes(scale = 1) {
-  return [
-    { x: 0, w: 3.6 * scale, h: 2.7 * scale, d: 3.4 * scale },
-    { x: -3 * scale, w: 3.6 * scale, h: 1.25 * scale, d: 3.4 * scale },
-    { x: 3 * scale, w: 3.6 * scale, h: 1.25 * scale, d: 3.4 * scale },
-  ];
+// ---------- 구름·먼 풍경 (들어갈 수 없는 배경 — 모든 기기에서 같은 모양) ----------
+function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+// 구름 하나 = 크기가 다른 상자 3~5개. y는 상자 바닥 높이, tone은 밝기
+export function cloudField(kind) {
+  const r = rng(77 + kind.length * 13), out = [];
+  const puff = (x, y, z, s, tone) => {
+    const n = 3 + Math.floor(r() * 3);
+    out.push({ x, y, z, w: 13 * s, h: 3.2 * s, d: 8 * s, tone });
+    for (let i = 1; i < n; i++) out.push({ x: x + (r() - 0.5) * 13 * s, y: y + (i % 2 ? 1.4 : -0.6) * s, z: z + (r() - 0.5) * 6 * s, w: (4 + r() * 5) * s, h: (2.6 + r() * 2.6) * s, d: (4 + r() * 3) * s, tone });
+  };
+  for (let i = 0; i < 15; i++) { // 둘레를 고르게 나눠 어느 쪽을 봐도 한두 점 보인다
+    const a = ((i + r() * 0.6) / 15) * Math.PI * 2, d = 95 + r() * 85;
+    puff(Math.cos(a) * d, 36 + d * 0.13 + r() * 12, Math.sin(a) * d, 0.9 + d / 210, 0.97 + r() * 0.03);
+  }
+  if (kind === 'isles') for (let i = 0; i < 26; i++) { const a = r() * Math.PI * 2, d = 30 + r() * 150; puff(Math.cos(a) * d, -34 - r() * 6, Math.sin(a) * d, 2 + r() * 1.6, 0.94 + r() * 0.06); } // 발아래 구름바다
+  return out;
+}
+
+const SKYLINES = {
+  // near/far: 가까운 언덕·먼 산의 높이, tint: 산 색, cap: 꼭대기 색과 시작 높이
+  meadow: { near: 7, far: 34, tint: 0x6f9f86, cap: [0xf2f7fb, 26] },
+  dunes: { near: 6, far: 26, tint: 0xd9a066, cap: [0xc4764a, 17], flat: true },
+  peaks: { near: 9, far: 46, tint: 0x8fa9c4, cap: [0xffffff, 16] },
+  craters: { near: 7, far: 36, tint: 0x5b4a58, cap: [0xff8a3c, 33] },
+  isles: { near: 0, far: 0, tint: 0x8fb77a, cap: [0xffffff, 99], isles: true },
+  sea: { near: 0, far: 15, tint: 0x5fa56b, cap: [0xe9d49a, 99], sea: 0x2f9fd0 },
+};
+// 세상 밖 풍경: 16칸짜리 큰 블록 격자. 안쪽을 향한 면만 만들고, 멀수록 하늘빛에 섞는다
+export function buildSkyline(kind, { inner = 72, haze = 0xffffff, floorAt = () => 0x7db95e } = {}) {
+  const S = SKYLINES[kind] || SKYLINES.meadow, C = 16, N = 9, half = inner + C * N;
+  const position = [], color = [], index = [], r = rng(4242 + kind.length), salt = Array.from({ length: 64 }, () => r());
+  const rgb = (h) => [(h >> 16) & 255, (h >> 8) & 255, h & 255], hz = rgb(haze);
+  const lin = (c) => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  const quad = (a, b, c, d, hex, tone, dist) => {
+    const f = Math.max(0.1, Math.min(0.88, 0.1 + 0.74 * Math.pow(Math.max(0, dist - inner) / 130, 0.7))), base = rgb(hex), o = position.length / 3;
+    for (const p of [a, b, c, d]) { position.push(...p); for (let k = 0; k < 3; k++) color.push(lin(Math.min(255, base[k] * tone * (1 - f) + hz[k] * f))); }
+    index.push(o, o + 1, o + 2, o, o + 2, o + 3);
+  };
+  const cells = (half * 2) / C;
+  const noise = (i, j) => salt[((i * 7 + j * 13) % 64 + 64) % 64];
+  const soft = (i, j) => (noise(i, j) * 2 + noise(i + 1, j) + noise(i - 1, j) + noise(i, j + 1) + noise(i, j - 1)) / 6;
+  const heightOf = (i, j) => {
+    const x = -half + (i + 0.5) * C, z = -half + (j + 0.5) * C, m = Math.max(Math.abs(x), Math.abs(z));
+    if (m < inner || m > half) return null;
+    const k = (m - inner) / (half - inner), n = soft(i, j);
+    if (S.sea) return k > 0.35 && n > 0.62 ? 3 + Math.round(noise(j, i) * S.far) : -0.6;
+    const mount = Math.max(0, k - 0.28) / 0.72;
+    let h = 0.5 + Math.round(S.near * n * Math.min(1, k * 4) + S.far * Math.pow(mount, 0.8) * (0.25 + noise(i, j) * 0.95));
+    if (S.flat && mount > 0) h = Math.round(h / 6) * 6 + 0.5; // 탁상지
+    return h;
+  };
+  if (S.isles) { // 하늘 섬: 멀리 떠 있는 큰 섬 몇 개
+    for (let i = 0; i < 13; i++) {
+      const a = ((i + r() * 0.5) / 13) * Math.PI * 2, d = 105 + r() * 75, cx = Math.cos(a) * d, cz = Math.sin(a) * d, y = -10 + r() * 34, w = 7 + r() * 9;
+      const slab = (x, yy, z, hw, h, top, side) => {
+        const x0 = x - hw, x1 = x + hw, z0 = z - hw * 0.8, z1 = z + hw * 0.8, y1 = yy + h;
+        quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], top, 1, d);
+        if (cx > 0) quad([x0, yy, z0], [x0, yy, z1], [x0, y1, z1], [x0, y1, z0], side, 0.86, d); else quad([x1, yy, z1], [x1, yy, z0], [x1, y1, z0], [x1, y1, z1], side, 0.8, d);
+        if (cz > 0) quad([x1, yy, z0], [x0, yy, z0], [x0, y1, z0], [x1, y1, z0], side, 0.94, d); else quad([x0, yy, z1], [x1, yy, z1], [x1, y1, z1], [x0, y1, z1], side, 0.72, d);
+      };
+      slab(cx, y, cz, w, 2.5, 0x86c063, 0x7db95e); slab(cx, y - 5, cz, w * 0.78, 5, 0x96704e, 0x96704e); slab(cx, y - 11, cz, w * 0.45, 6, 0x9a948c, 0x9a948c);
+      if (i % 2) { slab(cx + w * 0.3, y + 2.5, cz, w * 0.12, 6, 0x7d5030, 0x7d5030); slab(cx + w * 0.3, y + 7, cz, w * 0.4, 6, 0xf3a3bf, 0xe892b2); }
+    }
+  } else {
+    for (let i = 0; i < cells; i++) for (let j = 0; j < cells; j++) {
+      const h = heightOf(i, j); if (h === null) continue;
+      const x0 = -half + i * C, x1 = x0 + C, z0 = -half + j * C, z1 = z0 + C, x = x0 + C / 2, z = z0 + C / 2, dist = Math.max(Math.abs(x), Math.abs(z));
+      const wet = S.sea && h < 0, land = wet ? S.sea : dist < inner + C * 2.6 && !S.sea ? floorAt(x, z) : S.tint, top = wet ? S.sea : h >= S.cap[1] ? S.cap[0] : land, v = 0.95 + noise(j, i) * 0.1;
+      quad([x0, h, z1], [x1, h, z1], [x1, h, z0], [x0, h, z0], top, wet ? 0.98 + v * 0.02 : v, dist);
+      const side = (nh, a, b, tone) => { // 이웃보다 높은 만큼만 옆면을 세운다. 높은 산은 두 층으로 색을 나눈다
+        const lo = nh === null ? -0.6 : nh; if (lo >= h) return;
+        const cut = S.cap[1] < h && S.cap[1] - 5 > lo ? S.cap[1] - 5 : lo;
+        if (cut > lo) quad([a[0], lo, a[1]], [b[0], lo, b[1]], [b[0], cut, b[1]], [a[0], cut, a[1]], land, tone, dist);
+        quad([a[0], cut, a[1]], [b[0], cut, b[1]], [b[0], h, b[1]], [a[0], h, a[1]], cut > lo ? S.cap[0] : top, tone, dist);
+      };
+      if (x > 0) side(heightOf(i - 1, j), [x0, z0], [x0, z1], 0.86); else side(heightOf(i + 1, j), [x1, z1], [x1, z0], 0.78);
+      if (z > 0) side(heightOf(i, j - 1), [x1, z0], [x0, z0], 0.93); else side(heightOf(i, j + 1), [x0, z1], [x1, z1], 0.72);
+    }
+  }
+  return { position: new Float32Array(position), color: new Float32Array(color), index: new Uint16Array(index) };
 }
 
 // 테스트용: 모든 모델 목록 (이름 → 만드는 함수, 부품 한도, 중심 확인 여부)

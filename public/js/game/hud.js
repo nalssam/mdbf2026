@@ -93,6 +93,16 @@ export function createOverlays({ onChange }) {
   };
 }
 
+// ---------- 문제 화면의 답 고르기 ----------
+// 문제를 여는 손가락의 두 번째 탭이 읽기도 전에 답이 되지 않게, 화면이 뜨고 잠깐은 답을 받지 않는다.
+export const ANSWER_GUARD_MS = 500;
+// 답을 고르는 키: 숫자 1~4, O/X 문제는 O·X도. 걷는 키(A·D)는 답이 되지 않는다. 답이 아니면 -1
+export function answerKeyIndex(code, { choices, ox }) {
+  const digit = /^(?:Digit|Numpad)([1-4])$/.exec(code);
+  const i = digit ? Number(digit[1]) - 1 : ox ? ['KeyO', 'KeyX'].indexOf(code) : -1;
+  return i < choices ? i : -1;
+}
+
 // ---------- 토스트 ----------
 // 한 번에 두 개까지. 자리가 없으면 덜 중요한 것부터, 같으면 오래된 것부터 비운다. 같은 key는 바꿔 쓴다.
 export function createToasts(el) {

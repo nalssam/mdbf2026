@@ -21,6 +21,7 @@
   const SOLO_CODE = 'DEMO01';
   const MAX_RECORDS = 60;      // 이 기기에 남겨 두는 학생 기록 수
   const MAX_CLOSED = 5;        // 복습용으로 남겨 두는 끝난 퀴즈 수
+  const MAX_SUBS = 40;         // 학생 한 명에게 남겨 두는 퀴즈별 답안 수
   const MAX_STUDENTS = 100;    // 학급 명단 상한 (잘못된 접속이 쌓이지 않게)
   const TEACHER_NAME = '선생님';
 
@@ -55,9 +56,16 @@
   // ---------- 저장소 ----------
   // localStorage가 막히거나 가득 차면 오래된 학생 기록부터 지우고, 그래도 안 되면 탭·메모리에 둔다.
   const memory = new Map();
-  let degraded = false;
+  const tabOnly = new Set(); // localStorage에 못 넣어 이 탭에만 있는 것
   const local = (() => { try { const s = window.localStorage; s.getItem('bq_probe'); return s; } catch { return null; } })();
   function put(area, key, textValue) { try { area.setItem(key, textValue); return true; } catch { return false; } }
+  const tell = (evt) => { try { window.dispatchEvent(new CustomEvent(evt, { detail: { ok: evt !== 'bq-storage' } })); } catch { /* 무시 */ } };
+  // 제대로 저장됐다 — 탭에만 있던 사본을 지우고, 남은 것이 없으면 '가득 찼어요' 알림도 거둔다
+  function settled(key) {
+    memory.delete(key);
+    try { session.removeItem(key); } catch { /* 무시 */ }
+    if (tabOnly.delete(key) && !tabOnly.size) { window.bqStorageFull = false; tell('bq-storage-ok'); }
+  }
   const store = {
     get(key) {
       let raw = memory.has(key) ? memory.get(key) : null;
@@ -73,18 +81,25 @@
       const textValue = JSON.stringify(value);
       let ok = put(local, key, textValue);
       while (!ok && local && key !== 'bq_static_index' && evictOldest(key)) ok = put(local, key, textValue);
-      if (ok) { memory.delete(key); try { session.removeItem(key); } catch { /* 무시 */ } return true; }
-      if (!degraded) {
-        degraded = true;
+      if (ok) { settled(key); return true; }
+      tabOnly.add(key);
+      if (!window.bqStorageFull) {
         window.bqStorageFull = true; // 화면이 아직 준비되지 않았을 때 생긴 일도 나중에 알 수 있게
-        try { window.dispatchEvent(new CustomEvent('bq-storage', { detail: { ok: false } })); } catch { /* 무시 */ }
+        tell('bq-storage');
       }
       if (put(session, key, textValue)) { memory.delete(key); return true; }
       memory.set(key, textValue);
       return false;
     },
+    // 창을 닫아도 남는 곳에만 저장한다. 자리가 없으면 아무것도 바꾸지 않고 false.
+    setLasting(key, value) {
+      if (!local) return store.set(key, value); // 저장이 막힌 브라우저는 이 탭에서만 쓴다
+      if (!put(local, key, JSON.stringify(value))) return false;
+      settled(key);
+      return true;
+    },
     del(key) {
-      memory.delete(key);
+      memory.delete(key); tabOnly.delete(key);
       for (const area of [session, local]) { try { area.removeItem(key); } catch { /* 무시 */ } }
     },
   };
@@ -285,11 +300,11 @@
     studentChanged(rec, true);
     return response;
   }
-  // 최근에 푼 퀴즈 것만 남긴다 (복습용 5개 + 진행 중)
+  // 최근에 푼 퀴즈 것만 남긴다. 예전 퀴즈를 [이어서] 시작해도 이미 받은 포인트를 또 받지 않게 넉넉히 둔다.
   function keepSub(rec, quizId, sub) {
     sub.touched = Date.now();
     rec.subs[quizId] = sub;
-    const old = Object.keys(rec.subs).sort((a, b) => n0(rec.subs[b].touched) - n0(rec.subs[a].touched)).slice(MAX_CLOSED + 3);
+    const old = Object.keys(rec.subs).sort((a, b) => n0(rec.subs[b].touched) - n0(rec.subs[a].touched)).slice(MAX_SUBS);
     for (const id of old) delete rec.subs[id];
   }
   function kill(body) {
@@ -308,9 +323,14 @@
     const id = str(quiz.id, 60);
     if (!/^[\w:.-]+$/.test(id) || /^(__proto__|constructor|prototype)$/.test(id)) throw new Error('퀴즈 링크의 내용이 올바르지 않아요.');
     const r = readRoom(code);
-    if ((r.quiz && r.quiz.id === id) || r.closed.some((q) => q.id === id)) return true; // 이미 아는 퀴즈
+    if (r.quiz && r.quiz.id === id) return true; // 지금 하고 있는 퀴즈
+    // 전에 하던 퀴즈가 남아 있어도 방금 연 링크의 퀴즈를 보여 준다. 수업 중이면 접속하자마자 교사의 퀴즈로 돌아간다.
+    if (r.quiz) { retire(r, r.quiz); r.quiz = null; r.launchId = ''; }
     if (r.shared && r.shared.id !== id) retire(r, r.shared);
-    r.shared = Object.assign(v.quiz, { id, status: 'live', source: 'teacher' });
+    // 이미 아는 퀴즈면 이 기기의 것을 쓴다 — 교사가 나중에 고친 정답이 링크의 옛 정답으로 돌아가지 않게
+    const known = r.closed.find((q) => q.id === id) || (r.shared && r.shared.id === id ? r.shared : null);
+    r.closed = r.closed.filter((q) => q.id !== id);
+    r.shared = Object.assign(known || v.quiz, { id, status: 'live', source: 'teacher' });
     saveRoom(r);
     return true;
   }
@@ -358,25 +378,34 @@
       const { answers, pending, startedAt, completedAt } = rec.subs[q];
       subs[q] = { answers, pending, startedAt, completedAt };
     }
-    return { student: s, subs };
+    return { student: s, subs, rev: n0(readRoom(rec.code).rev) };
   }
   // 교사가 바꾼 교실 상태를 이 기기에 저장한다 (false = 저장 실패)
-  function onRoomChange(id, code, kind, room, data) {
+  function onRoomChange(id, code, kind, room, data, deleted) {
     const r = readRoom(code);
     for (const k of ['className', 'teacherName', 'mapKey', 'rev']) if (room[k]) r[k] = room[k];
     r.showRanking = Boolean(room.showRanking);
+    const was = r.quiz || r.shared;
+    const ended = was && ((kind === 'launched' && r.quiz && was.id !== data.id) || (kind === 'closed' && was.id === data)) ? was : null;
     if (kind === 'launched') {
       for (const q of [r.quiz, r.shared]) if (q && q.id !== data.id) retire(r, q);
       r.quiz = data; r.launchId = room.launchId; r.shared = null;
       r.closed = r.closed.filter((q) => q.id !== data.id);
     } else if (kind === 'closed') {
-      for (const k of ['quiz', 'shared']) if (r[k] && r[k].id === data) { retire(r, r[k]); r[k] = null; }
+      for (const k of ['quiz', 'shared']) if (r[k] && r[k].id === data) { if (!deleted) retire(r, r[k]); r[k] = null; }
+      if (deleted) r.closed = r.closed.filter((q) => q.id !== data); // 교사가 지운 퀴즈는 복습에도 나오지 않는다
       if (!r.quiz) r.launchId = '';
     } else if (kind === 'updated') {
       for (const k of ['quiz', 'shared']) if (r[k] && r[k].id === data.id) r[k] = data;
       r.closed = r.closed.map((q) => (q.id === data.id ? Object.assign({}, data, { status: 'closed' }) : q));
     }
     const saved = saveRoom(r);
+    if (ended) {
+      // 다시 고르던 문항은 여기서 정리한다 — 정답을 보고 복습할 수 있고, 교사에게도 결과가 간다
+      const rec = readRecord(id);
+      const sub = rec && subOf(rec, ended);
+      if (sub && Core.settlePending(ended, sub, rec.student)) { saveRecord(rec); studentChanged(rec, true); }
+    }
     if (kind === 'launched' || kind === 'updated') {
       // 정답이 고쳐졌으면 이 기기의 답안도 다시 채점한다 (포인트는 올라가기만 한다)
       const rec = readRecord(id);
@@ -410,10 +439,11 @@
         url: window.BQ_NET.supabaseUrl, key: window.BQ_NET.supabaseKey, code, isTeacher: false,
         self: { studentId: id, name: st.name, avatar: st.avatar },
         stats: { points: st.points, battlePoints: st.battlePoints, correct: st.correct, answered: st.answered, repaired: st.repaired, bestStreak: st.bestStreak, hat: st.inventory.hat, pet: st.inventory.pet },
-        room: { quiz: r.quiz, launchId: r.launchId, rev: r.rev, mapKey: Core.MAP_KEYS.includes(r.mapKey) ? r.mapKey : 'classic', showRanking: r.showRanking, className: r.className, teacherName: r.teacherName },
+        // 링크의 퀴즈를 보고 있으면 rev를 하나 낮춰 알린다 — 교사가 진행 중인 퀴즈를 다시 물어보게 된다
+        room: { quiz: r.quiz, launchId: r.launchId, rev: r.shared ? Math.max(0, n0(r.rev) - 1) : r.rev, mapKey: Core.MAP_KEYS.includes(r.mapKey) ? r.mapKey : 'classic', showRanking: r.showRanking, className: r.className, teacherName: r.teacherName },
         hooks: {
           onAction: (evt, p) => onStudentAction(id, evt, p, (e, d) => studentNet && studentNet.net.emitLocal(e, d)),
-          onRoom: (kind, room, data) => onRoomChange(id, code, kind, room, data),
+          onRoom: (kind, room, data, deleted) => onRoomChange(id, code, kind, room, data, deleted),
           getReport: () => studentReport(id),
           onRenamed(name) {
             const mine = readRecord(id);
@@ -511,7 +541,12 @@
     return made;
   }
   const saveClass = (cls) => store.set(storeKey(cls.id), cls);
-  const bump = (cls) => { cls.rev = Math.max(n0(cls.rev) + 1, Date.now()); };
+  // 학생 기기는 rev가 큰 소식만 따른다. 이 컴퓨터의 시계가 느려도 뒤처지지 않게 접속자가 아는 rev보다 크게 한다.
+  function bump(cls) {
+    const t = teachers.get(cls.id), now = Date.now();
+    const known = (t ? [t.heardRev, ...t.net.members().map((m) => Math.max(n0(m.rev), n0(m.info && m.info.rev)))] : []).filter((v) => v < now + 86400000);
+    cls.rev = Math.max(n0(cls.rev) + 1, now, ...known.map((v) => v + 1));
+  }
 
   // 실시간으로 들어온 명단·점수·답안은 모아서 한 번에 저장한다
   const inbox = new Map();     // classId → [fn(cls, events) → 바뀌었는지]
@@ -568,8 +603,9 @@
   const liveOf = (cls) => (has(cls.quizzes, cls.activeQuizId) && cls.quizzes[cls.activeQuizId].status === 'live' ? cls.quizzes[cls.activeQuizId] : null);
   // 학생 기기로 보내는 퀴즈 — 채점은 학생 기기가 하므로 정답도 함께 간다
   const wireQuiz = ({ id, title, summary, objectives, questions, timeLimitSec }) => ({ id, title, summary, objectives, questions, timeLimitSec });
-  function saveOrFail(cls) {
-    if (!saveClass(cls)) throw httpError(507, '이 컴퓨터의 저장 공간이 가득 찼어요. [백업 저장]을 한 뒤 쓰지 않는 학급을 지워 주세요.');
+  // lasting: 새로 만들거나 고친 것은 창을 닫아도 남아야 한다. 수업 진행(시작·종료·답안)은 이 탭에라도 저장해 이어 간다.
+  function saveOrFail(cls, lasting) {
+    if (!(lasting ? store.setLasting(storeKey(cls.id), cls) : saveClass(cls))) throw httpError(507, '이 컴퓨터의 저장 공간이 가득 찼어요. [백업 저장]을 한 뒤 쓰지 않는 학급을 지워 주세요.');
   }
 
   function createClass(body) {
@@ -577,7 +613,7 @@
     if (!name) throw httpError(400, '학급 이름을 입력해 주세요.');
     const code = Core.newCode();
     const cls = newClass({ id: 'cls-' + code, code, teacherKey: randId('tk-'), name, teacherName: body.teacherName, mapKey: body.mapKey });
-    saveOrFail(cls);
+    saveOrFail(cls, true);
     return { classId: cls.id, code, name: cls.name, teacherName: cls.teacherName, teacherKey: cls.teacherKey, mapKey: cls.mapKey, settings: cls.settings };
   }
 
@@ -627,7 +663,7 @@
     }
     const record = newQuizRecord(quiz, Object.assign(extra, { sourceTitle: str(body.sourceTitle, 80), sourceKind: str(body.sourceKind, 20) || (written ? 'teacher' : 'text') }));
     cls.quizzes[record.id] = record;
-    saveOrFail(cls);
+    saveOrFail(cls, true);
     return Object.assign({ quiz: record, engine: record.engine }, info);
   }
   function editQuiz(cls, quiz, body) {
@@ -642,7 +678,7 @@
     const regraded = started ? Core.regrade(quiz, subs, cls.students) : 0;
     // 아직 시작하지 않은 초안의 내용은 학생에게 보내지 않는다
     if (quiz.status !== 'draft') bump(cls);
-    saveOrFail(cls);
+    saveOrFail(cls, true);
     const net = netOf(cls.id);
     if (quiz.status !== 'draft' && net) net.updateQuiz(wireQuiz(quiz));
     notify(cls.id, 'leaderboard:update', teacherBoard(cls));
@@ -652,9 +688,9 @@
     if (quiz.status === 'live') { quiz.status = 'closed'; quiz.closedAt = Date.now(); }
     if (cls.activeQuizId === quiz.id) cls.activeQuizId = null;
   }
-  function announceClose(cls, quizId) {
+  function announceClose(cls, quizId, deleted) {
     const net = netOf(cls.id);
-    if (net) { net.closeQuiz(quizId); net.requestReports(); }
+    if (net) { net.closeQuiz(quizId, deleted); net.requestReports(); }
     notify(cls.id, 'quiz:closed', { quizId });
   }
   const roundTitle = (title, round) => {
@@ -722,13 +758,13 @@
       const quiz = requireQuiz(cls, qid);
       if (method === 'PUT' && !action) return editQuiz(cls, quiz, body);
       if (method === 'DELETE' && !action) {
-        const wasLive = quiz.status === 'live';
+        const known = quiz.status !== 'draft'; // 한 번이라도 시작했으면 학생 기기에도 있다
         closeQuiz(cls, quiz);
         delete cls.quizzes[quiz.id];
         delete cls.submissions[quiz.id];
-        if (wasLive) bump(cls);
+        if (known) bump(cls);
         saveOrFail(cls);
-        if (wasLive) announceClose(cls, quiz.id);
+        if (known) announceClose(cls, quiz.id, true);
         return { ok: true };
       }
       if (method === 'POST' && action === 'launch') return launchQuiz(cls, quiz, body.fresh === true);
@@ -801,9 +837,18 @@
     const st = rosterStudent(cls, m, events);
     if (!st) return false;
     let changed = isNew;
+    if (st.nameLocked && m.name === st.name) { delete st.nameLocked; changed = true; } // 새 이름을 받았다 — 이제 학생이 바꾼 이름도 따른다
     for (const k of st.nameLocked ? ['avatar'] : ['name', 'avatar']) if (m[k] && st[k] !== m[k]) { st[k] = m[k]; changed = true; }
     for (const k of ['hat', 'pet']) if (m[k] !== undefined && st.inventory[k] !== m[k]) { st.inventory[k] = m[k]; changed = true; }
     return changed;
+  }
+  // 고친 퀴즈를 다시 보낸다 (모두에게 가는 메시지라 퀴즈마다 10초에 한 번만)
+  const resentAt = new Map();
+  function resendQuiz(cls, quiz) {
+    const net = netOf(cls.id);
+    if (!net || quiz.status === 'draft' || Date.now() - n0(resentAt.get(quiz.id)) < 10000) return;
+    resentAt.set(quiz.id, Date.now());
+    net.updateQuiz(wireQuiz(quiz));
   }
   // 학생이 보낸 답안을 교사의 퀴즈로 다시 채점해 합친다. 이미 있는 기록은 지우거나 낮추지 않는다.
   function mergeReport(cls, p, events) {
@@ -823,10 +868,12 @@
       const subs = cls.submissions[quizId];
       const sub = Core.ensureSubmission(has(subs, id) ? subs[id] : Core.newSubmission(n0(raw.startedAt) || undefined));
       const fresh = [];
+      let stale = false; // 학생 기기의 채점이 다르다 — 정답을 고칠 때 꺼져 있었다
       quiz.questions.forEach((q, qi) => {
         const a = raw.answers && raw.answers[qi], mine = sub.answers[qi];
         const okChoice = (c) => Number.isInteger(c) && c >= 0 && c < q.choices.length;
         if (a && mine) {
+          if (Boolean(a.correct) !== mine.correct) stale = true;
           if (a.repaired && !mine.repaired && !mine.correct) { mine.repaired = true; fresh.push([qi, { done: true, correct: true, repaired: true, points: Core.POINTS.repair, timeMs: 0 }]); }
         } else if (a && okChoice(a.choiceIndex)) {
           const first = okChoice(a.firstChoice) ? a.firstChoice : a.choiceIndex;
@@ -844,6 +891,7 @@
           fresh.push([qi, { done: false, correct: false, tries: 1, points: 0, timeMs: sub.pending[qi].timeMs }]);
         }
       });
+      if (stale) resendQuiz(cls, quiz);
       if (!fresh.length) continue;
       if (!sub.completedAt && Object.keys(sub.answers).length >= quiz.questions.length) sub.completedAt = n0(raw.completedAt) || Date.now();
       subs[id] = sub;
@@ -874,7 +922,7 @@
       }
     } else if (event === 'quiz:closed' || (event === 'quiz:sync' && !p.quiz)) {
       const before = liveOf(cls);
-      if (before) { closeQuiz(cls, before); events.push(['quiz:closed', { quizId: before.id }]); }
+      if (before && (!p.quizId || p.quizId === before.id)) { closeQuiz(cls, before); events.push(['quiz:closed', { quizId: before.id }]); }
     }
     return true;
   }
@@ -927,11 +975,15 @@
           enqueue(id, (c, events) => { if (has(c.students, sid)) events.push(['student:presence', { studentId: sid, online: false }]); return false; });
         },
         onStats(sid, s) { enqueue(id, (c) => has(c.students, sid) && mergeStats(c.students[sid], s)); },
-        onReport(p) { enqueue(id, (c, events) => mergeReport(c, p, events)); },
+        onReport(p) {
+          const at = teachers.get(id), rev = n0(p.rev);
+          if (at && rev < Date.now() + 86400000) at.heardRev = Math.max(at.heardRev, rev); // 접속 명단의 rev는 들어올 때 값이라 답안에 실린 것도 본다
+          enqueue(id, (c, events) => mergeReport(c, p, events));
+        },
         onPeerTeacher(event, p) { enqueue(id, (c, events) => mergePeerTeacher(c, event, p, events)); },
       },
     });
-    teachers.set(id, { net, bus });
+    teachers.set(id, { net, bus, heardRev: 0 });
     Object.defineProperty(sock, 'connected', { get: () => net.socket.connected });
     sock.close = () => { flushInbox(); net.close(); if (netOf(id) === net) teachers.delete(id); };
     for (const evt of ['connect', 'disconnect', 'connect_error', 'net:status', 'room:peers']) net.socket.on(evt, (d) => bus.emit(evt, d));

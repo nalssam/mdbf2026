@@ -168,3 +168,98 @@ test('class goal steps, leaderboard cleaning and class codes', () => {
   for (let i = 0; i < 50; i++) assert.match(C.newCode(), /^[A-HJKMNP-Z2-9]{6}$/);
   assert.equal(C.cleanName('  하늘   이  '), '하늘 이');
 });
+
+test('paste: an answer number is the position, also when the choices are numbers', () => {
+  const p = C.parsePaste('7 - 4는? | 1 | 2 | 4 | 3 | 4 | 설명\n가장 큰 수는? | 5 | 7 | 9 | 100 | 100 | x\n2+2는? | ① 3 | ② 4 | ③ 5 | ④ 6 | ② | x');
+  assert.deepEqual(p.errors, []);
+  assert.deepEqual(p.questions.map((q) => q.choices[q.answerIndex]), ['3', '100', '4']);
+  // 여러 줄 형식에서 '정답: 4'가 번호인지 글인지 헷갈리면 확인을 부탁한다
+  const m = C.parsePaste('1. 7 - 3은?\n① 4 ② 2 ③ 1 ④ 3\n정답: 4\n\n2. 7 - 3은?\n① 4 ② 2 ③ 1 ④ 3\n정답: 1번');
+  assert.deepEqual(m.questions.map((q) => q.answerIndex), [3, 0]);
+  assert.equal(m.errors.length, 1); assert.match(m.errors[0], /1번째 줄: 정답을 확인해 주세요/);
+});
+
+test('paste: an AI answer decorated with markdown is read', () => {
+  const p = C.parsePaste(['### 물의 상태 퀴즈', '', '**1. 물이 얼면 무엇이 되나요?**', '- ① 얼음', '- ② 수증기', '- ③ 구름', '- ④ 바람', '', '**정답: ①**', '**해설:** 물이 얼면 얼음이 돼요.', '그래서 딱딱해요.', '', '---', '',
+    '### 문제 2', '물이 끓으면?', '1. 얼음', '2. 수증기', '3. 구름', '4. 바람', '✅ **정답:** 2번', '',
+    '문제 3 - 셋째는?', 'A) 가', 'B) 나', 'C) 다', '정답은 ③번입니다.', 'Q4) 넷째는?', '1) 가', '2) 나', '3) 다', '4) 라', '[정답] ④', '[해설] 라예요',
+    '5) 얼음은 액체이다.', '정답: X (얼음은 고체예요)', '| **물은 끓는다** | ⭕ | 맞아요 |', '6. 빈칸 ____은 ____이다.', '① 가 ② 나', '정답: ①'].join('\n'));
+  assert.deepEqual(p.errors, []);
+  assert.equal(p.title, '물의 상태 퀴즈');
+  assert.deepEqual(p.questions.map((q) => q.answerIndex), [0, 1, 2, 3, 1, 0, 0]);
+  assert.deepEqual(p.questions.map((q) => q.choices.length), [4, 4, 3, 4, 2, 2, 2]);
+  assert.deepEqual(p.questions.slice(0, 4).map((q) => q.prompt), ['물이 얼면 무엇이 되나요?', '물이 끓으면?', '셋째는?', '넷째는?']);
+  assert.equal(p.questions[0].explanation, '물이 얼면 얼음이 돼요. 그래서 딱딱해요.');
+  assert.equal(p.questions[6].prompt, '빈칸 ____은 ____이다.', 'blanks are not bold marks');
+});
+
+test('paste: one question never takes the answer or choices of another', () => {
+  const p = C.parsePaste('1. 문제A\n① 가 ② 나 ③ 다 ④ 라\n정답: ①\n다음 중 큰 것은?\n① 마 ② 바 ③ 사 ④ 아\n정답: ②');
+  assert.equal(p.questions.length, 1); assert.equal(p.questions[0].answerIndex, 0); assert.equal(p.questions[0].choices.length, 4);
+  assert.match(p.errors[0], /4번째 줄/);
+  const n = C.parsePaste('1) 첫째\n① 가 ② 나\n정답: ①\n2) 둘째\n① 다 ② 라\n정답: ②');
+  assert.deepEqual(n.errors, []); assert.deepEqual(n.questions.map((q) => q.answerIndex), [0, 1]);
+  const many = C.parsePaste('1. 고체를 모두 고르면?\n① 얼음 ② 돌 ③ 물 ④ 공기\n정답: ①, ②');
+  assert.equal(many.questions[0].answerIndex, -1); assert.match(many.errors[0], /정답이 여러 개예요/);
+  const key = C.parsePaste('1. 가?\n① a ② b\n2. 나?\n① a ② b\n\n정답\n1. ②\n2. ①');
+  assert.deepEqual(key.errors, []); assert.deepEqual(key.questions.map((q) => q.answerIndex), [1, 0]);
+});
+
+test('paste: five choices are reported, three choices and spreadsheet O/X rows keep their columns', () => {
+  const five = C.parsePaste('물이 얼면? | 얼음 | 수증기 | 구름 | 바람 | 소금 | 5 | 해설\n1. 물은?\n① 가 ② 나 ③ 다 ④ 라 ⑤ 마\n정답: ⑤');
+  assert.equal(five.errors.length, 2); for (const e of five.errors) assert.match(e, /보기는 4개까지예요/);
+  const t = C.parsePaste('번호\t문제\t보기1\t보기2\t보기3\t보기4\t정답\t해설\n1\t셋 중에?\t가\t나\t다\t\t2\t나예요\n2\t물은 끓는다.\tO\t\t\t\t\t맞아요\n3\t"두 줄\n문제"\t가\t나\t다\t라\t4\t끝');
+  assert.equal(t.questions.length, 3); assert.equal(t.questions[1].explanation, '맞아요'); assert.equal(t.questions[2].prompt, '두 줄 문제'); assert.equal(t.questions[2].answerIndex, 3);
+  const three = C.parsePaste('물이 얼면? | 얼음 | 수증기 | 구름 | 1 | 얼면 얼음 | 힌트\n지구는 둥글다 | 맞다 | 틀리다 | 1 | 둥글어요');
+  assert.deepEqual(three.errors, []); assert.deepEqual(three.questions.map((q) => [q.choices.length, q.answerIndex]), [[3, 0], [2, 0]]); assert.equal(three.questions[0].hint, '힌트');
+});
+
+test('regrade: a repaired answer that becomes correct is not counted twice', () => {
+  const q = quiz(), a = C.newSubmission(1), sa = student();
+  ans(q, a, sa, 2, 1);
+  C.applyPractice({ quiz: q, sub: a, student: sa, questionIndex: 2, choiceIndex: 0, day: 'd', rand: () => 0 });
+  assert.deepEqual([sa.correct, sa.repaired], [0, 1]);
+  q.questions[2].answerIndex = 1;
+  C.regrade(q, { a }, { a: sa });
+  assert.deepEqual([sa.correct, sa.repaired, a.answers[2].repaired], [1, 0, false]);
+});
+
+test('one answer is too little to judge understanding, unless the quiz has one question', () => {
+  const q = quiz(), sub = C.newSubmission(1), st = { ...student(), id: 's', name: '가' };
+  ans(q, sub, st, 2, 1);
+  const v = C.insightsView(q, [st], { s: sub });
+  assert.equal(v.perStudent[0].mastery, 'few'); assert.equal(v.masteryCounts.few, 1); assert.equal(v.masteryCounts.low, 0);
+  assert.ok(!v.notes.some((n) => n.includes('도움이 필요한 학생'))); assert.ok(C.resultsCsv(v).includes('자료 부족'));
+  assert.equal(C.insightsView({ ...q, questions: [q.questions[2]] }, [st], { s: { ...sub, answers: { 0: sub.answers[2] } } }).perStudent[0].mastery, 'low');
+});
+
+test('pupils with the same nickname are told apart in the teacher notes', () => {
+  const q = quiz(), subs = {};
+  const students = [['b', 20], ['a', 10]].map(([id, joinedAt]) => ({ ...C.newStudent({ id, secret: 'x', name: '민준' }), joinedAt }));
+  for (const st of students) { const sub = subs[st.id] = C.newSubmission(1); for (const qi of [0, 1, 2]) for (const ci of st.id === 'a' ? [q.questions[qi].answerIndex] : [0, 1, 2, 3].filter((c) => c !== q.questions[qi].answerIndex)) ans(q, sub, st, qi, ci); }
+  assert.ok(C.insightsView(q, students, subs).notes.some((n) => n.includes('도움이 필요한 학생: 민준 (2)')));
+  assert.deepEqual([...C.sameNameLabels(students)], [['b', '민준 (2)']]);
+});
+
+test('퀴즈가 끝나면 다시 고르던 문항은 한 번에 틀린 답으로 남고, 복습으로 고칠 수 있다', () => {
+  const quiz = { id: 'q', status: 'live', title: '끝', objectives: ['목표'], questions: [
+    { type: 'mcq', prompt: '하나?', choices: ['가', '나', '다', '라'], answerIndex: 0, hint: '도움', explanation: '설명', objectiveIndex: 0 },
+    { type: 'mcq', prompt: '둘?', choices: ['가', '나', '다', '라'], answerIndex: 1, explanation: '설명', objectiveIndex: 0 },
+  ] };
+  const student = C.newStudent({ id: 's', secret: 'x', name: '하늘', avatar: 'fox' });
+  const sub = C.newSubmission(1);
+  C.applyAnswer({ quiz, sub, student, questionIndex: 0, choiceIndex: 2, timeMs: 700 });
+  const subs = { s: sub };
+  // 진행 중에는 '다시 푸는 중', 끝나면 아직 정리되지 않은 기록도 결과에서 틀린 답으로 보인다
+  assert.equal(C.liveView(quiz, [student], subs).students[0].answers[0], null);
+  assert.equal(C.insightsView({ ...quiz, status: 'closed' }, [student], subs, []).perQuestion[0].answered, 1);
+  assert.deepEqual(Object.keys(sub.answers), [], '결과를 봐도 저장된 기록은 바뀌지 않는다');
+
+  assert.equal(C.settlePending(quiz, sub, student, 5), 1);
+  assert.equal(C.settlePending(quiz, sub, student, 5), 0);
+  assert.deepEqual(sub.pending, {});
+  assert.deepEqual([sub.answers[0].correct, sub.answers[0].choiceIndex, sub.answers[0].timeMs, sub.answers[0].at, sub.completedAt], [false, 2, 700, 5, null]);
+  assert.deepEqual([student.answered, student.correct, student.points], [1, 0, 0]);
+  const fix = C.applyPractice({ quiz, sub, student, questionIndex: 0, choiceIndex: 0, day: 'd', rand: () => 0 });
+  assert.equal(fix.response.repaired, true);
+});

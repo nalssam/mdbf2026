@@ -104,3 +104,51 @@ test('쓸 문장이 없으면 억지로 만들지 않고 알려 준다', () => {
   const few = generateHeuristic({ sourceText: TEXTS.역사.split('. ').slice(0, 3).join('. '), numQuestions: 20 });
   assert.ok(few.made <= 3 && few.requested === 20);
 });
+
+test("'낱말: 뜻' 줄과 낱말 표는 줄마다 뜻풀이 문제가 된다", () => {
+  const terms = [['증발', '액체인 물이 표면에서 기체로 변하는 현상'], ['끓음', '물의 표면과 물속에서 기체로 변하는 현상'], ['응결', '기체인 수증기가 액체인 물로 변하는 현상'], ['고체', '모양과 부피가 일정한 물질의 상태를 말함'], ['액체', '담는 그릇에 따라 모양이 변하는 물질의 상태']];
+  for (const sourceText of [terms.map((t) => t.join(': ')).join('\n'), terms.map(([w, d]) => `낱말 '${w}' — 뜻: ${d}`).join('\n')]) {
+    const r = generateHeuristic({ sourceText, title: '물의 상태', numQuestions: 5, rand: rng(2) });
+    assert.deepEqual(r.questions.map((q) => q.choices[q.answerIndex]), terms.map((t) => t[0]));
+    r.questions.forEach((q, i) => assert.ok(q.prompt.includes(terms[i][1]), q.prompt));
+  }
+});
+
+test('O/X: 안전 문장과 묶음 낱말로는 틀린 문장을 만들지 않는다', () => {
+  const sourceText = '자전거를 탈 때에는 횡단보도에서 자전거를 끌고 건너야 합니다. 가슴 압박은 가슴의 중앙을 5cm 깊이로 누릅니다. 식물의 뿌리는 양분을 저장하기도 합니다. 식물의 줄기는 햇빛을 받는 잎을 지지합니다. 경찰서는 우리 고장의 안전을 지킵니다. 고구려, 백제, 신라는 서로 힘을 겨루었습니다. 심장은 온몸으로 혈액을 보내는 일을 합니다. 거미는 다리가 8개이고 곤충은 다리가 6개입니다.';
+  for (let seed = 1; seed <= 40; seed++) {
+    const r = generateHeuristic({ sourceText, title: '여러 가지', numQuestions: 8, rand: rng(seed) });
+    for (const q of r.questions) if (q.type === 'ox' && q.answerIndex === 1) assert.match(q.prompt, /거미는/, q.prompt);
+  }
+});
+
+test('수 문제의 정답 자리는 한곳에 몰리지 않는다', () => {
+  const at = [0, 0, 0, 0];
+  for (let seed = 1; seed <= 200; seed++) {
+    const r = generateHeuristic({ sourceText: '우리 몸의 뼈는 모두 206개로 이루어져 있습니다. 지구 표면의 바다는 약 70%를 차지합니다. 곤충의 다리는 모두 6개로 이루어져 있습니다.', title: '수', numQuestions: 3, rand: rng(seed * 7919) });
+    for (const q of r.questions) {
+      const nums = q.choices.map((c) => parseFloat(c));
+      assert.ok(nums.every((v, i) => v > 0 && (i === 0 || v > nums[i - 1])) && (!/%/.test(q.choices[0]) || nums[3] <= 100), q.choices.join());
+      at[q.answerIndex] += 1;
+    }
+  }
+  const all = at.reduce((a, b) => a + b);
+  assert.ok(all > 300 && at.every((n) => n > all * 0.12), at.join());
+});
+
+test('이미 문제가 든 표에는 붙여넣기를 알려 준다', () => {
+  assert.throws(() => generateHeuristic({ sourceText: "문제 '물이 끓는 온도는?' — 보기1: 90도 / 보기2: 100도 / 보기3: 80도 / 보기4: 70도 / 정답: 2" }), /\[붙여넣기\]/);
+});
+
+test("'다수결의 원칙'은 한 낱말로 두고, 태양·달·별은 보기에 함께 두지 않는다", () => {
+  const sourceText = '다수결의 원칙은 여러 사람 중에서 더 많은 사람이 찬성한 쪽을 따르는 방법이다. 태양은 스스로 빛을 내며 지구를 밝혀 주는 천체이다. 달은 지구 둘레를 도는 천체이다. 양보는 자기 것을 남에게 먼저 내주는 일이다. 타협은 서로 조금씩 물러나 뜻을 모으는 일이다.';
+  let seen = false;
+  for (let seed = 1; seed <= 30; seed++) {
+    for (const q of generateHeuristic({ sourceText, numQuestions: 5, rand: rng(seed) }).questions) {
+      if (q.choices.includes('다수결의 원칙')) seen = true;
+      assert.ok(!q.choices.includes('원칙'), q.choices.join());
+      assert.ok(q.choices.filter((c) => ['태양', '달', '별'].includes(c)).length < 2, q.choices.join());
+    }
+  }
+  assert.ok(seen);
+});

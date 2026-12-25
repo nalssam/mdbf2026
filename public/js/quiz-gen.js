@@ -45,6 +45,10 @@
     // 수학·예술
     '분수 소수 자연수', '삼각형 사각형 오각형 육각형', '분모 분자', '예각 둔각 직각', '장구 북 꽹과리 징', '피아노 바이올린 첼로 플루트',
   ];
+  // 서로 바꾸면 틀림없이 틀린 말이 되는 모둠(나라·인물·사건)의 첫 낱말. 식물의 부분이나 장소 같은 낱말은 바꿔도 맞는 말일 때가 많아 O/X에 쓰지 않는다.
+  const PROPER = new Set(['고조선', '세종', '세종대왕', '이순신', '안중근', '정약용', '단군왕검', '임진왜란', '살수대첩']);
+  // 안전·응급 처치 문장으로는 틀린 문장을 만들지 않는다 (잘못된 행동을 외울 수 있다)
+  const SAFETY = /가슴 ?압박|심폐|심장충격기|인공호흡|응급|구급|구조|자전거|킥보드|횡단보도|차도|신호등|빨간불|초록불|교통|대피|비상|소화기|소화전|화재|불이 나|불을 끄|지진|태풍|감전|콘센트|안전|헬멧|보호대|구명|물놀이|화상|다치|다친|위험|낯선 사람|유괴|몸을 낮추|(?:^|\D)1(?:19|12|10|17)(?!\d)/;
   // 끝 글자가 조사처럼 보이는 명사와 자주 나오는 명사 (잘못 자르지 않게 한다)
   const NOUNS = ('온도 습도 지도 속도 태도 정도 제도 포도 파도 수도 농도 고도 용도 각도 철도 난이도 효도 반도 한반도 궤도 의도 보도 인도 밀도 빈도 강도 '
     + '국가 작가 화가 음악가 휴가 평가 증가 참가 추가 물가 바닷가 강가 건축가 독립운동가 사업가 전문가 예술가 소설가 과학자 '
@@ -58,13 +62,13 @@
     + '백성 임금 신하 궁궐 전쟁 독립 만세 농사 문화재 문화유산 유물 무역 시장 고장 지역 도시 촌락 인구 환경 오염 자원 공장 회사 가게 은행 세금 투표 선거 민주 자치 권리 의무 질서 '
     + '문장 낱말 문단 글쓴이 주제 제목 의견 까닭 원인 토론 연극 시인 '
     + '가스 전선 헬멧 안전띠 손수건 수건 낙하물 운동장 대피소 비상구 구급차 소방차 신호등 보행자 운전자 승용차 어른 선생님 책가방 방석 전기 식용유').split(/\s+/);
-  const SYNONYMS = [['세종', '세종대왕'], ['훈민정음', '한글'], ['태조', '이성계'], ['물', '수증기물'], ['바이러스', '세균'], ['법원', '사법부'], ['국회', '입법부'], ['정부', '행정부']];
+  const SYNONYMS = [['세종', '세종대왕'], ['훈민정음', '한글'], ['태조', '이성계'], ['물', '수증기물'], ['바이러스', '세균'], ['법원', '사법부'], ['국회', '입법부'], ['정부', '행정부'], ['태양', '달', '별']];
   const MULTI_ALIAS = ['삼권_분립', '남중_고도', '주민_자치', '이산화_탄소', '세종_대왕', '광개토_대왕', '작은_창자', '큰_창자', '빛_에너지', '열_에너지', '단군_왕검', '한산도대첩', '살수_대첩', '귀주_대첩', '행주_대첩', '명량_대첩', '자동_심장_충격기', '심폐_소생술', '화재_경보기', '병자_호란', '자전거_도로', '국회_의원'];
 
   const words = (s) => String(s).replace(/^~/, '').split(/\s+/).filter(Boolean);
   const keyOf = (w) => String(w).replace(/[\s_\u00a0]/g, '');
   const show = (w) => String(w).replace(/[_\u00a0]/g, ' ');
-  const groups = GROUPS.map((g) => ({ loose: g[0] === '~', items: words(g), keys: words(g).map(keyOf) }));
+  const groups = GROUPS.map((g) => ({ loose: g[0] === '~', proper: PROPER.has(words(g)[0]), items: words(g), keys: words(g).map(keyOf) }));
   const groupsOf = new Map();
   for (const g of groups) for (const k of g.keys) groupsOf.set(k, [...(groupsOf.get(k) || []), g]);
   const LEX = new Set([...groupsOf.keys(), ...NOUNS]);
@@ -146,11 +150,12 @@
 
   function cleanText(text) {
     const lines = String(text || '').replace(/\r\n?/g, '\n').replace(/[\u00a0\u3000\t]/g, ' ').split('\n').map((l) => l.trim());
-    // 인쇄 줄바꿈으로 잘린 긴 문장을 잇는다
+    // 인쇄 줄바꿈으로 잘린 긴 문장을 잇는다 ('낱말: 뜻'처럼 새로 시작하는 줄은 잇지 않는다)
+    const ENTRY = /^(?:[가-힣][가-힣 ]{0,11}\s*[:：=]|\S+ '.+?' — )/;
     const joined = [];
     for (const l of lines) {
       const prev = joined[joined.length - 1];
-      if (prev && prev.length >= 25 && !/[.!?:다요]$/.test(prev) && /^[가-힣]/.test(l)) joined[joined.length - 1] = `${prev} ${l}`;
+      if (prev && prev.length >= 25 && !/[.!?:다요]$/.test(prev) && /^[가-힣]/.test(l) && !ENTRY.test(l)) joined[joined.length - 1] = `${prev} ${l}`;
       else joined.push(l);
     }
     return joined.map((l) => l
@@ -267,13 +272,14 @@
   const NOT_TERM = /^(학습|목표|준비물|활동|정리|예|예시|주의|제목|날짜|이름|단원|차시|참고|출처|질문|정답|답|문제|내용|시간|장소|대상|때|방법|순서|특징|종류|결과|이유|까닭|영상|채널|키워드|시트|슬라이드)$/;
   function termOf(raw, ctx) {
     let t = raw.replace(/['‘’"“”]/g, '').trim();
-    t = t.replace(/^[가-힣]+의 (?=[가-힣]+$)/, ''); // '지구의 공전' → '공전'
+    const whole = /^[가-힣]+의 (?:원칙|법칙|원리|의무|권리|정신|날|길)$/.test(t); // '다수결의 원칙'은 통째로 한 낱말이다
+    if (!whole) t = t.replace(/^[가-힣]+의 (?=[가-힣]+$)/, ''); // '지구의 공전' → '공전'
     const parts = t.split(/[ \u00a0]/);
     const k = keyOf(t);
     if (!HANGUL.test(k) || k.length > 10 || parts.length > 3 || GENERIC.has(k) || FUNCTION_WORDS.has(k) || parts.some((p) => NOT_TERM.test(p))) return null;
     if (k.length < 2 && !LEX.has(k)) return null;
     // 앞쪽 어절에 조사나 꾸미는 말이 붙어 있으면 낱말이 아니라 구절이다
-    if (parts.slice(0, -1).some((p) => { const w = parseWord(p, ctx.whole); return w.josa || /[한된인은는]$/.test(p); })) return null;
+    if (!whole && parts.slice(0, -1).some((p) => { const w = parseWord(p, ctx.whole); return w.josa || /[한된인은는]$/.test(p); })) return null;
     if (/(하|되|있|없|않)$/.test(k)) return null;
     return parts.join(' ');
   }
@@ -340,10 +346,17 @@
         near = [same, ...ctx.years.filter((y) => y !== n && !sentence.includes(String(y))), n - 100, n + (n + 100 > 2025 ? -200 : 100), n - 54];
       } else {
         const step = dec ? 1 : n <= 12 ? 1 : n <= 30 ? 5 : n <= 100 ? 10 : 10 ** (String(Math.floor(n)).length - 1);
-        near = [n + step, n - step, n + 2 * step, n - 2 * step, n + 3 * step];
+        // 정답보다 작은 보기가 몇 개일지 그때그때 정한다 (늘 셋째 보기가 정답이면 찍어서 맞힌다)
+        const percent = /%|퍼센트/.test(unit);
+        const down = [1, 2, 3].map((i) => n - i * step).filter((v) => v > 0);
+        const up = [1, 2, 3].map((i) => n + i * step).filter((v) => !percent || v <= 100);
+        const least = Math.max(0, 3 - up.length), most = Math.min(3, down.length);
+        if (least > most) return null;
+        const low = least + Math.floor(ctx.rand() * (most - least + 1));
+        near = [...down.slice(0, low), ...up.slice(0, 3 - low)];
       }
       const picked = [];
-      for (const v of near) if (picked.length < 3 && v > 0 && v !== n && !picked.includes(v) && !(/%|퍼센트/.test(unit) && v > 100)) picked.push(v);
+      for (const v of near) if (picked.length < 3 && v > 0 && v !== n && !picked.includes(v)) picked.push(v);
       if (picked.length < 3 || !Number.isFinite(n)) return null;
       const all = [n, ...picked].sort((a, b) => a - b);
       const hint = unit === '년' && n >= 300 && n <= 2100 ? `${Math.floor(n / 100) * 100}년대에 있었던 일이에요.`
@@ -353,7 +366,8 @@
     if ((m = sentence.match(COUNT))) {
       const at = m.index + m[1].length;
       const i = COUNT_WORDS.indexOf(m[2]);
-      const from = Math.min(Math.max(i - 1, 0), COUNT_WORDS.length - 4);
+      const first = Math.max(0, i - 3), last = Math.min(i, COUNT_WORDS.length - 4);
+      const from = first + Math.floor(ctx.rand() * (last - first + 1));
       const all = COUNT_WORDS.slice(from, from + 4).map((w) => `${w} ${m[3]}`);
       return { at, len: m[2].length + 1 + m[3].length, answer: `${m[2]} ${m[3]}`, choices: all, hint: '무엇이 있었는지 하나씩 손으로 꼽아 봐요.', sorted: true };
     }
@@ -384,7 +398,9 @@
     [/ 수 (없다|없습니다|없어요)\.$/, (m) => ` 수 ${{ 없다: '있다', 없습니다: '있습니다', 없어요: '있어요' }[m[1]]}.`],
   ];
   const lastWord = (s) => s.replace(/[.!]$/, '').split(' ').pop();
+  const inList = (tokens, i) => /[,·]/.test(tokens[i].tail) || /^(과|와|이나|나)$/.test(tokens[i].josa) || (i > 0 && (/[,·]/.test(tokens[i - 1].tail) || /^(과|와|이나|나)$/.test(tokens[i - 1].josa)));
   function falseOf(sentence, tokens, ctx) {
+    if (SAFETY.test(sentence)) return null;
     for (const [re, make] of MUST) {
       const m = sentence.match(re);
       if (m) return { text: sentence.slice(0, m.index) + make(m), score: 9, word: m[0].trim().replace(/\.$/, '') };
@@ -396,10 +412,10 @@
       const text = sentence.slice(0, at) + b + sentence.slice(at + a.length);
       if (!ctx.sentences.includes(text)) return { text, score: 10, word: text.slice(at).split(/[\s,.]/)[0] };
     }
-    // 같은 모둠의 낱말로 바꾼다
+    // 나라·인물·사건 이름을 바꾼다
     for (const c of candidates(sentence, tokens, ctx)) {
       const g = bestGroup(c.stem, ctx);
-      if (!g || g.loose || (/^(봄|여름|가을|겨울)$/.test(c.stem) && /추운|더운|추위|더위/.test(sentence))) continue;
+      if (!g || !g.proper || inList(tokens, c.i)) continue;
       const pool = [...shuffle(g.items.filter((w) => ctx.keys.has(keyOf(w))), ctx.rand), ...shuffle(g.items, ctx.rand)];
       for (const w of pool) {
         if (keyOf(sentence).includes(keyOf(w)) || clash(w, c.stem)) continue;
@@ -411,8 +427,11 @@
       }
     }
     const num = numberOf(sentence, ctx);
-    if (num && num.year) {
-      const other = num.choices.find((x) => x !== num.answer && Math.floor(parseInt(x, 10) / 100) !== Math.floor(parseInt(num.answer, 10) / 100));
+    // '100명 이상'은 다른 수로 바꿔도 맞는 말일 수 있다
+    if (num && !/^[^,.]{0,4}(이상|이하|넘|미만|초과|안팎|쯤|정도)/.test(sentence.slice(num.at + num.len))) {
+      const at = num.choices.indexOf(num.answer);
+      const other = num.year ? num.choices.find((x) => x !== num.answer && Math.floor(parseInt(x, 10) / 100) !== Math.floor(parseInt(num.answer, 10) / 100))
+        : num.sorted ? num.choices[at < 2 ? 3 : 0] : num.choices.find((x) => x !== num.answer);
       if (other) return { text: sentence.slice(0, num.at) + other + sentence.slice(num.at + num.len), score: 6, word: other };
     }
     return null;
@@ -447,12 +466,15 @@
   // ---------- 힌트 ----------
   const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
   const chosung = (w) => show(w).split('').map((c) => { const n = c.charCodeAt(0) - 0xac00; return n >= 0 && n < 11172 ? CHO[Math.floor(n / 588)] : c; }).join('');
-  function wordHint(answer, sentence, ctx) {
+  function wordHint(answer, sentence, ctx, choices) {
     const k = keyOf(answer);
+    // 첫소리나 글자 수가 비슷한 보기가 있을 때만 첫소리를 알려 준다. 아니면 힌트가 곧 정답이 된다.
+    const others = choices.map(keyOf).filter((c) => c !== k);
+    const first = others.some((c) => c.length === k.length || chosung(c) === chosung(k)) ? `첫소리는 '${chosung(answer)}'이에요.` : '';
     // 같은 낱말이 나오는 다른 문장이 있으면 그 문장으로 생각할 거리를 준다
-    const other = k.length >= 2 && ctx.sentences.find((s) => s !== sentence && s.length <= 60 && keyOf(s).split(k).length === 2 && s.includes(answer.replace(/ /g, NB)));
-    const first = `첫소리는 '${chosung(answer)}'이에요.`;
-    return other ? `${first} 이 문장에도 들어가요: “${show(other).replace(show(answer), '○'.repeat(Math.min(k.length, 5)))}”` : first;
+    const other = k.length >= 2 && ctx.sentences.find((s) => s !== sentence && s.length <= 60 && keyOf(s).split(k).length === 2 && ` ${s}`.includes(` ${answer.replace(/ /g, NB)}`));
+    const clue = other ? `이 문장에도 들어가요: “${show(other).replace(show(answer), '○'.repeat(Math.min(k.length, 5)))}”` : '';
+    return [first, clue].filter(Boolean).join(' ') || '문제의 중요한 말에 밑줄을 긋고, 보기를 하나씩 넣어 읽어 봐요.';
   }
 
   // ---------- 만들기 ----------
@@ -532,9 +554,10 @@
       const wrong = distractorsFor(d.term, d.desc, ctx, true);
       if (!wrong) continue;
       usedRows.add(d.order);
+      const choices = shuffle([d.term, ...wrong], ctx.rand);
       pushMcq({
-        order: d.order, prompt: `다음 설명에 알맞은 말은 무엇일까요?\n${quote(d.desc)}`, answer: d.term, choices: shuffle([d.term, ...wrong], ctx.rand),
-        explanation: `자료에서 확인해요: ${quote(d.sentence)}`, hint: wordHint(d.term, d.sentence, ctx), sentence: d.sentence,
+        order: d.order, prompt: `다음 설명에 알맞은 말은 무엇일까요?\n${quote(d.desc)}`, answer: d.term, choices,
+        explanation: `자료에서 확인해요: ${quote(d.sentence)}`, hint: wordHint(d.term, d.sentence, ctx, choices), sentence: d.sentence,
       });
     }
 
@@ -571,10 +594,11 @@
       const wrong = distractorsFor(c.stem, r.s, ctx, false);
       if (!wrong) continue;
       usedRows.add(r.order);
+      const choices = shuffle([answer, ...wrong], ctx.rand);
       const blank = r.tokens.map((t, i) => (i === c.i ? `${t.lead}( ____ )${openJosa(t.josa)}${t.tail}` : t.raw)).join(' ');
       pushMcq({
-        order: r.order, prompt: `${head}\n${quote(blank)}`, answer, choices: shuffle([answer, ...wrong], ctx.rand),
-        explanation: `자료에서 확인해요: ${quote(r.s)}`, hint: wordHint(answer, r.s, ctx), sentence: r.s,
+        order: r.order, prompt: `${head}\n${quote(blank)}`, answer, choices,
+        explanation: `자료에서 확인해요: ${quote(r.s)}`, hint: wordHint(answer, r.s, ctx, choices), sentence: r.s,
       });
     }
 
@@ -585,7 +609,8 @@
     for (const r of trueRows) if (mcqLeft() && oxCount() < oxMax && !usedRows.has(r.order) && items.filter((x) => x.ox === 'O').length < items.filter((x) => x.ox === 'X').length + 1) addOx(r, null);
 
     if (!items.length) {
-      const err = new Error('자료에서 문항을 만들 만한 문장을 찾지 못했어요. 완전한 문장으로 된 자료를 넣거나 문제를 직접 써 주세요.');
+      const table = /보기 ?1/.test(sourceText) && /정답/.test(sourceText);
+      const err = new Error(table ? '문제가 이미 들어 있는 표네요. 엑셀에서 칸을 복사해 [붙여넣기]에 넣어 주세요.' : '자료에서 문항을 만들 만한 문장을 찾지 못했어요. 완전한 문장으로 된 자료를 넣거나 문제를 직접 써 주세요.');
       err.status = 422;
       throw err;
     }

@@ -201,6 +201,7 @@
     const roster = new Map();    // id → 마지막으로 아는 기록 (나가도 online:false로 남긴다)
     const lastPos = new Map();   // id → {x,y,z,yaw}
     const lastMoveAt = new Map();
+    const gone = new Set();      // 교사가 내보낸 학생 — 남아 있는 메시지로 다시 나타나지 않게 한다
 
     function members() {
       const out = new Map();
@@ -260,7 +261,7 @@
       return Object.assign({ id: m.id, name: m.name, avatar: m.avatar, hat: m.hat, pet: m.pet }, pos);
     }
     function visiblePlayers(list) {
-      return [...(list || members()).values()].filter((m) => m.world && m.id !== myId);
+      return [...(list || members()).values()].filter((m) => m.world && m.id !== myId && !gone.has(m.id));
     }
 
     function onPresenceSync() {
@@ -269,6 +270,7 @@
       let changed = false;
       for (const m of list.values()) {
         if (m.role === 'teacher' || m.id === myId) continue;
+        if (gone.has(m.id)) { hook('onMember', m); continue; } // 교사 화면은 다시 내보내기를 알린다
         const row = rosterRow(m.id);
         if (row.name !== m.name || row.avatar !== m.avatar || !row.online) changed = true;
         row.name = m.name; row.avatar = m.avatar; row.online = true;
@@ -283,7 +285,7 @@
       if (worldReady) updateAvatars(list);
 
       let students = 0, teacher = Boolean(isTeacher);
-      for (const m of list.values()) { if (m.role === 'teacher') teacher = true; else if (m.id !== myId) students += 1; }
+      for (const m of list.values()) { if (m.role === 'teacher') teacher = true; else if (m.id !== myId && !gone.has(m.id)) students += 1; }
       const sig = `${teacher}:${students}`;
       if (sig !== lastPeers) { lastPeers = sig; app.emit('room:peers', { teacher, students }); }
 
@@ -296,6 +298,12 @@
       replayAt = 0;
       if (joined && !synced) { if (syncAsked) settle(); else beginSync(); }
       kick();
+    }
+    function dropStudent(id) {
+      gone.add(id);
+      roster.delete(id); lastPos.delete(id); lastMoveAt.delete(id);
+      if (worldReady) updateAvatars(members());
+      boardSoon();
     }
     // 월드 아바타 입퇴장 (교사·클래식 화면은 아바타가 없다)
     function updateAvatars(list) {
@@ -400,7 +408,7 @@
     // 받은 묶음을 게임 이벤트로 푼다
     function onAct(p) {
       const id = cleanId(p.id);
-      if (!id || id === myId) return;
+      if (!id || id === myId || gone.has(id)) return;
       if (Array.isArray(p.s)) {
         const s = {};
         STAT_KEYS.forEach((k, i) => { s[k] = n0(p.s[i]); });
@@ -575,14 +583,14 @@
       if (!isForMe(p)) return;
       for (const r of Array.isArray(p.pos) ? p.pos.slice(0, MAX_MEMBERS) : []) {
         const id = Array.isArray(r) && cleanId(r[0]);
-        if (!id || id === myId || lastPos.has(id)) continue;
+        if (!id || id === myId || lastPos.has(id) || gone.has(id)) continue;
         const pos = { x: r2(r[1]), y: r2(r[2]), z: r2(r[3]), yaw: r2(r[4]) };
         lastPos.set(id, pos);
         if (worldReady && shown.has(id)) app.emit('p:move', Object.assign({ id, anim: 'idle', interval: MIN_INTERVAL }, pos));
       }
       for (const r of Array.isArray(p.rows) ? p.rows.slice(0, MAX_MEMBERS) : []) {
         const id = Array.isArray(r) && cleanId(r[0]);
-        if (!id || id === myId) continue;
+        if (!id || id === myId || gone.has(id)) continue;
         const row = rosterRow(id);
         if (!row.online) { row.name = nameOf(r[1]); row.avatar = avatarOf(r[2]); }
         const s = {};
@@ -648,9 +656,10 @@
       hook('onRoom', 'updated', room, quiz);
       app.emit('quiz:updated', { quiz: core().publicQuiz(live ? quiz : Object.assign({}, quiz, { status: 'closed' })) });
     }
-    function applyClose(quizId) {
+    // deleted: 교사가 퀴즈를 지웠다 — 지금 하는 퀴즈가 아니어도 기기에 남은 사본을 지운다
+    function applyClose(quizId, deleted) {
       if (room.quiz && (!quizId || room.quiz.id === quizId)) { quizId = room.quiz.id; room.quiz = null; } else if (!quizId) return;
-      hook('onRoom', 'closed', room, quizId);
+      hook('onRoom', 'closed', room, quizId, deleted);
       app.emit('quiz:closed', { quizId });
     }
     function onRoomMessage(event, p) {
@@ -663,7 +672,7 @@
         if (event === 'quiz:launched') applyLaunch(quiz, str(p.launchId, 90)); else applyUpdate(quiz);
       } else if (event === 'quiz:closed') {
         room.rev = rev;
-        applyClose(cleanId(p.quizId));
+        applyClose(cleanId(p.quizId), p.deleted === true);
       } else if (event === 'class:settings' || event === 'world:map') {
         room.rev = rev;
         applyInfo(p);
@@ -721,7 +730,7 @@
         return;
       }
       if (event === 'student:kicked') {
-        if (p.to !== myId) return;
+        if (p.to !== myId) { const id = cleanId(p.to); if (id) dropStudent(id); return; }
         hook('onKicked');
         app.emit('student:kicked', {});
         close();
@@ -857,11 +866,11 @@
       // 교사 전용
       pushQuiz: (quiz) => announce('quiz:launched', { quiz }),
       updateQuiz: (quiz) => announce('quiz:updated', { quiz }),
-      closeQuiz: (quizId) => announce('quiz:closed', { quizId }),
+      closeQuiz: (quizId, deleted) => announce('quiz:closed', deleted ? { quizId, deleted: true } : { quizId }),
       pushSettings: () => announce('class:settings', {}),
       pushMap() { for (const k of Object.keys(worldDiffs)) delete worldDiffs[k]; return announce('world:map', {}); },
       renameStudent: (to, name) => raw('student:renamed', { id: myId, to, name }),
-      kickStudent: (to) => raw('student:kicked', { id: myId, to }),
+      kickStudent(to) { dropStudent(to); return raw('student:kicked', { id: myId, to }); },
       status: () => status,
       close,
       _internal: { onBroadcast, members, foldDiff, worldDiffs, room, app, isSynced: () => synced },

@@ -241,12 +241,13 @@
     if (a) return a.correct ? 'ok' : a.repaired ? 'fixed' : 'bad';
     return pending[i] && quiz && answers === myAnswers ? 'try' : 'none';
   }
+  const isOX = (q) => q.choices.length === 2 && q.choices[0] === 'O' && q.choices[1] === 'X';
   const answersOf = (c) => (quiz && c.quiz.id === quiz.id ? myAnswers : review && c.quiz.id === review.quiz.id ? review.answers : {});
 
   function renderQuestion() {
     const { quiz: qz, index, gone, hint, result: res, mode } = cur;
     const q = qz.questions[index];
-    const ox = q.choices.length === 2;
+    const ox = q.choices.length === 2; // 보기가 둘이면 두 칸으로 나란히
     const answers = answersOf(cur);
     $('q-no').textContent = mode === 'practice' ? `다시 풀기 · ${index + 1}번` : `${index + 1} / ${qz.questions.length}`;
     $('q-text').textContent = q.prompt;
@@ -292,7 +293,7 @@
     toggle('btn-quit-practice', mode === 'practice' && !res);
     toggle('btn-speak', BQ.canSpeak());
     $('kbd-tip').textContent = res ? '키보드: 엔터를 누르면 다음으로 가요.'
-      : ox ? '키보드: O 또는 X를 누르면 답을 골라요.' : `키보드: 숫자 1~${q.choices.length}을 누르면 답을 골라요.`;
+      : isOX(q) ? '키보드: O 또는 X를 누르면 답을 골라요.' : `키보드: 숫자 1~${q.choices.length}을 누르면 답을 골라요.`;
   }
 
   function renderFeedback(res) {
@@ -356,6 +357,7 @@
   function showRetry() {
     BQ.stopSpeak();
     BQ.sound('click');
+    cur.shownAt = Date.now(); // 두 번 누른 손가락이 두 번째 기회까지 쓰지 않게
     renderQuestion();
     reveal($('q-hint'));
     const left = document.querySelector('#q-choices .choice:not(:disabled)');
@@ -590,7 +592,7 @@
     if (r.status === 401 || r.status === 403 || r.status === 404) {
       stopped = true;
       forgetSession();
-      location.href = `./?code=${encodeURIComponent(session.code || '')}`;
+      location.href = `./?code=${encodeURIComponent(session.code || '')}&why=seat`; // 첫 화면이 까닭을 알려 준다
       return false;
     }
     if (!r.ok) {
@@ -625,7 +627,7 @@
       if (firstUnanswered() >= quiz.questions.length) showResult(quiz, myAnswers, false); else showIntro();
     } else if (!next && mode === 'sync' && quiz) {
       if (data.reviewQuiz && data.reviewQuiz.id === quiz.id) myAnswers = data.reviewAnswers || myAnswers;
-      closeQuiz(quiz.id);
+      await closeQuiz(quiz.id);
     } else if (!next && mode === 'first') goLobby(false);
     else refreshView();
     return true;
@@ -664,20 +666,27 @@
     if (firstUnanswered() >= quiz.questions.length) { toast('이미 다 푼 퀴즈예요. 결과를 보여 줄게요.'); showResult(quiz, myAnswers, false); }
     else showIntro();
   }
-  function closeQuiz(quizId) {
+  async function closeQuiz(quizId) {
     if (!quiz || quiz.id !== quizId) return;
-    const done = { quiz, answers: myAnswers };
-    const answered = Object.keys(myAnswers).length > 0;
+    let done = { quiz, answers: myAnswers };
+    const retrying = Object.keys(pending).length > 0;
     quiz = null;
     pending = {};
     lastLaunch = null;
-    if (answered) review = done;
+    if (Object.keys(done.answers).length) review = done;
     if (cur && cur.mode === 'practice') { // 복습 중이면 그대로 두고, 돌아갈 결과 화면만 바꾼다
       if (result && result.quiz.id === quizId) result = { ...done, ended: true };
       return;
     }
     toast('선생님이 퀴즈를 마쳤어요.');
-    if (answered) showResult(done.quiz, done.answers, true); else goLobby(false);
+    if (retrying) { // 다시 고르던 문제는 푼 문제로 정리된다 — 그 기록을 받아 결과에 함께 보여준다
+      if (cur) lock(true);
+      await loadState('merge');
+      busy = false;
+      if (stopped || quiz) return; // 그 사이 새 퀴즈가 시작됐다
+      if (review && review.quiz.id === quizId) done = review;
+    }
+    if (Object.keys(done.answers).length) showResult(done.quiz, done.answers, true); else goLobby(false);
   }
   async function onUpdated({ quiz: q }) { // 선생님이 문항을 고쳤다: 풀던 자리는 그대로, 내용과 채점만 새로 받는다
     if (stopped || !q) return;
@@ -762,11 +771,12 @@
     }
     if (e.repeat && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return; } // 꾹 눌러도 한 번만
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || !cur || !visible('view-question')) return;
-    const n = cur.quiz.questions[cur.index].choices.length;
+    const q = cur.quiz.questions[cur.index];
+    const n = q.choices.length;
     const k = e.key.toLowerCase();
     let ci = /^[1-4]$/.test(k) ? Number(k) - 1 : -1;
-    if (n === 2 && (k === 'o' || e.code === 'KeyO')) ci = 0;
-    if (n === 2 && (k === 'x' || e.code === 'KeyX')) ci = 1;
+    if (isOX(q) && (k === 'o' || e.code === 'KeyO')) ci = 0;
+    if (isOX(q) && (k === 'x' || e.code === 'KeyX')) ci = 1;
     if (ci >= 0 && ci < n && !cur.result) {
       const btn = $('q-choices').children[ci];
       if (!btn.disabled) { e.preventDefault(); btn.click(); }

@@ -624,3 +624,182 @@ test('backup: export, import on another computer, broken files are refused', asy
   other.window.BQShim.removeTeacherData(s.classId);
   assert.equal(pc.getItem(`bq_teacher_store_${s.classId}`), null);
 });
+
+// 자주 쓰는 준비: 학급, 학생 한 명, 퀴즈 하나
+async function classroom(n = 1) {
+  const w = makeWorld(), t = await openTeacher(w), tablet = makeStorage();
+  t.connect();
+  const j = await enter(w, tablet, t.session.code, '토끼');
+  const p = await openPupil(w, tablet, j);
+  await w.advance(4000);
+  const make = async (title, count = n) => (await t.api('POST', '/quizzes', { quiz: quizOf(title, count) })).quiz;
+  const launch = async (q, body = {}) => { const r = await t.api('POST', `/quizzes/${q.id}/launch`, body); await w.advance(1500); return r.quiz; };
+  const answer = (pg, q, qi, ci) => pg.page.call('POST', 'api/answer', { ...who(j), quizId: q.id, questionIndex: qi, choiceIndex: ci, timeMs: 1000 });
+  return { w, t, tablet, j, p, make, launch, answer };
+}
+
+test('a shared link opened at home wins over a stale quiz, but never over the live one', async () => {
+  const { w, t, tablet, j, p, make, launch } = await classroom(2);
+  const monday = await launch(await make('월요일'));
+  p.sock.close();
+  await w.advance(2000);
+  await t.api('POST', `/quizzes/${monday.id}/close`, {}); // 학생은 끝났다는 소식을 못 들었다
+  const link = (q) => w.open(tablet, { path: '/', online: false }).window.BQShim.importSharedQuiz(t.session.code, JSON.parse(JSON.stringify(q)));
+  const homework = await make('숙제');
+  link(homework);
+  assert.equal((await stateOf(w.open(tablet, { online: false }), j)).activeQuiz.id, homework.id);
+  // 이미 끝난 퀴즈의 링크를 다시 열면 이어서 풀 수 있다
+  link(monday);
+  assert.equal((await stateOf(w.open(tablet, { online: false }), j)).activeQuiz.id, monday.id);
+  // 수업 중에 옛 링크를 열어도 접속하면 지금 퀴즈로 돌아온다
+  const live = await launch(homework);
+  let again = await openPupil(w, tablet, j);
+  await w.advance(8000);
+  assert.equal((await stateOf(again.page, j)).activeQuiz.id, live.id);
+  again.sock.close();
+  await w.advance(1000);
+  link(monday);
+  again = await openPupil(w, tablet, j);
+  await w.advance(10000);
+  assert.equal((await stateOf(again.page, j)).activeQuiz.id, live.id, 'the live quiz wins after sync');
+});
+
+test('a shared link never brings back an old answer key', async () => {
+  const { w, t, tablet, j, p, make, launch } = await classroom();
+  const q = await launch(await make('분수'));
+  await t.api('POST', `/quizzes/${q.id}/close`, {});
+  await t.api('PUT', `/quizzes/${q.id}`, { questions: q.questions.map((x) => ({ ...x, answerIndex: 0 })) });
+  await w.advance(2000);
+  p.page.window.BQShim.importSharedQuiz(t.session.code, JSON.parse(JSON.stringify(q)));
+  const s = await stateOf(p.page, j);
+  assert.equal(s.activeQuiz.id, q.id);
+  assert.equal((await p.page.call('POST', 'api/answer', { ...who(j), quizId: q.id, questionIndex: 0, choiceIndex: 0 })).points, 130);
+  void tablet;
+});
+
+test('full storage: writing a quiz fails loudly and changes nothing, a lesson goes on in the tab', async () => {
+  const { t, make } = await classroom();
+  const key = `bq_teacher_store_${t.session.classId}`;
+  const q = await make('작은 퀴즈');
+  const before = t.device.getItem(key);
+  t.device.quota = [...t.device.map].reduce((n, [k, v]) => n + k.length + v.length, 0) + 60;
+  const big = await t.api('POST', '/quizzes', { quiz: quizOf('넘침', 20) });
+  assert.equal(big.status, 507); assert.match(big.error, /저장 공간/);
+  assert.equal((await t.api('PUT', `/quizzes/${q.id}`, { title: '아주 긴 제목'.repeat(10) })).status, 507);
+  assert.equal(t.device.getItem(key), before);
+  assert.equal((await t.api('GET')).quizzes.some((x) => x.title === '넘침'), false);
+  assert.ok(!t.page.window.bqStorageFull);
+  let told = 0, cleared = 0;
+  t.page.window.addEventListener('bq-storage', () => { told += 1; });
+  t.page.window.addEventListener('bq-storage-ok', () => { cleared += 1; });
+  t.device.quota = before.length; // 시작 신호도 못 적을 만큼 가득 찼다
+  assert.equal((await t.api('POST', `/quizzes/${q.id}/launch`, {})).status, 200);
+  assert.equal((await t.api('GET')).activeQuizId, q.id);
+  assert.deepEqual([told, t.page.window.bqStorageFull], [1, true]);
+  t.device.quota = Infinity;
+  await t.api('POST', `/quizzes/${q.id}/close`, {});
+  assert.deepEqual([cleared, t.page.window.bqStorageFull], [1, false]);
+});
+
+test('a key corrected while the tablet was off reaches the pupil later', async () => {
+  const { w, t, tablet, j, p, make, launch, answer } = await classroom();
+  const q = await launch(await make('분수'));
+  await answer(p, q, 0, 0); await answer(p, q, 0, 2);
+  await w.advance(2000);
+  await t.api('POST', `/quizzes/${q.id}/close`, {});
+  await w.advance(1000);
+  p.sock.close();
+  await w.advance(1000);
+  assert.equal((await t.api('PUT', `/quizzes/${q.id}`, { questions: q.questions.map((x) => ({ ...x, answerIndex: 0 })) })).regraded, 1);
+  const sentBefore = w.sent.filter((m) => m.event === 'quiz:updated').length;
+  const back = await openPupil(w, tablet, j);
+  await w.advance(20000);
+  const s = await stateOf(back.page, j);
+  assert.equal(s.reviewAnswers['0'].correct, true);
+  assert.equal(s.student.points, (await t.api('GET')).students[0].points);
+  assert.equal(w.sent.filter((m) => m.event === 'quiz:updated').length, sentBefore + 1, 'sent once');
+});
+
+test('ten quizzes later the first quiz still remembers what was answered', async () => {
+  const { w, j, p, make, launch, answer } = await classroom();
+  const first = await launch(await make('첫 퀴즈'));
+  await answer(p, first, 0, 1);
+  for (let i = 0; i < 10; i++) { const q = await launch(await make(`Q${i}`)); await answer(p, q, 0, 1); await w.advance(500); }
+  const points = (await stateOf(p.page, j)).student.points;
+  await launch(first);
+  assert.equal((await answer(p, first, 0, 1)).status, 409);
+  assert.equal((await stateOf(p.page, j)).student.points, points);
+});
+
+test('a teacher computer with a slow clock is still heard', async () => {
+  const { w, t, j, p, make, launch, answer } = await classroom();
+  const key = `bq_teacher_store_${t.session.classId}`;
+  const done = await launch(await make('앞 퀴즈'));
+  const cls = t.device.json(key);
+  cls.rev += 600000; // 먼저 쓰던 컴퓨터의 시계가 10분 빨랐다
+  t.device.setItem(key, JSON.stringify(cls));
+  await t.api('PUT', '/settings', { showRanking: true });
+  await w.advance(2000);
+  await answer(p, done, 0, 1);
+  await w.advance(2000);
+  const slow = t.device.json(key);
+  slow.rev = 1; // 이 컴퓨터는 그 소식을 모른다
+  t.device.setItem(key, JSON.stringify(slow));
+  const q = await make('새 퀴즈');
+  await t.api('POST', `/quizzes/${q.id}/launch`, {});
+  await w.advance(3000);
+  assert.equal((await stateOf(p.page, j)).activeQuiz.id, q.id);
+});
+
+test('a deleted quiz disappears from pupils, also when another quiz is running', async () => {
+  const { w, t, j, p, make, launch, answer } = await classroom();
+  const old = await launch(await make('지울 퀴즈'));
+  await answer(p, old, 0, 1);
+  const live = await launch(await make('지금 퀴즈'));
+  await t.api('DELETE', `/quizzes/${old.id}`);
+  await w.advance(1500);
+  assert.equal((await stateOf(p.page, j)).activeQuiz.id, live.id, 'the running quiz stays');
+  assert.equal((await t.api('GET')).activeQuizId, live.id);
+  assert.equal((await p.page.call('POST', 'api/practice-answer', { ...who(j), quizId: old.id, questionIndex: 0, choiceIndex: 1 })).status, 404);
+  await t.api('POST', `/quizzes/${live.id}/close`, {});
+  await w.advance(1500);
+  assert.equal((await stateOf(p.page, j)).reviewQuiz, null);
+});
+
+test('after taking the name the teacher gave, a pupil may choose a new one', async () => {
+  const { w, t, tablet, j, p } = await classroom();
+  await t.api('PUT', `/students/${j.student.id}`, { name: '거북' });
+  await w.advance(8000);
+  p.sock.close();
+  await w.advance(1000);
+  const r = await enter(w, tablet, t.session.code, '사자', { studentId: j.student.id, secret: j.student.secret, rename: true });
+  assert.equal(r.status, 200);
+  const again = await openPupil(w, tablet, r);
+  await w.advance(15000);
+  assert.equal((await stateOf(again.page, r)).student.name, '사자');
+  assert.equal((await t.api('GET')).students[0].name, '사자');
+});
+
+test('closing in the middle of a second try leaves a wrong answer with its key, for the pupil and the teacher', async () => {
+  const w = makeWorld();
+  const t = await openTeacher(w);
+  t.connect();
+  const tablet = makeStorage();
+  const j = await enter(w, tablet, t.session.code, '구름');
+  const p = await openPupil(w, tablet, j);
+  await w.advance(6000);
+  const { quiz } = await t.api('POST', '/quizzes', { quiz: quizOf('끝') });
+  await t.api('POST', `/quizzes/${quiz.id}/launch`, {});
+  await w.advance(1000);
+  await p.page.call('POST', 'api/answer', { ...who(j), quizId: quiz.id, questionIndex: 0, choiceIndex: 3, timeMs: 900 });
+  await w.advance(1000);
+  assert.equal((await t.api('GET', '/live')).students[0].trying[0], true);
+  await t.api('POST', `/quizzes/${quiz.id}/close`, {});
+  await w.advance(3000);
+  assert.equal(p.of('quiz:closed').length, 1);
+  const st = await stateOf(p.page, j);
+  assert.equal(st.reviewQuiz.id, quiz.id);
+  assert.deepEqual([st.reviewAnswers[0].correct, st.reviewAnswers[0].answerIndex, st.pending], [false, quiz.questions[0].answerIndex, {}]);
+  const row = (await t.api('GET', `/live?quizId=${quiz.id}`)).students[0];
+  assert.deepEqual([row.answers[0].correct, Boolean(row.trying[0])], [false, false]);
+});

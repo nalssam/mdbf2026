@@ -401,6 +401,24 @@ test('rename and kick reach only that pupil', async () => {
   assert.deepEqual(b.of('p:leave').map((x) => x.id).at(-1), 'a');
 });
 
+test('a removed pupil leaves every ranking and does not come back through a friend', async () => {
+  const sim = makeSim();
+  const t = teacherOf(sim, roomState());
+  const a = sim.join('a', { stats: { points: 900 } }), b = sim.join('b');
+  await sim.advance(6000);
+  assert.ok(b.of('leaderboard:update').at(-1).rankings.some((r) => r.id === 'a'));
+  t.net.kickStudent('a');
+  // 늦게 도착한 메시지가 있어도 다시 생기지 않는다
+  b.net._internal.onBroadcast('act', { id: 'a', s: [900, 0, 0, 0, 0, 0], mv: [1, 1, 1, 0, 1] });
+  await sim.advance(3000);
+  const ids = (x) => x.of('leaderboard:update').at(-1).rankings.map((r) => r.id);
+  assert.deepEqual(ids(b), ['b']);
+  const c = sim.join('c');
+  await sim.advance(8000);
+  assert.deepEqual(ids(c).sort(), ['b', 'c']);
+  assert.equal(a.socket.connected, false);
+});
+
 test('shots are thinned out, block changes never are', async () => {
   const sim = makeSim();
   const a = sim.join('a'), b = sim.join('b');

@@ -360,6 +360,37 @@
     i = oldQuiz.questions.findIndex((q, k) => JSON.stringify(q.choices) !== JSON.stringify(next[k].choices) && sorted(q.choices) === sorted(next[k].choices));
     return i < 0 ? null : `${i + 1}번: 학생이 이미 푼 문항의 보기 순서는 바꿀 수 없어요.`;
   }
+  // 한 번 틀리고 다시 고르기 전이던 문항을 '한 번에 틀린 답'으로 정리한다
+  function settleOne(sub, qi, student, now) {
+    const p = sub.pending[qi];
+    delete sub.pending[qi];
+    if (sub.answers[qi]) return;
+    sub.answers[qi] = {
+      choiceIndex: p.firstChoice, correct: false, points: 0, timeMs: p.timeMs || 0, at: now || Date.now(), tries: 1,
+      firstChoice: p.firstChoice, firstCorrect: false, repaired: false,
+    };
+    if (student) { ensureStudent(student); student.answered += 1; }
+  }
+  // 퀴즈가 끝나면 다시 고르던 문항도 푼 기록으로 남긴다(결과와 복습에 나온다). 반환: 정리한 문항 수
+  function settlePending(quiz, sub, student, now) {
+    if (!quiz || !sub) return 0;
+    ensureSubmission(sub);
+    const open = Object.keys(sub.pending).filter((qi) => quiz.questions[qi]);
+    for (const qi of open) settleOne(sub, qi, student, now);
+    if (open.length && !sub.completedAt && Object.keys(sub.answers).length >= quiz.questions.length) sub.completedAt = now || Date.now();
+    return open.length;
+  }
+  // 끝난 퀴즈의 결과 화면용. 꺼진 기기의 답은 나중에 올 수 있으므로 저장된 기록은 그대로 두고 사본만 정리한다.
+  function settledView(quiz, submissions) {
+    if (!quiz || quiz.status !== 'closed') return submissions || {};
+    const out = {};
+    for (const [sid, sub] of Object.entries(submissions || {})) {
+      if (!sub.pending || !Object.keys(sub.pending).length) { out[sid] = sub; continue; }
+      out[sid] = Object.assign({}, sub, { answers: Object.assign({}, sub.answers), pending: Object.assign({}, sub.pending) });
+      settlePending(quiz, out[sid], null);
+    }
+    return out;
+  }
   // 정답을 고친 뒤 다시 채점한다. 포인트는 올라가기만 한다. 반환: 바뀐 답안 수
   function regrade(quiz, submissions, studentsById) {
     let changed = 0;
@@ -369,9 +400,7 @@
       quiz.questions.forEach((q, qi) => {
         const p = sub.pending[qi];
         if (p && p.firstChoice === q.answerIndex) {
-          delete sub.pending[qi];
-          sub.answers[qi] = { choiceIndex: p.firstChoice, correct: false, points: 0, timeMs: p.timeMs || 0, at: Date.now(), tries: 1, firstChoice: p.firstChoice, firstCorrect: false, repaired: false };
-          if (st) { ensureStudent(st); st.answered += 1; }
+          settleOne(sub, qi, st);
         } else if (p && p.eliminated.includes(q.answerIndex)) {
           p.eliminated = [p.firstChoice]; // 새 정답이 지워져 있으면 다시 고를 수 있게 한다
         }
@@ -389,6 +418,8 @@
           st.correct = Math.max(0, st.correct + (correct ? 1 : 0) - (a.correct ? 1 : 0));
         }
         a.correct = correct; a.firstCorrect = firstCorrect; a.points = points;
+        // 정답이 되었으면 '복습으로 고침'은 지운다 (학급 목표에 두 번 세지 않게)
+        if (correct && a.repaired) { a.repaired = false; if (st) st.repaired = Math.max(0, st.repaired - 1); }
         sub.score += gain;
         changed += 1;
       });
@@ -435,7 +466,7 @@
 
   function liveView(quiz, students, submissions) {
     if (!quiz) return { quiz: null, students: [] };
-    const subs = submissions || {};
+    const subs = settledView(quiz, submissions);
     return {
       quiz: { id: quiz.id, title: quiz.title, status: quiz.status, questionCount: quiz.questions.length },
       students: students.map((s) => {
@@ -457,7 +488,7 @@
 
   function insightsView(quiz, students, submissions, quizzes) {
     if (!quiz) return { quiz: null };
-    const subs = submissions || {};
+    const subs = settledView(quiz, submissions);
     const subList = students.map((s) => subs[s.id]).filter(Boolean);
     const perQuestion = quiz.questions.map((q, qi) => {
       let answered = 0, first = 0, correct = 0, repaired = 0, timeSum = 0;
@@ -508,7 +539,8 @@
         understanding,
         avgTimeMs: answered ? Math.round(list.reduce((t, [, a]) => t + num(a.timeMs), 0) / answered) : null,
         completed: Boolean(sub && sub.completedAt),
-        mastery: masteryOf(understanding),
+        // 한 문제만 풀고는 이해도를 말하지 않는다 (문항이 하나뿐인 퀴즈는 예외)
+        mastery: answered === 1 && quiz.questions.length > 1 ? 'few' : masteryOf(understanding),
         objectives: quiz.objectives.map((_, oi) => {
           const mine = list.filter(([qi]) => (quiz.questions[qi].objectiveIndex || 0) === oi);
           return { answered: mine.length, rate: mine.length ? mine.reduce((t, [, a]) => t + credit(a), 0) / mine.length : null };
@@ -519,7 +551,7 @@
     const participated = perStudent.filter((s) => s.answered > 0);
     const totalAnswered = perQuestion.reduce((t, q) => t + q.answered, 0);
     const avgAccuracy = totalAnswered ? perQuestion.reduce((t, q) => t + q.firstCorrect, 0) / totalAnswered : null;
-    const masteryCounts = { high: 0, mid: 0, low: 0, none: 0 };
+    const masteryCounts = { high: 0, mid: 0, low: 0, few: 0, none: 0 };
     for (const s of perStudent) masteryCounts[s.mastery] += 1;
     const totalRepaired = perStudent.reduce((t, s) => t + s.repaired, 0);
 
@@ -540,7 +572,8 @@
     const weak = perObjective.filter((o) => o.correctRate != null).sort((a, b) => a.correctRate - b.correctRate)[0];
     if (weak && weak.correctRate < 0.6) notes.push(`학습목표 "${weak.objective}" 도달률이 ${pct(weak.correctRate)}로 낮아 보충 지도가 필요합니다.`);
     if (masteryCounts.low > 0) {
-      const names = perStudent.filter((s) => s.mastery === 'low').map((s) => s.name);
+      const labels = sameNameLabels(students);
+      const names = perStudent.filter((s) => s.mastery === 'low').map((s) => labels.get(s.id) || s.name);
       notes.push(`도움이 필요한 학생: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` 외 ${names.length - 5}명` : ''} — 개별 피드백을 권장합니다.`);
     }
     if (totalRepaired > 0) notes.push(`학생들이 틀린 문제 ${totalRepaired}개를 복습으로 스스로 고쳤습니다.`);
@@ -556,6 +589,17 @@
   }
 
   // 엑셀에서 바로 열리는 결과표(UTF-8 BOM). 수식으로 실행될 수 있는 이름은 앞에 '를 붙인다.
+  // 정적 사이트에서는 두 태블릿이 같은 별명을 쓸 수 있다. 들어온 순서로 '민준', '민준 (2)'처럼 구분한다 (선생님 화면에만).
+  function sameNameLabels(students) {
+    const labels = new Map(), seen = new Map();
+    for (const s of [...students].sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0) || String(a.id).localeCompare(String(b.id)))) {
+      const n = (seen.get(s.name) || 0) + 1;
+      seen.set(s.name, n);
+      if (n > 1) labels.set(s.id, `${s.name} (${n})`);
+    }
+    return labels;
+  }
+
   function resultsCsv(insights, live) {
     const cell = (v) => {
       let s = String(v == null ? '' : v);
@@ -567,7 +611,7 @@
     const byId = Object.fromEntries((live ? live.students : []).map((s) => [s.id, s]));
     for (const s of insights.perStudent) {
       const ans = byId[s.id] ? byId[s.id].answers : [];
-      rows.push([s.name, { high: '완전 학습', mid: '보통', low: '보충 필요', none: '미참여' }[s.mastery], s.answered, s.correct, s.firstCorrect, s.repaired, s.points,
+      rows.push([s.name, { high: '완전 학습', mid: '보통', low: '보충 필요', few: '자료 부족', none: '미참여' }[s.mastery], s.answered, s.correct, s.firstCorrect, s.repaired, s.points,
         ...insights.perQuestion.map((q) => { const a = ans[q.index]; return !a ? '' : a.firstCorrect ? '○' : a.repaired ? '고침' : a.correct ? '△(힌트)' : '×'; }),
         ...s.objectives.map((o) => (o.rate == null ? '' : `${Math.round(o.rate * 100)}%`))]);
     }
@@ -575,84 +619,176 @@
   }
 
   // ---------- 문제 붙여넣기 ----------
+  // 표에서 복사한 줄, AI가 마크다운으로 꾸민 답, 여러 줄로 쓴 문제를 모두 읽는다.
+  // 정답 번호(1~4)는 언제나 '몇 번째 보기'다. 보기 글이 숫자여도 글보다 번호가 먼저다.
   const CIRCLED = '①②③④';
+  const FIVE = '보기는 4개까지예요. 하나를 빼 주세요.';
+  const MANY = '정답이 여러 개예요. 하나만 골라 주세요.';
+  const OX_WORD = { O: 0, o: 0, '○': 0, '◯': 0, '⭕': 0, 맞다: 0, X: 1, x: 1, '×': 1, '❌': 1, '✕': 1, 틀리다: 1 };
+  const unmark = (s) => String(s || '').replace(/\ufe0f/g, '').replace(/\*\*/g, '').replace(/(^|[^_])__([^_]+)__(?!_)/g, '$1$2').trim(); // 굵은 글씨 표시(빈칸 ____은 둔다)
+  // 줄 앞의 #, >, 글머리표, 그림 글자를 뺀다
+  const cleanLine = (s) => unmark(s).replace(/([0-9])\u20e3/g, '$1.').replace(/^(?:[#>]+\s*|[-*•]\s+)+/, '').replace(/^(?:\p{Extended_Pictographic}\s*)+(?=\S)/u, '').trim();
+  const oxOf = (s) => { const k = unmark(s); return Object.prototype.hasOwnProperty.call(OX_WORD, k) ? OX_WORD[k] : -1; };
+  const isOX = (s) => oxOf(s) >= 0;
   function answerFrom(raw, choices) {
-    const s = String(raw || '').trim();
-    if (choices.length === 2 && /^[oOxX○×]$/.test(s)) return /^[oO○]$/.test(s) ? 0 : 1;
-    const c = CIRCLED.indexOf(s[0]);
+    const s = unmark(raw).replace(/^[✅✔☑]\s*/, '').replace(/\s*(?:입니다|이에요|예요|이다)[.!]?$/, '');
+    if (choices.length === 2) { const ox = oxOf(s.split(/[\s(,.:]/)[0]); if (ox >= 0 && isOX(choices[0])) return choices.findIndex((c) => oxOf(c) === ox); }
+    const c = s ? CIRCLED.indexOf(s[0]) : -1;
     if (c >= 0 && c < choices.length) return c;
+    const n = s.match(/^\(?([1-4])\)?\s*번?$/);
+    if (n && Number(n[1]) <= choices.length) return Number(n[1]) - 1;
     const same = choices.indexOf(s);
     if (same >= 0) return same;
-    const m = s.match(/^\(?([1-4])\)?\s*번?$/) || s.match(/^\(?([1-4])\)?[.)번\s]/);
+    const m = s.match(/^\(?([1-4])\)?[.)번\s]/);
     if (m && Number(m[1]) <= choices.length) return Number(m[1]) - 1;
-    const l = s.match(/^([A-Da-d])[.)]?$/);
+    const l = s.match(/^([A-Da-d])(?:[.)]|$)/);
     if (l) { const i = 'ABCD'.indexOf(l[1].toUpperCase()); if (i < choices.length) return i; }
     return -1;
   }
-  const isOX = (s) => /^[oOxX○×]$/.test(String(s || '').trim());
+  const manyAnswers = (raw, choices) => {
+    const s = unmark(raw);
+    return !choices.includes(s) && (new Set(s.match(/[①②③④⑤]/g) || []).size > 1 || /^[1-5]\s*번?\s*[,，·/와과&]\s*[1-5]\s*번?(?:\D|$)/.test(s));
+  };
+  // '1번 ①, 2번 ②', '1. ② 2. ④' 같은 정답표 → [[문항 번호, 답], …]
+  const keyPairs = (s) => [...s.matchAll(/(\d{1,2})\s*(?:번|[.):：-])\s*[:：]?\s*([①②③④]|[1-4]번?|[oOxX○×⭕❌])(?=$|[\s,，/(])/g)].map((m) => [Number(m[1]), m[2]]);
   const stripNo = (s) => s.replace(/^\s*(?:문제\s*)?(?:Q\s*)?\d{1,2}\s*(?:[.)]|번[.)]?)\s+/i, '').trim();
+  const stripMark = (s) => s.replace(/^[①②③④]\s*(?=\S)/, '');
 
-  // 한 줄 형식(| 또는 탭 구분, 표 계산 프로그램에서 복사)과 여러 줄 형식(1. 문제 / ① 보기 / 정답: / 해설: / 힌트:)을 모두 읽는다
   function parsePaste(input) {
     const out = { title: '', objectives: [], questions: [], errors: [] };
-    const lines = String(input || '').replace(/\r\n?/g, '\n').split('\n');
-    let cur = null;
-    const push = (q, lineNo) => {
-      const n = normalizeQuestion(q, MAX_OBJECTIVES);
-      const p = questionProblem(n);
-      if (p) out.errors.push(`${lineNo}번째 줄: ${p}`);
-      if (n.prompt) out.questions.push(n);
+    // 엑셀은 줄바꿈이 있는 칸을 "…"로 감싸서 복사한다
+    const lines = String(input || '').replace(/\r\n?/g, '\n')
+      .replace(/(\t)"((?:[^"]|"")*)"(?=[\t\n]|$)|(^|\n)"((?:[^"]|"")*)"(?=\t)/g, (_, b, c, d, e) => (b || d) + (b ? c : e).replace(/""/g, '"').replace(/\n/g, ' ')).split('\n');
+    const items = [], errs = [], keys = []; // errs: [줄 번호, 글]
+    let cur = null;        // 여러 줄 형식으로 읽는 중인 문항
+    let lastExp = false;   // 바로 앞줄이 해설이면 다음 줄도 해설이다
+    let keyMode = false;   // '정답'만 있는 줄 다음: 정답표나 답이 온다
+    let fiveCols = false;  // 표에 보기5 칸이 있다
+    const flush = () => { if (cur) items.push(cur); cur = null; };
+    const open = (line, no, prompt) => {
+      flush();
+      cur = { line, no: Number(no) || 0, prompt: '', choices: [], answer: '', kind: '' };
+      const at = prompt.search(/[①②③④]/);
+      cur.prompt = (at > 0 ? prompt.slice(0, at) : prompt).trim();
+      if (at > 0) addCircled(prompt.slice(at));
     };
-    const flush = () => {
-      if (!cur) return;
-      const q = cur; cur = null;
-      if (!q.choices.length && isOX(q.answer)) q.choices = ['O', 'X'];
-      push({ ...q, answerIndex: answerFrom(q.answer, q.choices) }, q.line);
+    const addCircled = (s) => {
+      for (const part of s.split(/(?=[①②③④⑤])/)) {
+        if (part[0] === '⑤') cur.problem = FIVE;
+        else if (CIRCLED.includes(part[0])) cur.choices.push(part.slice(1).trim());
+      }
+      cur.kind = 'circle';
     };
+    const setAnswer = (s, line) => {
+      const pairs = keyPairs(s);
+      if (pairs.length > 1 && new Set(pairs.map((p) => p[0])).size === pairs.length && items.length + 1 >= pairs.length && cur.no > 1) { keys.push(...pairs); return; }
+      if (cur.answer) { errs.push([line, `${line}번째 줄: 정답이 한 번 더 나왔어요. 문제 앞에 번호를 붙여 주세요.`]); return; }
+      cur.answer = s;
+      if (manyAnswers(s, cur.choices) || pairs.length > 1) cur.problem = cur.problem || MANY;
+    };
+    const readRow = (cells, line) => {
+      flush();
+      const prompt = stripNo(cells[0]);
+      if (/[①②③④].*[①②③④]/.test(cells[1])) { // 보기가 한 칸에 모두 있다
+        cur = { line, no: 0, prompt, choices: [], answer: '' };
+        addCircled(cells[1]);
+        Object.assign(cur, { answer: cells[2] || '', explanation: cells[3], hint: cells[4], goal: cells[5] });
+        flush();
+        return;
+      }
+      const isAns = (c) => /^\(?[1-5]\)?\s*번?$|^[①②③④⑤]$/.test(c || '');
+      let choices, rest, problem;
+      const pair = isOX(cells[1]) && isOX(cells[2]) && oxOf(cells[1]) !== oxOf(cells[2]);
+      if (isOX(cells[1]) && cells.length >= 6 && !cells[3] && !cells[4] && (pair || !cells[2])) { // 보기 4칸짜리 표에 쓴 O/X
+        choices = ['O', 'X']; rest = cells.slice(5);
+        if (!rest[0] && !pair) rest[0] = cells[1];
+      } else if (pair && cells.length >= 4) { choices = ['O', 'X']; rest = cells.slice(3); }
+      else if (isOX(cells[1]) && !(cells.length >= 6 && answerFrom(cells[5], cells.slice(1, 5)) >= 0)) { choices = ['O', 'X']; rest = cells.slice(1); }
+      else {
+        choices = cells.slice(1, 5).map(stripMark); rest = cells.slice(5);
+        const same = new Set(cells.slice(1, 6)).size === 5 && cells.slice(1, 6).every((c) => /^\d+$/.test(c));
+        if (isAns(cells[6]) && cells[5] && (same || answerFrom(cells[5], choices) < 0)) { problem = FIVE; rest = cells.slice(6); } // 보기 5칸 + 정답
+        else if (isAns(cells[4]) && answerFrom(cells[5], choices) < 0 && cells.slice(1, 4).some((c) => !isAns(c))) { choices = choices.slice(0, 3); rest = cells.slice(4); } // 보기 3개
+      }
+      if (pair && oxOf(cells[1]) === 1) rest[0] = { 1: 'X', 2: 'O' }[rest[0]] || rest[0]; // 보기 순서가 X, O인 표
+      items.push({ line, no: 0, prompt, choices, answer: problem ? '' : rest[0] || '', explanation: rest[1], hint: rest[2], goal: rest[3], problem, row: true });
+    };
+
     lines.forEach((rawLine, i) => {
-      const line = rawLine.trim();
-      if (!line || /^```/.test(line)) return;
+      const n = i + 1, line = cleanLine(rawLine), afterExp = lastExp;
+      lastExp = false;
+      if (!line || /^```/.test(rawLine.trim()) || /^(?:[-*_=]\s*){3,}$/.test(rawLine.trim())) return;
       let m;
       if ((m = line.match(/^제목\s*[:：]\s*(.+)$/))) { out.title = text(m[1], 80); return; }
       if ((m = line.match(/^(?:학습\s*)?목표\s*\d*\s*[:：]\s*(.+)$/)) && (!cur || !/^\d$/.test(m[1].trim()))) { flush(); if (out.objectives.length < MAX_OBJECTIVES) out.objectives.push(text(m[1], 160)); return; }
+
       const sep = rawLine.includes('\t') ? '\t' : line.includes('|') ? '|' : null;
       if (sep) {
-        let cells = (sep === '|' ? line.replace(/^\|/, '').replace(/\|$/, '') : rawLine).split(sep).map((c) => c.trim());
+        let cells = (sep === '|' ? line.replace(/^\|/, '').replace(/\|$/, '') : rawLine).split(sep).map(unmark);
         if (cells.every((c) => /^:?-{2,}:?$/.test(c) || !c)) return; // 마크다운 표 구분선
-        if (/^(문제|문항|질문)$/.test(cells[0]) || (/^(번호|#)$/.test(cells[0]))) return; // 머리글
-        if (/^\d{1,2}$/.test(cells[0]) && cells.length > 3) cells = cells.slice(1); // 번호 열
-        if (cells.length >= 2) {
-          flush();
-          const prompt = stripNo(cells[0]);
-          let choices, rest;
-          if (isOX(cells[1]) && isOX(cells[2]) && cells.length >= 4) { choices = ['O', 'X']; rest = cells.slice(3); }
-          else if (isOX(cells[1]) && !(cells.length >= 6 && answerFrom(cells[5], cells.slice(1, 5)) >= 0)) { choices = ['O', 'X']; rest = cells.slice(1); }
-          else { choices = cells.slice(1, 5); rest = cells.slice(5); }
-          push({
-            prompt, choices, answerIndex: answerFrom(rest[0], choices), explanation: rest[1], hint: rest[2],
-            objectiveIndex: /^\d$/.test(rest[3] || '') ? Number(rest[3]) - 1 : 0,
-          }, i + 1);
-          return;
+        const head = /^(문제|문항|질문)$/.test(cells[0]) || /^(번호|#)$/.test(cells[0]) || /^(보기\s*1|O 또는 X)$/.test(cells[1]);
+        if (head) { fiveCols = cells.some((c) => /^보기\s*5$/.test(c)); return; }
+        if (/^\d{1,2}[.번)]?$/.test(cells[0]) && cells.length > 3) cells = cells.slice(1); // 번호 열
+        if (fiveCols && !cells[5]) cells.splice(5, 1); // 비어 있는 보기5 칸
+        if (cells.length >= 2) { readRow(cells, n); return; }
+      }
+
+      if (/^[[【(]?정답(?:표|지)?(?:\s*(?:및|과|와|·|\/)\s*(?:해설|풀이))?[\]】)]?\s*[:：]?$/.test(line)) { keyMode = true; return; }
+      if (keyMode) {
+        const pairs = keyPairs(line);
+        if (pairs.length && /^\d/.test(line)) { keys.push(...pairs); return; }
+        keyMode = false;
+        if (cur && !cur.answer && (answerFrom(line, cur.choices) >= 0 || isOX(line))) { setAnswer(line, n); return; }
+      }
+      if (cur) {
+        if ((m = line.match(/^(?:[[【(]\s*(?:정답|답)\s*[\]】)]\s*[:：]?|정답\s*(?:은|는)?\s*[:：]?|답\s*(?:은|는)?\s*[:：]|답(?=\s*[①②③④\d]))\s*(.+)$/))
+          && (/^[[【(]|^\S+\s*[:：]/.test(line) || isOX(m[1].split(/[\s(,.]/)[0]) || answerFrom(m[1], cur.choices.length ? cur.choices : ['', '', '', '']) >= 0)) { setAnswer(m[1].trim(), n); return; } // '정답을 고르세요'는 문제 글이다
+        if ((m = line.match(/^(?:[[【(]\s*(?:해설|풀이|설명)\s*[\]】)]\s*[:：]?|(?:해설|풀이|설명)\s*(?:[:：]|$))\s*(.*)$/))) { cur.explanation = m[1]; lastExp = true; return; }
+        if ((m = line.match(/^(?:[[【(]\s*힌트\s*[\]】)]\s*[:：]?|힌트\s*[:：])\s*(.+)$/))) { cur.hint = m[1]; return; }
+        if ((m = line.match(/^(?:학습\s*)?목표\s*[:：]\s*(\d)$/))) { cur.goal = m[1]; return; }
+        // 번호나 글자가 앞에 붙은 보기: 1부터 차례로 나올 때만 보기로 본다
+        const mark = (m = line.match(/^\(?(\d{1,2})\)\s*(.+)$/)) ? 'paren' : (m = line.match(/^(\d{1,2})\.(?!\d)\s*(.+)$/)) ? 'dot' : (m = line.match(/^([A-Da-d])[.)]\s*(.+)$/)) ? 'letter' : '';
+        if (mark && cur.prompt && !(cur.answer && cur.choices.length) && (!cur.kind || cur.kind === mark)) {
+          const at = mark === 'letter' ? 'ABCD'.indexOf(m[1].toUpperCase()) + 1 : Number(m[1]);
+          if (at === cur.choices.length + 1 && at <= 4) { cur.kind = mark; cur.choices.push(m[2].trim()); return; }
+          if (at === 5 && cur.choices.length === 4 && cur.no !== 4) { cur.problem = FIVE; return; }
         }
       }
-      if (cur && (m = line.match(/^(?:정답|답)\s*[:：]?\s*(.+)$/))) { cur.answer = m[1].trim(); return; }
-      if (cur && (m = line.match(/^(?:해설|풀이|설명)\s*[:：]\s*(.+)$/))) { cur.explanation = m[1]; return; }
-      if (cur && (m = line.match(/^힌트\s*[:：]\s*(.+)$/))) { cur.hint = m[1]; return; }
-      if (cur && (m = line.match(/^(?:학습\s*)?목표\s*[:：]\s*(\d)$/))) { cur.objectiveIndex = Number(m[1]) - 1; return; }
-      if (cur && /[①②③④]/.test(line)) {
-        for (const part of line.split(/(?=[①②③④])/)) if (CIRCLED.includes(part[0])) cur.choices.push(part.slice(1).trim());
+      // 새 문항: '1.', '1)', '1번', '문제 1', '문제 1:', 'Q1)', '문제:' …
+      m = line.match(/^(?:문제|문항|질문|Q)\s*[.]?\s*(\d{1,2})(?:\s*번)?(?:\s*[.):：–—-]\s*|\s+|$)(.*)$/i) || line.match(/^(\d{1,2})\s*(?:[.)]|번[.):：]?)\s*(\S.*)$/);
+      if (m && !(cur && /^\d+\.\d/.test(line) && Number(m[1]) !== cur.no + 1)) { open(n, m[1], stripNo(m[2])); return; } // '1.5 m…'는 새 문항이 아니다
+      if ((m = line.match(/^(?:문제|Q)\s*[:：]\s*(.+)$/i))) { open(n, 0, stripNo(m[1])); return; }
+      if (cur && !cur.answer && /[①②③④]/.test(line)) {
+        const at = line.search(/[①②③④]/);
+        if (at > 0 && !cur.choices.length) cur.prompt += `${cur.prompt ? '\n' : ''}${line.slice(0, at).trim()}`;
+        addCircled(line.slice(at));
         return;
       }
-      if (cur && (m = line.match(/^(?:\(?[1-4]\)|[A-Da-d][.)])\s*(.+)$/))) { cur.choices.push(m[1].trim()); return; }
-      if (/^(?:문제\s*)?(?:Q\s*)?\d{1,2}\s*(?:[.]|번[.)]?)\s*\S/i.test(line) || /^(?:문제|Q)\s*[:：]/i.test(line)) {
-        flush();
-        cur = { line: i + 1, prompt: stripNo(line.replace(/^(?:문제|Q)\s*[:：]\s*/i, '')).replace(/^\d{1,2}\s*[.번]\s*/, ''), choices: [], answer: '' };
-        return;
-      }
-      if (cur && !cur.choices.length && !cur.answer) { cur.prompt += `\n${line}`; return; }
-      out.errors.push(`${i + 1}번째 줄을 이해하지 못했어요: "${line.slice(0, 30)}"`);
+      if (cur && cur.answer && !cur.choices.length && CIRCLED.includes(line[0])) { addCircled(line); return; }
+      if (cur && !cur.choices.length && !cur.answer) { cur.prompt += `${cur.prompt ? '\n' : ''}${line}`; return; }
+      if (cur && afterExp && !/[①②③④]/.test(line)) { cur.explanation = `${cur.explanation || ''} ${line}`.trim(); lastExp = true; return; }
+      if (cur && cur.answer) flush(); // 끝난 문항에 다음 문항의 보기나 정답이 섞이지 않게 한다
+      if (!cur && /^\s*#/.test(rawLine)) { if (!out.title && !items.length) out.title = text(line, 80); return; } // 마크다운 제목
+      errs.push([n, `${n}번째 줄을 이해하지 못했어요: "${line.slice(0, 30)}"`]);
     });
     flush();
+
+    for (const [no, answer] of keys) {
+      const q = items.find((x) => x.no === no && !x.answer) || (items[no - 1] && !items[no - 1].no && !items[no - 1].answer ? items[no - 1] : null);
+      if (q) q.answer = answer;
+    }
+    for (const q of items) {
+      if (!q.choices.length && isOX(q.answer.split(/[\s(,.:]/)[0])) q.choices = ['O', 'X'];
+      if (!q.problem && manyAnswers(q.answer, q.choices)) q.problem = MANY;
+      const answerIndex = q.problem ? -1 : answerFrom(q.answer, q.choices);
+      const v = normalizeQuestion({ ...q, answerIndex, objectiveIndex: /^\d$/.test(q.goal || '') ? Number(q.goal) - 1 : 0 }, MAX_OBJECTIVES);
+      const p = q.problem || questionProblem(v);
+      if (p) errs.push([q.line, `${q.line}번째 줄: ${p}`]);
+      // '정답: 3'이 번호인지 보기 글 '3'인지 헷갈릴 수 있으면 확인을 부탁한다
+      else if (!q.row && /^[1-4]$/.test(q.answer.trim()) && v.choices.includes(q.answer.trim()) && v.choices.indexOf(q.answer.trim()) !== answerIndex) errs.push([q.line, `${q.line}번째 줄: 정답을 확인해 주세요. ${q.answer.trim()}번 보기(${v.choices[answerIndex]})로 읽었어요.`]);
+      if (v.prompt) out.questions.push(v);
+    }
+    out.errors = errs.sort((a, b) => a[0] - b[0]).map((e) => e[1]);
     if (out.questions.length > MAX_QUESTIONS) {
       out.errors.push(`문항은 ${MAX_QUESTIONS}개까지예요. 뒤의 ${out.questions.length - MAX_QUESTIONS}개는 뺐어요.`);
       out.questions = out.questions.slice(0, MAX_QUESTIONS);
@@ -722,8 +858,8 @@
     MAP_KEYS, DECOR_TYPES, COSMETIC_POOL, CODE_ALPHABET, GOAL_STEPS,
     newCode, cleanCode, cleanName, newInventory, ensureInventory, newStudent, ensureStudent, newSubmission, ensureSubmission,
     validateQuiz, needsReview, avatarKey, publicQuiz, hintFor, applyAnswer, applyPractice, applyKill,
-    answersPayload, pendingPayload, editProblem, regrade,
-    leaderboardFrom, classGoal, liveView, insightsView, resultsCsv,
+    answersPayload, pendingPayload, editProblem, regrade, settlePending,
+    leaderboardFrom, classGoal, liveView, insightsView, resultsCsv, sameNameLabels,
     parsePaste, aiPrompt, encodeShare, decodeShare,
   };
 });

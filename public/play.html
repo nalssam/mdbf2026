@@ -249,7 +249,8 @@
   <script src="vendor/supabase/supabase.min.js"></script>
   <script src="js/net-supabase.js"></script>
   <script src="js/static-shim.js"></script>
-  <script src="socket.io/socket.io.js"></script>
+  <!-- 정적 사이트에는 socket.io 파일이 없으므로 서버에서만 불러온다 -->
+  <script>if (!window.BQ_DEMO) document.write('<script src="socket.io/socket.io.js"><\/script>');</script>
   <script src="vendor/qrcode/qrcode.min.js"></script>
   <script src="js/student.js"></script>
 </body>

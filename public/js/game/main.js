@@ -3,7 +3,7 @@
 // 화면 요소(겹쳐 뜨는 창·토스트·타이머·목표 칩·첫 안내)는 hud.js, 채점 규칙은 bq-core.js가 맡는다.
 import { createEngine, BLOCK_TYPES, HAT_DEFS, PET_DEFS } from './engine.js';
 import { createControls } from './controls.js';
-import { $, createOverlays, createToasts, createTimers, createNotice, createNetChip, createObjective, createHints } from './hud.js';
+import { $, ANSWER_GUARD_MS, answerKeyIndex, createOverlays, createToasts, createTimers, createNotice, createNetChip, createObjective, createHints } from './hud.js';
 
 const readStore = (key, dflt) => { try { return JSON.parse(localStorage.getItem(key)) || dflt; } catch { return dflt; } };
 const writeStore = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* 저장 공간이 없어도 놀이는 계속된다 */ } };
@@ -44,6 +44,7 @@ let moveHeld = false;       // 지금 걷기 조작을 하고 있는지
 let gunLevel = 1;         // 총 단계 1~5
 let killCount = 0;
 let coinsSpent = 0;       // 총 강화에 쓴 코인 (표시값에서 뺀다)
+let chests = { map: '', day: '', opened: [] }; // 오늘 이 맵에서 연 보물상자 — 새로고침해도 다시 차지 않는다
 let oldCombatRecord = false; // 주운 코인을 저장하지 않던 예전 기록인지
 const GUN_COSTS = { 2: 20, 3: 45, 4: 80, 5: 140 };
 const KILL_COINS = { 1: 10, 2: 7, 3: 5, 4: 3, 5: 2 }; // 강한 좀비일수록 많이
@@ -57,12 +58,13 @@ const count = (v, dflt) => (Number.isFinite(v) && v >= 0 ? Math.floor(v) : dflt)
   coinsSpent = count(c.coinsSpent, 0);
   oldCombatRecord = c.localCoins === undefined;
   localCoins = count(c.localCoins, 0);
+  if (c.chests && Array.isArray(c.chests.opened)) chests = c.chests;
   for (const k of Object.keys(inv)) inv[k] = Math.min(9999, count(c.inv && c.inv[k], inv[k]));
 })();
 let persistT = null;
 function persistCombat() {
   clearTimeout(persistT); persistT = null;
-  writeStore(combatKey(), { gunLevel, killCount, coinsSpent, localCoins, inv });
+  writeStore(combatKey(), { gunLevel, killCount, coinsSpent, localCoins, inv, chests });
 }
 function persistSoon() { if (!persistT) persistT = setTimeout(persistCombat, 800); }
 addEventListener('pagehide', () => { if (stateLoaded) persistCombat(); });
@@ -269,13 +271,22 @@ function upgradeGun() {
   setMenuMsg(`🔫 총이 ${gunLevel}단계가 됐어요!`);
 }
 
+// 응답이 12초 안에 오지 않으면 끊긴 것으로 본다 (클래식 화면과 같다)
+async function request(path, options) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 12000);
+  try {
+    const res = await fetch(path, { ...options, signal: ctl.signal });
+    const data = await res.json().catch((err) => { if (ctl.signal.aborted) throw err; return {}; });
+    return { res, data };
+  } finally { clearTimeout(t); }
+}
 const api = async (path, body) => {
-  const res = await fetch(path, {
+  const { res, data } = await request(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ classId: session.classId, studentId: session.studentId, secret: session.secret, ...body }),
   });
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || '잠시 뒤 다시 눌러 주세요.'), { status: res.status });
   return data;
 };
@@ -469,27 +480,44 @@ function adoptReview(q, answers) {
 }
 // 퀴즈 종료 — 푼 문제는 남겨 복습할 수 있게 한다
 let resultAfterClose = false;
+let settled = Promise.resolve(); // 끝난 퀴즈의 마지막 기록을 받는 일
+const showFinalResult = () => settled.then(() => { if (!quiz) showResult(); });
 function endQuiz() {
   if (!quiz) return;
+  // 한 번 틀리고 다시 고르던 문제는 푼 문제로 정리된다 — 그 기록을 받은 뒤에 결과를 보여준다
+  const retrying = Object.keys(myPending).length > 0;
   quiz = null;
+  if (retrying) settled = resync();
   drawQuizBlocks();
   if (overlays.isOpen('intro-overlay')) overlays.hide('intro-overlay');
   if (openQ) {
     // 해설을 읽거나 복습하는 중이면 다 읽고 닫은 뒤에 결과를 보여준다
     if (openQ.practice || openQ.done) { resultAfterClose = true; return; }
+    if (myPending[openQ.index]) { showAnswerAtEnd(openQ); return; }
     closeQuizOverlay({ silent: true });
     toast('선생님이 퀴즈를 마쳤어요', 2600, { key: 'quiz', quest: true });
   }
-  showResult();
+  showFinalResult();
+}
+// 힌트를 읽던 중에 퀴즈가 끝나면 화면을 닫지 않고 정답과 해설을 보여 준다. 다 읽으면 결과로 간다.
+async function showAnswerAtEnd(o) {
+  resultAfterClose = true;
+  lockChoices(true);
+  showQuizNote('🏁 퀴즈가 끝났어요. 정답을 가져오는 중이에요…');
+  await settled;
+  if (!stillOpen(o) || o.done) return;
+  if (myAnswers[o.index]) showRecorded(o, '🏁 퀴즈가 끝났어요. 정답을 같이 볼까요?', '결과 보기 🏁');
+  else closeQuizOverlay();
 }
 
 // ---------- 퀴즈 화면 ----------
-// openQ = {quiz, index, practice, done, back} — back이면 닫은 뒤 결과 화면으로 돌아간다
+// openQ = {quiz, index, practice, done, back, shownAt, gone, hint}
+// back이면 닫은 뒤 결과 화면으로 돌아간다. gone·hint는 복습에서 한 번 틀렸을 때의 지운 보기와 도움말
 let openQ = null;
 let sending = false;
 const firstShownAt = {}; // 처음 연 시각. 닫았다 다시 열어도 읽은 시간이 이어진다 (교사 통계용)
 const isOX = (q) => q.choices.length === 2 && q.choices[0] === 'O' && q.choices[1] === 'X';
-const choiceKeys = (q) => (isOX(q) ? ['O', 'X'] : ['A', 'B', 'C', 'D']);
+const choiceKeys = (q) => (isOX(q) ? ['O', 'X'] : ['1', '2', '3', '4']);
 const choiceText = (q, i) => (isOX(q) ? (i === 0 ? '맞아요' : '아니에요') : q.choices[i]);
 const choiceName = (q, i) => (isOX(q) ? q.choices[i] : `"${q.choices[i]}"`);
 const objectiveOf = (qz, i) => (qz.objectives || [])[qz.questions[i].objectiveIndex || 0] || '';
@@ -501,7 +529,7 @@ function tryOpenQuiz(index) {
   openQuizOverlay(index);
 }
 function openQuizOverlay(index, { practice = false, back = false } = {}) {
-  openQ = { quiz: lastQuiz, index, practice, done: false, back };
+  openQ = { quiz: lastQuiz, index, practice, done: false, back, shownAt: Date.now(), gone: null, hint: '' };
   hints.did('quiz');
   if (!practice) {
     const k = lastQuiz.id + ':' + index;
@@ -510,12 +538,17 @@ function openQuizOverlay(index, { practice = false, back = false } = {}) {
   renderQuestion();
   overlays.show('quiz-overlay');
 }
+// 한 번 틀려 다시 고르는 중이면 {firstChoice, eliminated, hint}
+function retryOf(o) {
+  if (!o.practice) return myPending[o.index] || null;
+  return o.gone ? { firstChoice: o.gone[0], eliminated: o.gone, hint: o.hint } : null;
+}
 const choiceBtns = () => [...document.querySelectorAll('#qz-choices .choice')];
 function renderQuestion() {
   clearQuizError();
   const { quiz: qz, index, practice } = openQ;
   const q = qz.questions[index];
-  const pend = practice ? null : myPending[index];
+  const pend = retryOf(openQ);
   $('qz-no').textContent = `${index + 1}번`;
   $('qz-diff').textContent = { easy: '쉬움', medium: '보통', hard: '어려움' }[q.difficulty] || '보통';
   $('qz-practice-tag').classList.toggle('hidden', !practice);
@@ -555,13 +588,16 @@ function renderQuestion() {
 const stillOpen = (o) => openQ === o;
 function pickChoice(ci) {
   if (!openQ || openQ.done || sending) return;
+  if (Date.now() - openQ.shownAt < ANSWER_GUARD_MS) return;
   const btn = choiceBtns()[ci];
   if (!btn || btn.disabled) return;
   if (openQ.practice) submitPractice(ci); else submitAnswer(ci);
 }
+let waitT = null;
 function lockChoices(on) {
   sending = on;
-  if (on) clearQuizError();
+  clearQuizError();
+  if (on) waitT = setTimeout(() => showQuizNote('📨 답을 보내는 중이에요…'), 1000);
   choiceBtns().forEach((b) => { b.disabled = on || b.classList.contains('gone'); });
 }
 // 정답 공개: 색과 함께 글자로도 알린다
@@ -571,13 +607,14 @@ function revealChoices(answerIndex, picked) {
     const old = b.querySelector('.mark');
     if (old && (i === answerIndex || i === picked)) old.remove(); // 처음 골랐던 답 표시는 남긴다
     let mark = '';
-    if (i === answerIndex) { b.classList.add('reveal-correct'); b.classList.remove('gone'); mark = i === picked ? '✅ 정답 · 내가 고른 답' : '✅ 정답'; }
+    if (i === answerIndex) { b.classList.add('reveal-correct'); b.classList.remove('gone'); mark = i !== picked ? '✅ 정답' : choiceBtns().length === 2 ? '✅ 내 답이 정답' : '✅ 정답 · 내가 고른 답'; }
     else if (i === picked) { b.classList.add('picked-wrong'); mark = '❌ 내가 고른 답'; }
     else b.classList.add('reveal-wrong');
     if (mark) b.insertAdjacentHTML('afterbegin', `<span class="mark">${mark}</span>`);
   });
 }
 function showFeedback(kind, html, doneLabel) {
+  clearQuizError();
   const fb = $('qz-feedback');
   fb.className = 'fb-inline ' + kind;
   fb.innerHTML = html;
@@ -591,14 +628,45 @@ function showFeedback(kind, html, doneLabel) {
   fb.scrollIntoView({ block: 'center' });
 }
 // 문제 화면이 열려 있으면 토스트가 뒤에 가려지므로 화면 안에서 알린다
-function showQuizError(msg) {
-  const fb = $('qz-feedback');
-  let el = $('qz-error');
-  if (!el) { el = document.createElement('div'); el.id = 'qz-error'; el.className = 'fb-inline bad'; el.setAttribute('role', 'alert'); fb.before(el); }
+function showQuizNote(msg, bad = false) {
+  clearQuizError();
+  const el = document.createElement('div');
+  el.id = 'qz-error';
+  el.className = 'fb-inline' + (bad ? ' bad' : '');
+  el.setAttribute('role', bad ? 'alert' : 'status');
   el.textContent = msg;
+  $('qz-feedback').before(el);
   el.scrollIntoView({ block: 'nearest' });
 }
-function clearQuizError() { const el = $('qz-error'); if (el) el.remove(); }
+const showQuizError = (msg) => showQuizNote(msg, true);
+function clearQuizError() { clearTimeout(waitT); const el = $('qz-error'); if (el) el.remove(); }
+// 힌트를 그린다. 같은 자리를 두 번 눌렀을 때 두 번째 기회까지 쓰지 않게 잠깐 답을 받지 않는다
+function showRetry() {
+  BQ.sound('click');
+  openQ.shownAt = Date.now();
+  renderQuestion();
+  const fb = $('qz-feedback');
+  fb.focus({ preventScroll: true });
+  fb.scrollIntoView({ block: 'nearest' });
+}
+// 이미 기록된 답을 보여준다 (퀴즈가 먼저 끝났거나, 답은 닿았는데 응답을 받지 못했을 때)
+function showRecorded(o, head, doneLabel) {
+  const a = myAnswers[o.index];
+  sending = false;
+  o.done = true;
+  renderQuestion();
+  revealChoices(a.answerIndex, a.choiceIndex);
+  const line = a.correct ? '✅ 정답이에요!' : `정답은 ${BQ.esc(choiceName(o.quiz.questions[o.index], a.answerIndex))}`;
+  showFeedback(a.correct ? 'good' : 'bad', `<b>${head}</b><br/><b>${line}</b>${a.explanation ? `<br/>${BQ.esc(a.explanation)}` : ''}`, doneLabel);
+}
+// 답을 보냈는데 응답을 못 받으면 서버에는 남았을 수 있다 — 기록을 다시 받아 힌트나 정답을 이어서 보여준다
+async function recheckAnswer(o) {
+  const had = Boolean(myPending[o.index]);
+  await resync();
+  if (!stillOpen(o) || o.done || sending) return;
+  if (myAnswers[o.index]) showRecorded(o, '📡 아까 고른 답이 잘 전해졌어요.', allAnswered() ? '결과 보기 🏁' : '확인 ▶');
+  else if (!had && myPending[o.index]) showRetry();
+}
 function rewardText(r) {
   if (!r) return '';
   // \u2060: 숫자와 그림이 다른 줄로 갈라지지 않게 붙인다
@@ -629,13 +697,7 @@ async function submitAnswer(choiceIndex) {
       if (!same) return;
       myPending[index] = { firstChoice: choiceIndex, eliminated: data.eliminated || [choiceIndex], hint: data.hint };
       if (quiz) updateBlock(index);
-      BQ.sound('click');
-      if (stillOpen(o)) {
-        renderQuestion();
-        const fb = $('qz-feedback');
-        fb.focus({ preventScroll: true });
-        fb.scrollIntoView({ block: 'nearest' });
-      }
+      if (stillOpen(o)) showRetry();
       return;
     }
     grantReward(data.reward);
@@ -669,12 +731,13 @@ async function submitAnswer(choiceIndex) {
     if (!stillOpen(o)) return;
     lockChoices(false);
     showQuizError(err.status ? err.message : '📡 인터넷이 잠깐 끊겼어요. 한 번 더 눌러 주세요.');
+    recheckAnswer(o);
   }
 }
 // 이미 풀었거나 퀴즈가 바뀐 경우 — 서버 기록을 다시 받아 화면을 맞춘다 (같은 자리에 갇히지 않게)
 async function resyncAfterConflict(o) {
   try { await refreshState({ silent: true }); } catch { /* 다음 연결 때 다시 맞춘다 */ }
-  if (!stillOpen(o)) return;
+  if (!stillOpen(o) || resultAfterClose) return; // 퀴즈가 끝나 정답을 보여주는 중
   closeQuizOverlay();
   toast(myAnswers[o.index] ? '이미 푼 문제예요. 기록을 다시 불러왔어요' : '문제가 바뀌어서 다시 불러왔어요', 2600, { quest: true });
 }
@@ -699,6 +762,14 @@ async function submitPractice(choiceIndex) {
     sending = false;
     const same = lastQuiz && lastQuiz.id === qz.id;
     takeStudent(data);
+    // 복습도 첫 오답에는 정답을 보여 주지 않고 한 번 더 고르게 한다 (클래식 화면과 같다)
+    if (!data.correct && !o.gone && qz.questions[index].choices.length >= 3) {
+      const goal = objectiveOf(qz, index);
+      o.gone = [choiceIndex];
+      o.hint = goal ? `이 목표를 떠올려 봐요: ${goal}` : '문제를 천천히 다시 읽어 봐요.';
+      if (stillOpen(o)) showRetry();
+      return;
+    }
     if (data.repaired && same && myAnswers[index]) {
       myAnswers[index].repaired = true;
       updateBlock(index);
@@ -730,10 +801,12 @@ function closeQuizOverlay({ silent = false } = {}) {
   const o = openQ;
   openQ = null;
   sending = false;
+  clearQuizError();
   BQ.stopSpeak();
   overlays.hide('quiz-overlay');
   if (silent || !o) return;
-  if (resultAfterClose || o.back || (o.done && !o.practice && allAnswered())) { resultAfterClose = false; showResult(); }
+  if (resultAfterClose) { resultAfterClose = false; showFinalResult(); }
+  else if (o.back || (o.done && !o.practice && allAnswered())) showResult();
 }
 $('qz-close').addEventListener('click', () => closeQuizOverlay());
 $('qz-done').addEventListener('click', () => closeQuizOverlay());
@@ -745,10 +818,8 @@ overlays.define('quiz-overlay', {
     if (e.code === 'Enter' && doneShown && !onOther) { $('qz-done').click(); return true; }
     if (!openQ || openQ.done) return false;
     const q = openQ.quiz.questions[openQ.index];
-    let ci = -1;
-    if (/^(Digit|Numpad)[1-4]$/.test(e.code)) ci = Number(e.code.slice(-1)) - 1;
-    else if (/^Key[A-Z]$/.test(e.code)) ci = choiceKeys(q).indexOf(e.code.slice(3));
-    if (ci < 0 || ci >= q.choices.length) return false;
+    const ci = answerKeyIndex(e.code, { choices: q.choices.length, ox: isOX(q) });
+    if (ci < 0) return false;
     pickChoice(ci);
     return true;
   },
@@ -774,7 +845,7 @@ $('qz-speak').addEventListener('click', () => {
   if (speaking) { BQ.stopSpeak(); setSpeaking(false); return; }
   if (!openQ) return;
   const q = openQ.quiz.questions[openQ.index];
-  const pend = openQ.practice ? null : myPending[openQ.index];
+  const pend = retryOf(openQ);
   const parts = [q.prompt];
   q.choices.forEach((_, i) => { if (!(pend && pend.eliminated.includes(i))) parts.push(isOX(q) ? '' : `${i + 1}번, ${q.choices[i]}.`); });
   if (pend) parts.push(`힌트. ${pend.hint || ''}`);
@@ -926,15 +997,17 @@ const byTouch = () => inputKind === 'touch';
 function noteInput(kind) {
   inputKind = kind;
   document.documentElement.classList.toggle('in-key', kind !== 'touch');
+  if (kind === 'touch') document.documentElement.classList.remove('keys-move');
   if (hints.active()) hints.refresh();
 }
+const helpSeenKey = () => 'bq_help_seen_' + session.studentId; // 태블릿을 같이 써도 학생마다 처음 한 번
 const hints = createHints({
   box: $('hint'), text: $('hint-text'), skip: $('hint-skip'),
-  onDone: () => { try { localStorage.setItem('bq_help_seen', '1'); } catch { /* 무시 */ } },
+  onDone: () => { try { localStorage.setItem(helpSeenKey(), '1'); } catch { /* 무시 */ } },
   nudge: (key) => $('joy').classList.toggle('nudge', key === 'move'),
 });
 function startHintsIfFirst() {
-  if (hints.active() || localStorage.getItem('bq_help_seen')) return;
+  if (hints.active() || localStorage.getItem(helpSeenKey())) return;
   hints.start([
     { key: 'move', text: () => (byTouch() ? '🕹️ 왼쪽 아래 동그라미를 밀어 걸어 보세요' : '⌨️ W A S D 키로 걸어 보세요') },
     { key: 'look', text: () => (byTouch() ? '👀 화면 빈 곳을 밀어 둘러보세요' : '👀 마우스를 누른 채 움직여 둘러보세요') },
@@ -1191,15 +1264,14 @@ function dropSession() {
 }
 async function fetchState() {
   const qs = new URLSearchParams({ classId: session.classId, studentId: session.studentId, secret: session.secret || '' });
-  const res = await fetch(`api/student/state?${qs}`);
+  const { res, data } = await request(`api/student/state?${qs}`);
   if (res.status === 404) {
     // 학급이나 학생 기록이 없어졌을 때만 저장된 자리를 버린다
     dropSession();
-    location.href = './';
+    location.href = `./?code=${encodeURIComponent(session.code || '')}&why=seat`; // 첫 화면이 까닭을 알려 준다
     return null;
   }
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || '상태를 불러오지 못했어요.');
+  if (!res.ok || !data.student) throw new Error(data.error || '상태를 불러오지 못했어요.');
   return data;
 }
 
@@ -1314,6 +1386,8 @@ function startGame(data) {
       interact: openNear,
       menu: openMenu,
       inputKind: noteInput,
+      // 키보드로 걷기 시작하면 화면 조이스틱을 치운다 (마우스만 쓰는 전자칠판에는 남겨 둔다)
+      keyMove: () => document.documentElement.classList.add('keys-move'),
     },
   });
 
@@ -1350,12 +1424,16 @@ function startGame(data) {
   });
 
   // ---------- 월드 이벤트 ----------
-  engine.on('treasureOpen', () => {
+  const today = new Date().toDateString();
+  if (chests.map !== mapKey || chests.day !== today) chests = { map: mapKey, day: today, opened: [] };
+  engine.markTreasuresOpened(chests.opened);
+  engine.on('treasureOpen', (index) => {
+    chests.opened.push(index);
     localCoins += 15;
     inv.fireworks += 2;
     renderCoins();
     renderHotbar();
-    persistSoon();
+    persistCombat(); // 바로 새로고침해도 또 열리지 않게 곧장 저장한다
     BQ.sound('reward');
     toast('🎁 보물상자를 찾았어요! 코인 +15, 폭죽 +2', 2600, { key: 'loot' });
   });
@@ -1407,9 +1485,10 @@ function startGame(data) {
   engine.on('courseEnd', (sec) => {
     courseStartAt = 0;
     setTimer('course', null);
-    const best = Number(readStore('bq_course_best', 0));
+    const recordKey = `bq_course_best_${session.studentId}_${mapKey}`;
+    const best = Number(readStore(recordKey, 0));
     if (!best || sec < best) {
-      writeStore('bq_course_best', sec);
+      writeStore(recordKey, sec);
       toast(`🏁 ${sec.toFixed(1)}초! ✨ 내 최고 기록이에요`, 2800, { key: 'course' });
       BQ.sound('levelup');
     } else {
@@ -1587,14 +1666,29 @@ function startGame(data) {
     dropSession();
     ask({ title: '교실에서 나왔어요', text: '선생님이 이 자리를 정리했어요. 코드를 다시 넣으면 들어올 수 있어요.', ok: '첫 화면으로', onOk: () => { location.href = './'; } });
   });
+  let nextMap = null, mapGoAt = 0, mapLimit = 0;
+  // 문제나 결과를 읽는 중이면 닫을 때까지(길어도 1분) 기다렸다가 옮겨 간다
+  function tickMap(now) {
+    if (!nextMap) return;
+    if (overlays.any() && now < mapLimit) { mapGoAt = 0; return; }
+    if (!mapGoAt) {
+      mapGoAt = now + 1500;
+      toast('🗺️ 선생님이 맵을 바꿨어요! 새 월드로 이동해요', 1500, { quest: true });
+    } else if (now >= mapGoAt) {
+      try { sessionStorage.setItem('bq_map_reload', nextMap); } catch { /* 무시 */ }
+      nextMap = null;
+      location.reload();
+    }
+  }
   socket.on('world:map', ({ mapKey: next } = {}) => {
     // 선생님이 맵을 바꿈 — 새 맵으로 다시 연다. 같은 맵 때문에 두 번 열지는 않는다.
-    if (!next || next === mapKey) return;
-    let done = null;
-    try { done = sessionStorage.getItem('bq_map_reload'); sessionStorage.setItem('bq_map_reload', next); } catch { /* 무시 */ }
-    if (done === next) return;
-    toast('🗺️ 선생님이 맵을 바꿨어요! 새 월드로 이동해요', 1500, { quest: true });
-    setTimeout(() => location.reload(), 1500);
+    if (!next || next === nextMap) return;
+    nextMap = null;
+    if (next === mapKey) return; // 지금 맵으로 되돌렸다
+    try { if (sessionStorage.getItem('bq_map_reload') === next) return; } catch { /* 무시 */ }
+    nextMap = next;
+    mapGoAt = 0;
+    mapLimit = Date.now() + 60000;
   });
   try { if (sessionStorage.getItem('bq_map_reload') === mapKey) sessionStorage.removeItem('bq_map_reload'); } catch { /* 무시 */ }
 
@@ -1621,6 +1715,7 @@ function startGame(data) {
     tickObjective();
     tickPrompt();
     tickHome(now);
+    tickMap(now);
     // 첫 안내의 '걸어 보기'는 실제로 두 칸쯤 움직여야 끝난다
     if (moveHeld && hints.active()) {
       const p = engine.player.pos;

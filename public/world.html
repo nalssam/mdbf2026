@@ -99,6 +99,7 @@
       position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px;
       border-radius: 50%; background: rgba(255, 207, 63, 0.92); border: 4px solid var(--ink); pointer-events: none;
     }
+    html.keys-move #joy { display: none; } /* 키보드로 걷는 동안에는 치운다 */
     #joy.nudge { box-shadow: 0 0 0 6px var(--gold); }
     .game-btn {
       width: 76px; height: 76px; padding: 0; border-radius: 50%; border: 4px solid var(--ink);
@@ -495,7 +496,8 @@
   <script src="vendor/supabase/supabase.min.js"></script>
   <script src="js/net-supabase.js"></script>
   <script src="js/static-shim.js"></script>
-  <script src="socket.io/socket.io.js"></script>
+  <!-- 정적 사이트에는 socket.io 파일이 없으므로 서버에서만 불러온다 -->
+  <script>if (!window.BQ_DEMO) document.write('<script src="socket.io/socket.io.js"><\/script>');</script>
   <script src="vendor/qrcode/qrcode.min.js"></script>
   <script type="importmap">
     { "imports": { "three": "./vendor/three/three.module.min.js" } }

@@ -98,6 +98,7 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
   jumpBtn.addEventListener('pointerup', jumpRelease);
   jumpBtn.addEventListener('pointercancel', jumpRelease);
   jumpBtn.addEventListener('pointerleave', jumpRelease);
+  jumpBtn.addEventListener('click', (e) => { if (e.detail === 0) cb.jump(); }); // Enter·화면 읽기 도구로 누른 경우
   bindButton(actionBtn, () => cb.action());
 
   // ---------- 키보드 ----------
@@ -132,6 +133,7 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
     }
     if (/^Digit[1-6]$/.test(e.code)) { cb.slot(Number(e.code.slice(5)) - 1); return; }
     if (e.code === 'KeyF') { if (!e.repeat) cb.action(); return; }
+    if (/^(Key[WASD]|Arrow(Up|Down|Left|Right))$/.test(e.code)) cb.keyMove();
     keys.add(e.code);
     updateKeyMove();
   });
