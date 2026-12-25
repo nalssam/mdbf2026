@@ -673,8 +673,9 @@
   const answerList = (raw, choices) => {
     const s = unmark(raw), all = s.split(/[\s,，/·]+/).filter(Boolean);
     if (choices.includes(s) || all.length < 2) return false;
-    if (all.every((x) => x.length === 1 && isOX(x))) return true;
-    return all.length > 2 && all.every((x) => /^(?:[①②③④⑤]|[1-5]번?)$/.test(x)) && !choices.some((c) => flat(c) === flat(s.slice(all[0].length)));
+    if (all.every(isOX)) return true;
+    if ((s.match(/(?:^|[\s,，/])[1-5]\s*번(?=\s)/g) || []).length > 1) return true; // '3번 kg, 2번 서울'
+    return all.length > 2 && all.every((x) => /^(?:[①②③④⑤]|[1-5]번?)$/.test(x)) && !choices.some((c) => flat(c) === flat(s.slice(all[0].length).replace(/^[\s,，/·]+/, '')));
   };
   // '1번 ①, 2번 ②', '1. 서울 2. 제주도' 같은 정답표 → [[문항 번호, 답], …]. 번호는 1씩 커지고 모양이 같아야 한다.
   const KEY_SEPS = ['번(?![째은는이가을를과와의])', '\\.(?!\\d)', '\\)', '[:：]', '-'];
@@ -713,8 +714,11 @@
     let fiveCols = false;  // 표에 보기5 칸이 있다
     const flush = () => {
       if (cur && cur.inline) { // 문제 끝에 '(정답: ②)'라고 쓴 문항
-        if (!cur.answer) setAnswer(cur.inline, cur.line);
-        else if (answerFrom(cur.inline, cur.choices) !== answerFrom(cur.answer, cur.choices)) cur.problem = cur.problem || UNSURE;
+        // '(답: ____)', '(정답: 1개)'처럼 보기를 가리키지 않는 글은 정답이 아니다
+        const cs = cur.choices.length ? cur.choices : ['O', 'X'], a = answerFrom(cur.inline, cs);
+        if (!cur.answer && manyAnswers(cur.inline, cs)) cur.problem = cur.problem || MANY;
+        else if (!cur.answer && a >= 0) setAnswer(cur.inline, cur.line);
+        else if (cur.answer && a >= 0 && a !== answerFrom(cur.answer, cs)) cur.problem = cur.problem || UNSURE;
       }
       if (cur) items.push(cur);
       cur = null;
@@ -724,7 +728,7 @@
       if (cur && /dot|paren/.test(cur.kind) && cur.choices.length > 2 && Number(no) > cur.no + 1 && cur.choices.length === Number(no) - 1 && cur.choices.length > cur.no) cur.problem = cur.problem || '다른 문제가 보기에 섞인 것 같아요. 보기와 정답을 확인해 주세요.';
       flush();
       cur = { line, no: Number(no) || 0, prompt: '', choices: [], answer: '', kind: '', inline: '' };
-      const tail = prompt.match(/^(.*\S)\s*[[【(]\s*(?:정답|답)\s*[:：]\s*([^\]】)]+)[\]】)]$/);
+      const tail = prompt.match(/^(.*\S)\s*[[【(]\s*(?:정답|답)\s*[:：]\s*((?:[^\]】()]|\([^()]*\))+)[\]】)]$/);
       if (tail) { prompt = tail[1]; cur.inline = tail[2].trim(); }
       const at = prompt.search(/[①②③④]/);
       cur.prompt = (at > 0 ? prompt.slice(0, at) : prompt).trim();
@@ -818,7 +822,7 @@
       }
 
       if (/^[[【(]?정답(?:표|지)?(?:\s*(?:및|과|와|·|\/)\s*(?:해설|풀이))?[\]】)]?\s*[:：]?$/.test(line)) { keyMode = 1; return; }
-      const only = /^(?:[①②③④]|\(?[1-4]\)?\s*번?|[oOxX○×⭕❌])$/;
+      const only = /^(?:[①②③④].*|\(?[1-4]\)?\s*번?|[oOxX○◯×✕⭕❌]|맞다|틀리다|[A-Da-d])$/;
       if (keyMode === 3) { if (only.test(line)) return; keyMode = 0; }
       if (keyMode) {
         const parts = keyParts(line), firstLine = keyMode === 1;
@@ -867,10 +871,15 @@
       }
       // 번호 붙은 줄이 보기인지 새 문제인지: 다음 줄이 첫 보기이면 문제다. '3. …'은 앞의 빈 줄로 가른다.
       const blank = i > 0 && !lines[i - 1].trim();
-      const isPrompt = num && cur && ((blank && !cur.gap && cur.choices.length > 1 && Number(num[1]) === cur.no + 1) || /①/.test(line) || choiceNext(i)
+      const isPrompt = num && cur && ((cur.inline && Number(num[1]) === cur.no + 1 && /[[【(]\s*(?:정답|답)\s*[:：][^\]】]*[\]】)]$/.test(line)) || (blank && !cur.gap && cur.choices.length > 1 && Number(num[1]) === cur.no + 1) || /①/.test(line) || choiceNext(i)
         || (num[1] === '1' && !new RegExp(`^\\(?2\\${line[1]}`).test(after(i)[0]))); // 보기라면 다음 줄은 '2.'이다
       if (cur) {
-        if ((m = line.match(/^[[【(]\s*(?:정답|답)\s*[:：]?\s*([^\]】)]+)[\]】)]$/))) { setAnswer(m[1].trim(), n); return; } // '(정답: ②)'
+        // '(정답: ②)'. '(정답은 1개입니다)'는 문제 글이다. 보기보다 먼저 나왔거나 보기를 가리키지 않으면 문항이 끝날 때 견준다.
+        if ((m = line.match(/^[[【(]\s*(?:정답|답)\s*([:：]?)\s*((?:[^\]】()]|\([^()]*\))+)[\]】)]$/))) {
+          const s = m[2].trim(), names = answerFrom(s, cur.choices) >= 0 || keyParts(s).length > 1;
+          if (names) { setAnswer(s, n); return; }
+          if (m[1] || bareAnswer(s)) { if (!cur.inline || (bareAnswer(s) && !bareAnswer(cur.inline))) cur.inline = s; return; }
+        }
         if ((m = line.match(/^(?:[[【(]\s*(?:정답|답)\s*[\]】)]\s*[:：]?|정답\s*(?:은|는)?\s*[:：]?|답\s*(?:은|는)?\s*[:：]|답(?=\s*[①②③④\d]))\s*(.+)$/))
           && (/^[[【(]|^\S+\s*[:：]/.test(line) || isOX(m[1].split(/[\s(,.]/)[0]) || keyParts(m[1]).length > 1 || answerFrom(m[1], cur.choices.length ? cur.choices : ['', '', '', '']) >= 0)) { setAnswer(m[1].trim(), n); return; } // '정답을 고르세요'는 문제 글이다
         if ((m = line.match(/^(?:[[【(]\s*(?:해설|풀이|설명)\s*[\]】)]\s*[:：]?|(?:해설|풀이|설명)\s*(?:[:：]|$))\s*(.*)$/))) { cur.explanation = m[1]; lastExp = true; return; }

@@ -858,9 +858,16 @@
   const resentAt = new Map();
   function resendQuiz(cls, quiz) {
     const net = netOf(cls.id);
-    if (!net || quiz.status === 'draft' || Date.now() - n0(resentAt.get(quiz.id)) < 10000) return;
-    resentAt.set(quiz.id, Date.now());
-    net.updateQuiz(wireQuiz(quiz));
+    if (!net || quiz.status === 'draft') return;
+    const wait = n0(resentAt.get(quiz.id)) + 10000 - Date.now();
+    if (wait > 10000) return; // 이미 예약했다
+    resentAt.set(quiz.id, Date.now() + Math.max(0, wait));
+    if (wait <= 0) { net.updateQuiz(wireQuiz(quiz)); return; }
+    // 방금 보냈으면 버리지 않고 미룬다 — 그 사이에 돌아온 기기도 고친 정답을 받게
+    setTimeout(() => {
+      const n = netOf(cls.id), c = n && loadClass(cls.id);
+      if (c && has(c.quizzes, quiz.id)) n.updateQuiz(wireQuiz(c.quizzes[quiz.id]));
+    }, wait);
   }
   // 학생이 보낸 답안을 교사의 퀴즈로 다시 채점해 합친다. 이미 있는 기록은 지우거나 낮추지 않는다.
   function mergeReport(cls, p, events) {
@@ -872,6 +879,8 @@
     if (!st) return false;
     changed = mergeStats(st, info) || changed;
     for (const k of ['defense', 'practiceCount']) if (cap(info[k]) > st[k]) st[k] = cap(info[k]);
+    // 정답이 바뀌면 맞힌 개수는 줄 수도 있다. 이 둘은 늘 전체를 보내는 학생 기기의 값이 맞다.
+    for (const k of ['correct', 'repaired']) if (info[k] !== undefined && cap(info[k]) !== st[k]) { st[k] = cap(info[k]); changed = true; }
     if (info.streak !== undefined) st.streak = cap(info.streak);
     for (const [quizId, raw] of Object.entries(p.subs || {}).slice(0, 5)) {
       if (!has(cls.quizzes, quizId) || !raw || typeof raw !== 'object') continue;
@@ -881,8 +890,8 @@
       const sub = Core.ensureSubmission(has(subs, id) ? subs[id] : Core.newSubmission(n0(raw.startedAt) || undefined));
       const fresh = [];
       // 고친 시각이 없는 예전 기록은 확인한 시각으로 견준다
-      const older = n0(raw.editedAt) < (n0(quiz.editedAt) || n0(quiz.reviewedAt)); // 학생 기기의 퀴즈가 고치기 전 것이다
-      const newer = n0(raw.editedAt) > n0(quiz.editedAt); // 다른 컴퓨터에서 고친 정답으로 이미 채점했다
+      const older = n0(raw.editedAt) < (n0(quiz.editedAt) || (raw.editedAt ? 0 : n0(quiz.reviewedAt))); // 학생 기기의 퀴즈가 고치기 전 것이다
+      const newer = n0(raw.editedAt) > n0(quiz.editedAt) && n0(raw.editedAt) < Date.now() + 86400000; // 다른 컴퓨터에서 고친 정답으로 이미 채점했다
       let stale = false; // 그래서 채점도 다르다 — 정답을 고칠 때 꺼져 있었다
       quiz.questions.forEach((q, qi) => {
         const a = raw.answers && raw.answers[qi], mine = sub.answers[qi];
@@ -893,15 +902,16 @@
             // 학생의 합계(st)에는 이미 들어 있다. 답안 표시만 맞춰 두어야 나중에 다시 채점해도 두 번 더하지 않는다.
             const more = Math.max(0, Math.min(cap(a.points), Core.POINTS.first) - mine.points);
             if (more || Boolean(a.correct) !== mine.correct || Boolean(a.firstCorrect) !== mine.firstCorrect) {
-              Object.assign(mine, { correct: Boolean(a.correct), firstCorrect: Boolean(a.firstCorrect), points: mine.points + more });
+              Object.assign(mine, { repaired: Boolean(a.repaired) && !a.correct, correct: Boolean(a.correct), firstCorrect: Boolean(a.firstCorrect), points: mine.points + more });
               sub.score += more; changed = true;
             }
           }
           if (a.repaired && !mine.repaired && !mine.correct) { mine.repaired = true; fresh.push([qi, { done: true, correct: true, repaired: true, points: Core.POINTS.repair, timeMs: 0 }]); }
         } else if (a && okChoice(a.choiceIndex)) {
           const first = okChoice(a.firstChoice) ? a.firstChoice : a.choiceIndex;
-          const firstCorrect = first === q.answerIndex;
-          const correct = firstCorrect || a.choiceIndex === q.answerIndex;
+          const marked = newer && a.firstCorrect !== undefined; // 더 새 정답으로 채점해 온 답안
+          const firstCorrect = marked ? Boolean(a.firstCorrect) : first === q.answerIndex;
+          const correct = marked ? Boolean(a.correct) : firstCorrect || a.choiceIndex === q.answerIndex;
           if (older && (Boolean(a.correct) !== correct || Boolean(a.firstCorrect) !== firstCorrect)) stale = true;
           // 정답이 바뀐 뒤에도 이미 받은 포인트는 줄이지 않는다
           const points = Math.max(firstCorrect ? Core.POINTS.first : correct ? Core.POINTS.second : 0, Math.min(cap(a.points), Core.POINTS.first));
@@ -1061,7 +1071,8 @@
       if (!has(cls.quizzes, qid)) continue;
       for (const [sid, sub] of Object.entries(subs || {})) {
         if (!has(cls.students, sid)) continue;
-        mergeReport(cls, { id: sid, subs: { [qid]: sub } }, []);
+        // 저장해 둔 채점을 그대로 살린다
+        mergeReport(cls, { id: sid, subs: { [qid]: Object.assign({}, sub, { editedAt: n0(cls.quizzes[qid].editedAt) + 1 }) } }, []);
       }
     }
     if (!saveClass(cls)) throw new Error('이 컴퓨터의 저장 공간이 가득 차서 불러오지 못했어요.');

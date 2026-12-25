@@ -338,3 +338,27 @@ test('parsePaste: an answer in brackets is read and never stays in the question 
   const two = C.parsePaste('1. 섬은? (정답: ②)\n① 독도\n② 제주도\n정답: ①');
   assert.deepEqual([two.questions[0].answerIndex, two.errors.length], [-1, 1], 'two different answers are left to the teacher');
 });
+
+test('parsePaste: notes and blanks in brackets are not answers, and real answers are still read', () => {
+  const key = (s) => C.parsePaste(s);
+  const four = '① 서울 ② 부산 ③ 대구 ④ 인천\n';
+  for (const s of [`1. 수도는?\n(정답은 1개입니다.)\n${four}정답: ①`, `1. 수도는? (답: ____)\n${four}정답: ①`, `1. 수도는? (정답: 1개)\n${four}정답\n1. ①`,
+    '1. 수도는?\n(답은 하나만 고르세요)\n1) 서울\n2) 부산\n3) 대구\n4) 인천\n정답: 1', '1. 수도는?\n(정답: 1)\n1) 서울\n2) 부산\n3) 대구\n4) 인천', `1. 수도는? (정답: ① (서울))\n${four}정답: ①`]) {
+    const r = key(s);
+    assert.deepEqual([r.errors, r.questions.map((q) => [q.choices.length, q.answerIndex])], [[], [[4, 0]]], s);
+  }
+  assert.deepEqual(key('1. 해는 동쪽에서 뜬다 (답: ____)\n(답: O)\n2. 고래는 물고기다 (답: ____)\n[답 X]').questions.map((q) => q.answerIndex), [0, 1]);
+  assert.equal(key('1. 고래는 물고기다. (정답: X)\n정답: O').questions[0].answerIndex, -1, 'a contradiction is left to the teacher');
+  assert.equal(key('1. 가장 큰 분수는?\n① 1/4 ② 2/4 ③ 3/4 ④ 1/5\n정답: ③, 3/4').questions[0].answerIndex, 2);
+});
+
+test('parsePaste: an O/X question is not swallowed as the last choice of the question before it', () => {
+  const r = C.parsePaste('1) 물이 얼면? (정답: 1)\n1) 얼음\n2) 수증기\n2) 고래는? (정답: 2)\n1) 어류\n2) 포유류\n3) 달은 스스로 빛을 낸다. (정답: X)');
+  assert.deepEqual([r.errors, r.questions.map((q) => [q.prompt, q.choices.length, q.answerIndex])], [[], [['물이 얼면?', 2, 0], ['고래는?', 2, 1], ['달은 스스로 빛을 낸다.', 2, 1]]]);
+});
+
+test('parsePaste: other ways to list answers without numbers are flagged on the last question too', () => {
+  const two = '1. 수도는?\n① 서울 ② 부산 ③ 대구 ④ 인천\n2. 섬은?\n① 독도 ② 제주도 ③ 거제도 ④ 강화도\n';
+  for (const key of ['정답\n① 서울\n② 제주도', '정답: 3번 대구, 2번 제주도']) assert.deepEqual(C.parsePaste(two + key).questions.map((q) => q.answerIndex), [-1, -1], key);
+  for (const key of ['정답: 맞다, 틀리다, 틀리다', '정답\n◯\n✕\n✕']) assert.deepEqual(C.parsePaste('1. 지구는 둥글다.\n2. 고래는 물고기다.\n3. 달은 스스로 빛난다.\n' + key).questions.map((q) => q.answerIndex), [-1, -1, -1], key);
+});
