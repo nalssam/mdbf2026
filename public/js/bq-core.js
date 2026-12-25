@@ -620,37 +620,83 @@
 
   // ---------- 문제 붙여넣기 ----------
   // 표에서 복사한 줄, AI가 마크다운으로 꾸민 답, 여러 줄로 쓴 문제를 모두 읽는다.
-  // 정답 번호(1~4)는 언제나 '몇 번째 보기'다. 보기 글이 숫자여도 글보다 번호가 먼저다.
+  // 정답 번호(1~4)는 '몇 번째 보기'다. 번호와 글이 서로 다른 보기를 가리키거나 헷갈리면 정답을 비워 두고 알린다.
   const CIRCLED = '①②③④';
   const FIVE = '보기는 4개까지예요. 하나를 빼 주세요.';
   const MANY = '정답이 여러 개예요. 하나만 골라 주세요.';
+  const UNSURE = '정답을 확실히 읽지 못했어요. 정답을 골라 주세요.';
   const OX_WORD = { O: 0, o: 0, '○': 0, '◯': 0, '⭕': 0, 맞다: 0, X: 1, x: 1, '×': 1, '❌': 1, '✕': 1, 틀리다: 1 };
   const unmark = (s) => String(s || '').replace(/\ufe0f/g, '').replace(/\*\*/g, '').replace(/(^|[^_])__([^_]+)__(?!_)/g, '$1$2').trim(); // 굵은 글씨 표시(빈칸 ____은 둔다)
   // 줄 앞의 #, >, 글머리표, 그림 글자를 뺀다
   const cleanLine = (s) => unmark(s).replace(/([0-9])\u20e3/g, '$1.').replace(/^(?:[#>]+\s*|[-*•]\s+)+/, '').replace(/^(?:\p{Extended_Pictographic}\s*)+(?=\S)/u, '').trim();
   const oxOf = (s) => { const k = unmark(s); return Object.prototype.hasOwnProperty.call(OX_WORD, k) ? OX_WORD[k] : -1; };
   const isOX = (s) => oxOf(s) >= 0;
-  function answerFrom(raw, choices) {
+  // 견줄 때는 띄어쓰기·괄호·따옴표와 끝의 마침표를 무시한다
+  const flat = (s) => unmark(s).replace(/[\s()[\]"'“”‘’]/g, '').replace(/[.!。]+$/, '');
+  function answerFrom(raw, choices, strict) {
     const s = unmark(raw).replace(/^[✅✔☑]\s*/, '').replace(/\s*(?:입니다|이에요|예요|이다)[.!]?$/, '');
     if (choices.length === 2) { const ox = oxOf(s.split(/[\s(,.:]/)[0]); if (ox >= 0 && isOX(choices[0])) return choices.findIndex((c) => oxOf(c) === ox); }
+    const flats = choices.map(flat);
+    // 번호 뒤에 글이 있으면 그 글도 같은 보기를 가리켜야 한다. sure: '②', '2번'처럼 보기 번호가 분명하다.
+    // strict: 그 번호가 문항 번호일 수도 있는 자리(정답표)
+    const pick = (i, rest, sure) => {
+      if (i >= choices.length) return -1;
+      const t = flat(rest.replace(/^[\s.:：,–—-]+/, ''));
+      if (!t || flats[i] === t) return i;
+      if (flats.includes(t)) return -1;
+      const again = rest.match(/^[\s.:：,–—-]*\(?(?:([①②③④])|([1-5])\s*(?:번|\)|\.(?!\d)|$))/); // '2번: ①'은 2번 문항의 정답이다
+      if (again) return !strict && (again[1] ? CIRCLED.indexOf(again[1]) : Number(again[2]) - 1) === i ? i : -1;
+      let best = -1;
+      flats.forEach((c, j) => { if (c && t.startsWith(c) && (best < 0 || c.length > flats[best].length)) best = j; });
+      if (best === i || flats[i].startsWith(t)) return i;
+      if (best >= 0 && flats[best].length > 1) return -1;
+      return (strict ? /^\s*[(（]/ : sure ? /^/ : /^\s*[(（,:：–—-]/).test(rest) ? i : -1;
+    };
     const c = s ? CIRCLED.indexOf(s[0]) : -1;
-    if (c >= 0 && c < choices.length) return c;
-    const n = s.match(/^\(?([1-4])\)?\s*번?$/);
+    if (c >= 0) return pick(c, s.slice(1), true);
+    const n = s.match(/^\(?([1-4])\)?\s*(?:번|\.)?$/);
     if (n && Number(n[1]) <= choices.length) return Number(n[1]) - 1;
     const same = choices.indexOf(s);
     if (same >= 0) return same;
-    const m = s.match(/^\(?([1-4])\)?[.)번\s]/);
-    if (m && Number(m[1]) <= choices.length) return Number(m[1]) - 1;
-    const l = s.match(/^([A-Da-d])(?:[.)]|$)/);
-    if (l) { const i = 'ABCD'.indexOf(l[1].toUpperCase()); if (i < choices.length) return i; }
-    return -1;
+    const f = flat(s), like = f ? flats.indexOf(f) : -1;
+    if (like >= 0 && like === flats.lastIndexOf(f)) return like;
+    const m = s.match(/^\(?([1-4])(\)?\s*번|\)|\.(?!\d)|\s)(.*)$/); // '3.5'는 3번이 아니다
+    if (m) return pick(Number(m[1]) - 1, m[3], /번/.test(m[2]));
+    const l = s.match(/^([A-Da-d])(?:[.)]|$)(.*)$/);
+    return l ? pick('ABCD'.indexOf(l[1].toUpperCase()), l[2], true) : -1;
   }
   const manyAnswers = (raw, choices) => {
     const s = unmark(raw);
     return !choices.includes(s) && (new Set(s.match(/[①②③④⑤]/g) || []).size > 1 || /^[1-5]\s*번?\s*[,，·/와과&]\s*[1-5]\s*번?(?:\D|$)/.test(s));
   };
-  // '1번 ①, 2번 ②', '1. ② 2. ④' 같은 정답표 → [[문항 번호, 답], …]
-  const keyPairs = (s) => [...s.matchAll(/(\d{1,2})\s*(?:번|[.):：-])\s*[:：]?\s*([①②③④]|[1-4]번?|[oOxX○×⭕❌])(?=$|[\s,，/(])/g)].map((m) => [Number(m[1]), m[2]]);
+  // 'O X X', '1 2 2'처럼 여러 문항의 답을 번호 없이 한 줄에 쓴 것
+  const answerList = (raw, choices) => {
+    const s = unmark(raw), all = s.split(/[\s,，/·]+/).filter(Boolean);
+    if (choices.includes(s) || all.length < 2) return false;
+    if (all.every((x) => x.length === 1 && isOX(x))) return true;
+    return all.length > 2 && all.every((x) => /^(?:[①②③④⑤]|[1-5]번?)$/.test(x)) && !choices.some((c) => flat(c) === flat(s.slice(all[0].length)));
+  };
+  // '1번 ①, 2번 ②', '1. 서울 2. 제주도' 같은 정답표 → [[문항 번호, 답], …]. 번호는 1씩 커지고 모양이 같아야 한다.
+  const KEY_SEPS = ['번(?![째은는이가을를과와의])', '\\.(?!\\d)', '\\)', '[:：]', '-'];
+  const keyHead = (no, sep) => `${no}\\s*${sep}\\s*[.:：)]?\\s*(?=\\S)`;
+  function keyParts(raw) {
+    let s = raw;
+    if (/^\d{1,2}\.[1-4](?:[\s,]+\d{1,2}\.[1-4])+$/.test(s)) s = s.replace(/(\d{1,2})\.([1-4])/g, '$1. $2'); // '1.3 2.4'
+    for (const sep of KEY_SEPS) {
+      let m = s.match(new RegExp(`^(\\(?)${keyHead('(\\d{1,2})', sep)}`));
+      if (!m) continue;
+      const parts = [], paren = m[1] ? '\\(' : ''; let no = Number(m[2]);
+      s = s.slice(m[0].length);
+      while ((m = s.match(new RegExp(`^(.+?)[\\s,，/;]+${paren}${keyHead(no + 1, sep)}`)))) {
+        parts.push([no, m[1].trim()]);
+        s = s.slice(m[0].length); no += 1;
+      }
+      parts.push([no, s.trim()]);
+      return parts;
+    }
+    return [];
+  }
+  const bareAnswer = (s) => /^(?:[①②③④⑤]|\(?[1-5]\)?\s*번?|[oOxX○×⭕❌])(?=$|[\s,，/(])/.test(s);
   const stripNo = (s) => s.replace(/^\s*(?:문제\s*)?(?:Q\s*)?\d{1,2}\s*(?:[.)]|번[.)]?)\s+/i, '').trim();
   const stripMark = (s) => s.replace(/^[①②③④]\s*(?=\S)/, '');
 
@@ -662,12 +708,24 @@
     const items = [], errs = [], keys = []; // errs: [줄 번호, 글]
     let cur = null;        // 여러 줄 형식으로 읽는 중인 문항
     let lastExp = false;   // 바로 앞줄이 해설이면 다음 줄도 해설이다
-    let keyMode = false;   // '정답'만 있는 줄 다음: 정답표나 답이 온다
+    let keyMode = 0;       // '정답'만 있는 줄 다음: 정답표나 답이 온다 (1: 바로 다음 줄, 3: 번호 없이 답만 늘어놓은 줄을 건너뛰는 중)
+    let goalNo = -1;       // '학습목표' 제목 다음이면 0부터: 번호 붙은 줄은 문항이 아니라 목표다
     let fiveCols = false;  // 표에 보기5 칸이 있다
-    const flush = () => { if (cur) items.push(cur); cur = null; };
+    const flush = () => {
+      if (cur && cur.inline) { // 문제 끝에 '(정답: ②)'라고 쓴 문항
+        if (!cur.answer) setAnswer(cur.inline, cur.line);
+        else if (answerFrom(cur.inline, cur.choices) !== answerFrom(cur.answer, cur.choices)) cur.problem = cur.problem || UNSURE;
+      }
+      if (cur) items.push(cur);
+      cur = null;
+    };
     const open = (line, no, prompt) => {
+      // 2번 다음이 4번인데 2번의 셋째 보기가 '3. …'이었다면 3번 문제가 보기로 섞인 것이다
+      if (cur && /dot|paren/.test(cur.kind) && cur.choices.length > 2 && Number(no) > cur.no + 1 && cur.choices.length === Number(no) - 1 && cur.choices.length > cur.no) cur.problem = cur.problem || '다른 문제가 보기에 섞인 것 같아요. 보기와 정답을 확인해 주세요.';
       flush();
-      cur = { line, no: Number(no) || 0, prompt: '', choices: [], answer: '', kind: '' };
+      cur = { line, no: Number(no) || 0, prompt: '', choices: [], answer: '', kind: '', inline: '' };
+      const tail = prompt.match(/^(.*\S)\s*[[【(]\s*(?:정답|답)\s*[:：]\s*([^\]】)]+)[\]】)]$/);
+      if (tail) { prompt = tail[1]; cur.inline = tail[2].trim(); }
       const at = prompt.search(/[①②③④]/);
       cur.prompt = (at > 0 ? prompt.slice(0, at) : prompt).trim();
       if (at > 0) addCircled(prompt.slice(at));
@@ -679,12 +737,29 @@
       }
       cur.kind = 'circle';
     };
+    // 문항 밑에도 쓰고 끝의 정답표에도 쓴 같은 정답
+    const again = (x, a) => Boolean(x.answer) && answerFrom(a, x.choices, true) >= 0 && answerFrom(a, x.choices, true) === answerFrom(x.answer, x.choices);
+    // 정답표를 문항에 나눈다. 아직 답이 없는 그 번호의 문항이 없으면 정답표로 보지 않는다 (새 문항일 수 있다)
+    const setKeys = (parts) => {
+      const all = cur ? [...items, cur] : items;
+      const known = ([no, a]) => {
+        const waiting = keys.filter((k) => k[0] === no).length;
+        if (all.filter((x) => x.no === no && !x.answer).length > waiting) return true;
+        if (!waiting && all[no - 1] && !all[no - 1].answer && all.every((x) => !x.no)) return true;
+        return all.some((x) => x.no === no && again(x, a));
+      };
+      if (!parts.length || !parts.every(known)) return false;
+      keys.push(...parts);
+      return true;
+    };
     const setAnswer = (s, line) => {
-      const pairs = keyPairs(s);
-      if (pairs.length > 1 && new Set(pairs.map((p) => p[0])).size === pairs.length && items.length + 1 >= pairs.length && cur.no > 1) { keys.push(...pairs); return; }
+      const parts = keyParts(s);
+      if (parts.length > 1 && setKeys(parts)) return;
       if (cur.answer) { errs.push([line, `${line}번째 줄: 정답이 한 번 더 나왔어요. 문제 앞에 번호를 붙여 주세요.`]); return; }
-      cur.answer = s;
-      if (manyAnswers(s, cur.choices) || pairs.length > 1) cur.problem = cur.problem || MANY;
+      const own = parts.length === 1 && parts[0][0] === cur.no && bareAnswer(parts[0][1]) ? parts[0][1] : ''; // 1번 문항의 '정답: 1. ③'
+      cur.answer = own || s;
+      if (own && answerFrom(s, cur.choices) >= 0 && answerFrom(s, cur.choices) !== answerFrom(own, cur.choices)) cur.problem = cur.problem || UNSURE;
+      if (manyAnswers(s, cur.choices) || parts.length > 1 || answerList(s, cur.choices)) cur.problem = cur.problem || MANY;
     };
     const readRow = (cells, line) => {
       flush();
@@ -714,6 +789,15 @@
       items.push({ line, no: 0, prompt, choices, answer: problem ? '' : rest[0] || '', explanation: rest[1], hint: rest[2], goal: rest[3], problem, row: true });
     };
 
+    // i번째 줄 다음의 첫 글줄이 첫 보기('①', '1)', 'A.' …)인가 — 그렇다면 i번째 줄은 보기가 아니라 문제다
+    const after = (i) => { let j = i + 1; while (j < lines.length && !lines[j].trim()) j += 1; return [cleanLine(lines[j]), j]; };
+    const FIRST = /^(?:①|\(?1\)|1\.(?!\d)|[Aa][.)])/;
+    const choiceNext = (i) => {
+      const [next, j] = after(i);
+      if (!FIRST.test(next)) return false;
+      return /^(?:①|[Aa])/.test(next) || !(/[?？①]/.test(next) || /^정답/.test(after(j)[0]) || FIRST.test(after(j)[0]));
+    };
+
     lines.forEach((rawLine, i) => {
       const n = i + 1, line = cleanLine(rawLine), afterExp = lastExp;
       lastExp = false;
@@ -733,24 +817,70 @@
         if (cells.length >= 2) { readRow(cells, n); return; }
       }
 
-      if (/^[[【(]?정답(?:표|지)?(?:\s*(?:및|과|와|·|\/)\s*(?:해설|풀이))?[\]】)]?\s*[:：]?$/.test(line)) { keyMode = true; return; }
+      if (/^[[【(]?정답(?:표|지)?(?:\s*(?:및|과|와|·|\/)\s*(?:해설|풀이))?[\]】)]?\s*[:：]?$/.test(line)) { keyMode = 1; return; }
+      const only = /^(?:[①②③④]|\(?[1-4]\)?\s*번?|[oOxX○×⭕❌])$/;
+      if (keyMode === 3) { if (only.test(line)) return; keyMode = 0; }
       if (keyMode) {
-        const pairs = keyPairs(line);
-        if (pairs.length && /^\d/.test(line)) { keys.push(...pairs); return; }
-        keyMode = false;
-        if (cur && !cur.answer && (answerFrom(line, cur.choices) >= 0 || isOX(line))) { setAnswer(line, n); return; }
+        const parts = keyParts(line), firstLine = keyMode === 1;
+        keyMode = 2;
+        const waiting = cur && !cur.answer && !keys.some((k) => k[0] === cur.no);
+        const mine = waiting && (answerFrom(line, cur.choices, parts.length > 0) >= 0 || isOX(line));
+        // 문항마다 '정답' 줄이 있는 글: '2. 서울'은 2번 문항의 정답이 아니라 이 문항의 2번 보기다. 정답표라면 다음 줄이 3번이다.
+        let here = false;
+        if (mine && firstLine && parts.length === 1 && parts[0][0] !== cur.no) {
+          const [no, a] = parts[0], other = items.filter((x) => x.no === no && (x.answer ? again(x, a) : answerFrom(a, x.choices) >= 0));
+          const goesOn = (keyParts(after(i)[0])[0] || [])[0] === no + 1;
+          here = !other.length || !goesOn;
+          if (here && other.some((x) => !x.answer)) { cur.problem = cur.problem || UNSURE; keyMode = 0; return; }
+        }
+        if (!here && setKeys(parts)) return;
+        if (mine && firstLine && only.test(line) && only.test(after(i)[0])) { cur.problem = cur.problem || UNSURE; keyMode = 3; return; } // 번호 없이 답만 늘어놓은 정답표
+        if (mine) { keyMode = 0; setAnswer(line, n); return; }
+        if (waiting && !parts.length && (manyAnswers(line, cur.choices) || answerList(line, cur.choices))) { keyMode = 0; cur.problem = cur.problem || MANY; return; }
+        if (parts.length && parts.every((p) => bareAnswer(p[1]))) { // 이미 답이 있거나 없는 문항의 정답
+          for (const [no, a] of parts) if ([...items, cur].some((x) => x && x.no === no)) keys.push([no, a]); else errs.push([n, `${n}번째 줄: ${no}번 정답에 맞는 문항을 찾지 못했어요.`]);
+          return;
+        }
+        keyMode = 0;
       }
+      // 제목 줄은 앞 문항을 끝낸다. '## 1. 문제'처럼 제목에 번호가 붙기도 한다
+      const section = (/^\s*#/.test(rawLine) ? line.replace(/^\d{1,2}[.)]\s*/, '') : line)
+        .match(/^[[【(<]?\s*(?:((?:학습|배움|수업)?\s*목표|배울\s*내용|성취\s*기준)|(?:객관식|주관식|확인|평가|O\s*\/?\s*X|퀴즈)?\s*(?:문제|문항|퀴즈))(?:\s*\([^)]*\))?\s*[\]】)>]?\s*[:：]?$/i);
+      if (section) { flush(); goalNo = section[1] ? 0 : -1; return; }
+      // '## 퀴즈 풀기' 같은 제목도 보기가 없는 앞 항목을 끝낸다 ('### 문제 1' 다음의 '### 문제 글'은 문제다)
+      if (cur && cur.prompt && !cur.choices.length && /^\s*#/.test(rawLine) && !/[\d?？①]/.test(line)) flush();
+      const num = line.match(/^(\d{1,2})[.)](?!\d)\s*(.+)$/);
+      if (goalNo >= 0) {
+        if (num && Number(num[1]) === goalNo + 1 && !/[?？①]/.test(line) && !/^(?:①|정답)/.test(after(i)[0])) {
+          goalNo += 1;
+          if (out.objectives.length < MAX_OBJECTIVES) out.objectives.push(text(num[2], 160));
+          return;
+        }
+        goalNo = -1;
+      }
+      // 보기를 한 줄에 쓴 경우: '1) 부산 2) 서울 3) 대구'
+      const row = cur && cur.prompt && !cur.answer && (!cur.kind || cur.kind === 'row') && /^\(?[1-4][.)]/.test(line) && !/[①②③④]/.test(line) ? keyParts(line) : [];
+      if (row.length > 1 && row[0][0] === cur.choices.length + 1) {
+        cur.kind = 'row'; cur.choices.push(...row.map((p) => p[1]));
+        if (cur.choices.length > 4) { cur.choices.length = 4; cur.problem = FIVE; }
+        return;
+      }
+      // 번호 붙은 줄이 보기인지 새 문제인지: 다음 줄이 첫 보기이면 문제다. '3. …'은 앞의 빈 줄로 가른다.
+      const blank = i > 0 && !lines[i - 1].trim();
+      const isPrompt = num && cur && ((blank && !cur.gap && cur.choices.length > 1 && Number(num[1]) === cur.no + 1) || /①/.test(line) || choiceNext(i)
+        || (num[1] === '1' && !new RegExp(`^\\(?2\\${line[1]}`).test(after(i)[0]))); // 보기라면 다음 줄은 '2.'이다
       if (cur) {
+        if ((m = line.match(/^[[【(]\s*(?:정답|답)\s*[:：]?\s*([^\]】)]+)[\]】)]$/))) { setAnswer(m[1].trim(), n); return; } // '(정답: ②)'
         if ((m = line.match(/^(?:[[【(]\s*(?:정답|답)\s*[\]】)]\s*[:：]?|정답\s*(?:은|는)?\s*[:：]?|답\s*(?:은|는)?\s*[:：]|답(?=\s*[①②③④\d]))\s*(.+)$/))
-          && (/^[[【(]|^\S+\s*[:：]/.test(line) || isOX(m[1].split(/[\s(,.]/)[0]) || answerFrom(m[1], cur.choices.length ? cur.choices : ['', '', '', '']) >= 0)) { setAnswer(m[1].trim(), n); return; } // '정답을 고르세요'는 문제 글이다
+          && (/^[[【(]|^\S+\s*[:：]/.test(line) || isOX(m[1].split(/[\s(,.]/)[0]) || keyParts(m[1]).length > 1 || answerFrom(m[1], cur.choices.length ? cur.choices : ['', '', '', '']) >= 0)) { setAnswer(m[1].trim(), n); return; } // '정답을 고르세요'는 문제 글이다
         if ((m = line.match(/^(?:[[【(]\s*(?:해설|풀이|설명)\s*[\]】)]\s*[:：]?|(?:해설|풀이|설명)\s*(?:[:：]|$))\s*(.*)$/))) { cur.explanation = m[1]; lastExp = true; return; }
         if ((m = line.match(/^(?:[[【(]\s*힌트\s*[\]】)]\s*[:：]?|힌트\s*[:：])\s*(.+)$/))) { cur.hint = m[1]; return; }
         if ((m = line.match(/^(?:학습\s*)?목표\s*[:：]\s*(\d)$/))) { cur.goal = m[1]; return; }
         // 번호나 글자가 앞에 붙은 보기: 1부터 차례로 나올 때만 보기로 본다
         const mark = (m = line.match(/^\(?(\d{1,2})\)\s*(.+)$/)) ? 'paren' : (m = line.match(/^(\d{1,2})\.(?!\d)\s*(.+)$/)) ? 'dot' : (m = line.match(/^([A-Da-d])[.)]\s*(.+)$/)) ? 'letter' : '';
-        if (mark && cur.prompt && !(cur.answer && cur.choices.length) && (!cur.kind || cur.kind === mark)) {
+        if (mark && !isPrompt && cur.prompt && !(cur.answer && cur.choices.length) && (!cur.kind || cur.kind === mark)) {
           const at = mark === 'letter' ? 'ABCD'.indexOf(m[1].toUpperCase()) + 1 : Number(m[1]);
-          if (at === cur.choices.length + 1 && at <= 4) { cur.kind = mark; cur.choices.push(m[2].trim()); return; }
+          if (at === cur.choices.length + 1 && at <= 4) { cur.gap = blank && at > 1; cur.kind = mark; cur.choices.push(m[2].trim()); return; }
           if (at === 5 && cur.choices.length === 4 && cur.no !== 4) { cur.problem = FIVE; return; }
         }
       }
@@ -773,19 +903,35 @@
     });
     flush();
 
-    for (const [no, answer] of keys) {
-      const q = items.find((x) => x.no === no && !x.answer) || (items[no - 1] && !items[no - 1].no && !items[no - 1].answer ? items[no - 1] : null);
-      if (q) q.answer = answer;
+    // 같은 번호의 문항 수와 정답 수가 다르면 어느 문항의 정답인지 알 수 없다 — 비워 두고 알린다
+    // 번호가 1부터 다시 시작하면 앞의 것은 문항이 아니라 다른 목록일 수 있다 — 보기 없는 O/X는 더 헷갈린다
+    const restarts = items.some((x, i) => i > 0 && x.no && x.no <= items[i - 1].no);
+    for (const no of new Set(keys.map((k) => k[0]))) {
+      const given = keys.filter((k) => k[0] === no).map((k) => k[1]);
+      const same = items.some((x) => x.no) ? items.filter((x) => x.no === no) : items.slice(no - 1, no);
+      let open = same.filter((x) => !x.answer);
+      const full = open.filter((x) => x.choices.length); // 보기가 없으면 문항으로 잘못 읽은 제목이나 설명일 수 있다
+      if (open.length > given.length || (full.length && !given.some((a) => isOX(a.split(/[\s(,.:]/)[0])))) open = full;
+      const twice = same.some((x) => x.answer);
+      if (restarts && open.some((x) => !x.choices.length)) for (const q of open) q.problem = q.problem || UNSURE;
+      else if (!twice && open.length === given.length) open.forEach((q, i) => { q.answer = given[i]; });
+      else if (!twice && open.length === 1 && new Set(given.map((a) => answerFrom(a, open[0].choices))).size === 1) open[0].answer = given[0];
+      else for (const q of open) q.problem = q.problem || UNSURE;
+      // 문항 밑의 정답과 끝의 정답표가 서로 다르다
+      const at = (v) => answerFrom(v, same[0].choices.length ? same[0].choices : ['O', 'X']);
+      if (twice && same.length === 1 && given.some((v) => at(v) !== at(same[0].answer))) same[0].problem = same[0].problem || UNSURE;
     }
     for (const q of items) {
       if (!q.choices.length && isOX(q.answer.split(/[\s(,.:]/)[0])) q.choices = ['O', 'X'];
       if (!q.problem && manyAnswers(q.answer, q.choices)) q.problem = MANY;
+      // '정답: 3'이 3번 보기인지 보기 글 '3'인지 알 수 없으면 정하지 않는다 (표에서는 정답 칸이 따로 있어 번호다)
+      const a = flat(q.answer), nth = /^[1-4]$/.test(a) ? Number(a) - 1 : q.kind === 'letter' && /^[A-D]$/i.test(a) ? 'ABCD'.indexOf(a.toUpperCase()) : -1;
+      if (!q.problem && !q.row && nth >= 0 && nth < q.choices.length && q.choices.includes(a) && q.choices.indexOf(a) !== nth) q.problem = `정답 '${a}'만 보고는 몇 번 보기인지 알 수 없어요. 정답을 골라 주세요.`;
       const answerIndex = q.problem ? -1 : answerFrom(q.answer, q.choices);
       const v = normalizeQuestion({ ...q, answerIndex, objectiveIndex: /^\d$/.test(q.goal || '') ? Number(q.goal) - 1 : 0 }, MAX_OBJECTIVES);
-      const p = q.problem || questionProblem(v);
+      let p = q.problem || questionProblem(v);
+      if (!q.problem && q.answer && answerIndex < 0 && p === '정답을 골라 주세요') p = UNSURE;
       if (p) errs.push([q.line, `${q.line}번째 줄: ${p}`]);
-      // '정답: 3'이 번호인지 보기 글 '3'인지 헷갈릴 수 있으면 확인을 부탁한다
-      else if (!q.row && /^[1-4]$/.test(q.answer.trim()) && v.choices.includes(q.answer.trim()) && v.choices.indexOf(q.answer.trim()) !== answerIndex) errs.push([q.line, `${q.line}번째 줄: 정답을 확인해 주세요. ${q.answer.trim()}번 보기(${v.choices[answerIndex]})로 읽었어요.`]);
       if (v.prompt) out.questions.push(v);
     }
     out.errors = errs.sort((a, b) => a[0] - b[0]).map((e) => e[1]);

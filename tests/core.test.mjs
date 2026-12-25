@@ -173,10 +173,10 @@ test('paste: an answer number is the position, also when the choices are numbers
   const p = C.parsePaste('7 - 4는? | 1 | 2 | 4 | 3 | 4 | 설명\n가장 큰 수는? | 5 | 7 | 9 | 100 | 100 | x\n2+2는? | ① 3 | ② 4 | ③ 5 | ④ 6 | ② | x');
   assert.deepEqual(p.errors, []);
   assert.deepEqual(p.questions.map((q) => q.choices[q.answerIndex]), ['3', '100', '4']);
-  // 여러 줄 형식에서 '정답: 4'가 번호인지 글인지 헷갈리면 확인을 부탁한다
+  // 여러 줄 형식에서 '정답: 4'가 번호인지 글인지 헷갈리면 비워 두고 알린다
   const m = C.parsePaste('1. 7 - 3은?\n① 4 ② 2 ③ 1 ④ 3\n정답: 4\n\n2. 7 - 3은?\n① 4 ② 2 ③ 1 ④ 3\n정답: 1번');
-  assert.deepEqual(m.questions.map((q) => q.answerIndex), [3, 0]);
-  assert.equal(m.errors.length, 1); assert.match(m.errors[0], /1번째 줄: 정답을 확인해 주세요/);
+  assert.deepEqual(m.questions.map((q) => q.answerIndex), [-1, 0]);
+  assert.equal(m.errors.length, 1); assert.match(m.errors[0], /1번째 줄: .*정답을 골라 주세요/);
 });
 
 test('paste: an AI answer decorated with markdown is read', () => {
@@ -262,4 +262,79 @@ test('퀴즈가 끝나면 다시 고르던 문항은 한 번에 틀린 답으로
   assert.deepEqual([student.answered, student.correct, student.points], [1, 0, 0]);
   const fix = C.applyPractice({ quiz, sub, student, questionIndex: 0, choiceIndex: 0, day: 'd', rand: () => 0 });
   assert.equal(fix.response.repaired, true);
+});
+
+// ---------- 붙여넣기: 정답을 잘못 정하지 않는다 ----------
+const THREE = '1. 수도는?\n① 서울 ② 부산 ③ 대구 ④ 인천\n2. 가장 큰 섬은?\n① 독도 ② 제주도 ③ 거제도 ④ 강화도\n3. 세종이 만든 것은?\n① 거북선 ② 한글 ③ 측우대 ④ 첨성대\n';
+const keysOf = (p) => p.questions.map((q) => q.answerIndex);
+// 정답이 비어 있는 문항은 모두 그 문항의 줄 번호로 알려야 한다
+const flagged = (p, line) => p.errors.some((e) => e.startsWith(`${line}번째 줄:`));
+
+test('paste: an answer key written in words is matched to the choices of its own question', () => {
+  for (const key of ['정답\n1. 서울\n2. 제주도\n3. 한글', '## 정답\n\n1. 서울\n2. 제주도\n3. 한글', '정답\n1번: 서울\n2번: 제주도\n3번: 한글', '정답: 1. 서울 2. 제주도 3. 한글',
+    '정답 1. 서울, 2. 제주도, 3. 한글', '정답\n1. ① 서울\n2. ② 제주도\n3. ② 한글', '정답\n1-① 2-② 3-②', '정답: 1번 ①, 2번 ②, 3번 ②', '정답\n1. ① (한강이 흘러요)\n2. ②\n3. ②', '정답\n1.1 2.2 3.2']) {
+    const p = C.parsePaste(THREE + key);
+    assert.deepEqual([keysOf(p), p.errors], [[0, 1, 1], []], key);
+  }
+  const dec = C.parsePaste('1. 1.5+2는?\n① 3.5 ② 4\n2. 2+2는?\n① 3 ② 4\n3. 길이는?\n① 5 m ② 1 m\n정답\n1. 3.5\n2. ②\n3. 1 m');
+  assert.deepEqual([keysOf(dec), dec.errors], [[0, 1, 1], []], 'decimals and units are not choice numbers');
+});
+
+test('paste: a key that cannot be read for sure stays empty and is flagged', () => {
+  const none = C.parsePaste(`${THREE}정답\n1. 광주\n2. 울릉도\n3. 훈민정음`);
+  assert.deepEqual(keysOf(none), [-1, -1, -1]);
+  for (const line of [1, 3, 5]) assert.ok(flagged(none, line), `line ${line}`);
+  const one = (s) => C.parsePaste(`1. 큰 섬은?\n① 독도 ② 제주도 ③ 거제도\n${s}`);
+  for (const s of ['정답: ① 제주도', '정답: 1번 제주도', '정답: 1. 제주도', '정답\n1. 울릉도', '정답: 1. 울릉도', '정답: ②\n\n정답\n1. ③']) {
+    const p = one(s);
+    assert.equal(p.questions[0].answerIndex, -1, s); assert.ok(flagged(p, 1), s);
+  }
+  for (const s of ['정답: ② 제주도', '정답: 2번 (가장 커요)', '정답: 2. 제주도', '정답: 제주도', '정답\n2. 제주도', '정답: 1. ②', '정답: ②\n\n정답\n1. ②']) assert.deepEqual([keysOf(one(s)), one(s).errors], [[1], []], s);
+  const half = C.parsePaste('1. 무게는?\n① 5 kg ② 2 kg ③ 3.5 kg\n정답: 3.5킬로');
+  assert.equal(half.questions[0].answerIndex, -1); assert.ok(flagged(half, 1));
+  const extra = C.parsePaste(`${THREE}정답\n1. ①\n2. ②\n3. ②\n4. ③`);
+  assert.deepEqual(keysOf(extra), [0, 1, 1]); assert.match(extra.errors[0], /4번 정답에 맞는 문항을 찾지 못했어요/);
+});
+
+test('paste: an answer line under each question stays with that question', () => {
+  const p = C.parsePaste('1. 수도는?\n① 부산 ② 서울\n정답\n2. 서울\n\n2. 섬은?\n① 독도 ② 울산\n정답\n1. 독도\n\n3. 꽃은?\n① 돌 ② 장미\n정답\n②');
+  assert.deepEqual([keysOf(p), p.errors], [[1, 0, 1], []]);
+});
+
+test('paste: numbered learning goals never become questions or choices', () => {
+  const key = '정답\n1. ①\n2. ②\n3. ②';
+  for (const head of ['## 학습목표\n1. 수도를 안다.\n2. 섬을 안다.\n\n## 문제\n', '학습목표\n1. 수도를 안다.\n2. 섬을 안다.\n\n문제\n', '## 1. 학습 목표 (2개)\n1) 수도를 안다.\n2) 섬을 안다.\n## 2. 문제\n', '[학습목표]\n1. 수도를 안다.\n2. 섬을 안다.\n\n']) {
+    const p = C.parsePaste(head + THREE + key);
+    assert.deepEqual([keysOf(p), p.errors, p.objectives], [[0, 1, 1], [], ['수도를 안다.', '섬을 안다.']], head);
+    assert.deepEqual(p.questions.map((q) => [q.prompt, q.choices.length]), [['수도는?', 4], ['가장 큰 섬은?', 4], ['세종이 만든 것은?', 4]], head);
+  }
+  // 모르는 제목 아래의 목록은 문항으로 읽히더라도 진짜 문항을 망가뜨리지 않는다
+  const other = C.parsePaste(`## 오늘 이야기\n1. 물이 돈다.\n2. 비가 온다.\n\n## 퀴즈 풀기\n${THREE}${key}`);
+  assert.deepEqual(other.questions.slice(-3).map((q) => [q.prompt, q.choices.length, q.answerIndex]), [['수도는?', 4, 0], ['가장 큰 섬은?', 4, 1], ['세종이 만든 것은?', 4, 1]]);
+  const plain = C.parsePaste('문제 1\n수도는?\n1. 서울\n2. 부산\n정답: 1\n문제 2\n섬은?\n1) 울산 2) 독도\n정답: 2');
+  assert.deepEqual([keysOf(plain), plain.errors], [[0, 1], []]);
+});
+
+test('parsePaste: answers listed without numbers never give the last question a key, and leave nothing behind', () => {
+  const three = '1. 수도는?\n① 부산\n② 서울\n2. 섬은?\n① 독도\n② 제주도\n3. 글자는?\n① 한자\n② 한글\n';
+  for (const key of ['정답\n①\n②\n②', '정답\n1\n2\n2', '정답\n- ①\n- ②\n- ②', '정답\n① ②', '정답\n①, ②, ②', '정답: 1 2 2']) {
+    const r = C.parsePaste(three + key);
+    assert.deepEqual(r.questions.map((q) => [q.choices.length, q.answerIndex]), [[2, -1], [2, -1], [2, -1]], key);
+    assert.equal(r.errors.length, 3, key);
+  }
+  for (const key of ['정답: O X X', '정답\nO\nX\nX', '정답\nO X X']) {
+    const r = C.parsePaste('1. 해는 동쪽에서 뜬다\n2. 물은 위로 흐른다\n3. 고래는 물고기다\n' + key);
+    assert.deepEqual(r.questions.map((q) => [q.prompt, q.answerIndex]), [['해는 동쪽에서 뜬다', -1], ['물은 위로 흐른다', -1], ['고래는 물고기다', -1]], key);
+  }
+  // '3번 보기, 글은 4'는 답 목록이 아니다
+  assert.equal(C.parsePaste('1. 3+1은?\n1) 2\n2) 3\n3) 4\n정답: 3 4').questions[0].answerIndex, 2);
+});
+
+test('parsePaste: an answer in brackets is read and never stays in the question or the choices', () => {
+  const r = C.parsePaste('1. 섬은?\n① 독도\n② 제주도\n(정답: ②)\n2. 수도는? (정답: ②)\n① 부산\n② 서울\n3. 해는 동쪽에서 뜬다 (정답: O)');
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.questions.map((q) => [q.prompt, q.choices, q.answerIndex]), [
+    ['섬은?', ['독도', '제주도'], 1], ['수도는?', ['부산', '서울'], 1], ['해는 동쪽에서 뜬다', ['O', 'X'], 0]]);
+  const two = C.parsePaste('1. 섬은? (정답: ②)\n① 독도\n② 제주도\n정답: ①');
+  assert.deepEqual([two.questions[0].answerIndex, two.errors.length], [-1, 1], 'two different answers are left to the teacher');
 });

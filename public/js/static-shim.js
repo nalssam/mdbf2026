@@ -205,8 +205,18 @@
     if (studentNet && studentNet.id === rec.student.id) return studentNet.net.getLeaderboard();
     return Core.leaderboardFrom([Object.assign({}, rec.student, { online: true })]);
   }
+  // 다른 친구가 이 기기를 쓰는 동안 고쳐진 정답을 내 답안에도 반영한다
+  function catchUp(rec, r) {
+    const before = JSON.stringify(rec), id = rec.student.id;
+    for (const q of [r.quiz, r.shared, ...r.closed]) {
+      const sub = subOf(rec, q);
+      if (sub) Core.regrade(q, { [id]: sub }, { [id]: rec.student });
+    }
+    if (JSON.stringify(rec) !== before) { saveRecord(rec); studentChanged(rec, true); }
+  }
   function studentState(rec) {
     const r = readRoom(rec.code);
+    catchUp(rec, r);
     const active = activeQuiz(r);
     const sub = subOf(rec, active);
     // 진행 중인 퀴즈가 없으면 가장 최근에 끝난 퀴즈로 복습할 수 있게 한다
@@ -373,12 +383,13 @@
     const ids = Object.keys(rec.subs).sort((a, b) => n0(rec.subs[b].touched) - n0(rec.subs[a].touched)).slice(0, 3);
     const s = publicStudent(rec.student, true);
     if (!ids.length && !s.battlePoints) return null;
-    const subs = {};
+    const subs = {}, r = readRoom(rec.code);
     for (const q of ids) {
       const { answers, pending, startedAt, completedAt } = rec.subs[q];
-      subs[q] = { answers, pending, startedAt, completedAt };
+      const known = [r.quiz, r.shared, ...r.closed].find((x) => x && x.id === q);
+      subs[q] = { answers, pending, startedAt, completedAt, editedAt: n0(known && known.editedAt) }; // 어느 정답으로 채점했는지
     }
-    return { student: s, subs, rev: n0(readRoom(rec.code).rev) };
+    return { student: s, subs, rev: n0(r.rev) };
   }
   // 교사가 바꾼 교실 상태를 이 기기에 저장한다 (false = 저장 실패)
   function onRoomChange(id, code, kind, room, data, deleted) {
@@ -602,7 +613,8 @@
   const launchIdOf = (quiz) => `${quiz.id}:${quiz.launchedAt}`;
   const liveOf = (cls) => (has(cls.quizzes, cls.activeQuizId) && cls.quizzes[cls.activeQuizId].status === 'live' ? cls.quizzes[cls.activeQuizId] : null);
   // 학생 기기로 보내는 퀴즈 — 채점은 학생 기기가 하므로 정답도 함께 간다
-  const wireQuiz = ({ id, title, summary, objectives, questions, timeLimitSec }) => ({ id, title, summary, objectives, questions, timeLimitSec });
+  // editedAt: 언제 고친 퀴즈인지 — 예전 사본이 고친 정답을 되돌리지 않게 한다
+  const wireQuiz = ({ id, title, summary, objectives, questions, timeLimitSec, editedAt }) => ({ id, title, summary, objectives, questions, timeLimitSec, editedAt: n0(editedAt) });
   // lasting: 새로 만들거나 고친 것은 창을 닫아도 남아야 한다. 수업 진행(시작·종료·답안)은 이 탭에라도 저장해 이어 간다.
   function saveOrFail(cls, lasting) {
     if (!(lasting ? store.setLasting(storeKey(cls.id), cls) : saveClass(cls))) throw httpError(507, '이 컴퓨터의 저장 공간이 가득 찼어요. [백업 저장]을 한 뒤 쓰지 않는 학급을 지워 주세요.');
@@ -674,7 +686,7 @@
     const started = Object.values(subs).some(hasWork);
     const problem = Core.editProblem(quiz, v.quiz, started);
     if (problem) throw httpError(409, problem);
-    Object.assign(quiz, v.quiz, { reviewedAt: Date.now() });
+    Object.assign(quiz, v.quiz, { reviewedAt: Date.now(), editedAt: Math.max(Date.now(), n0(quiz.editedAt) + 1) });
     const regraded = started ? Core.regrade(quiz, subs, cls.students) : 0;
     // 아직 시작하지 않은 초안의 내용은 학생에게 보내지 않는다
     if (quiz.status !== 'draft') bump(cls);
@@ -868,17 +880,29 @@
       const subs = cls.submissions[quizId];
       const sub = Core.ensureSubmission(has(subs, id) ? subs[id] : Core.newSubmission(n0(raw.startedAt) || undefined));
       const fresh = [];
-      let stale = false; // 학생 기기의 채점이 다르다 — 정답을 고칠 때 꺼져 있었다
+      // 고친 시각이 없는 예전 기록은 확인한 시각으로 견준다
+      const older = n0(raw.editedAt) < (n0(quiz.editedAt) || n0(quiz.reviewedAt)); // 학생 기기의 퀴즈가 고치기 전 것이다
+      const newer = n0(raw.editedAt) > n0(quiz.editedAt); // 다른 컴퓨터에서 고친 정답으로 이미 채점했다
+      let stale = false; // 그래서 채점도 다르다 — 정답을 고칠 때 꺼져 있었다
       quiz.questions.forEach((q, qi) => {
         const a = raw.answers && raw.answers[qi], mine = sub.answers[qi];
         const okChoice = (c) => Number.isInteger(c) && c >= 0 && c < q.choices.length;
         if (a && mine) {
-          if (Boolean(a.correct) !== mine.correct) stale = true;
+          if (older && (Boolean(a.correct) !== mine.correct || Boolean(a.firstCorrect) !== mine.firstCorrect)) stale = true;
+          else if (newer && a.choiceIndex === mine.choiceIndex) {
+            // 학생의 합계(st)에는 이미 들어 있다. 답안 표시만 맞춰 두어야 나중에 다시 채점해도 두 번 더하지 않는다.
+            const more = Math.max(0, Math.min(cap(a.points), Core.POINTS.first) - mine.points);
+            if (more || Boolean(a.correct) !== mine.correct || Boolean(a.firstCorrect) !== mine.firstCorrect) {
+              Object.assign(mine, { correct: Boolean(a.correct), firstCorrect: Boolean(a.firstCorrect), points: mine.points + more });
+              sub.score += more; changed = true;
+            }
+          }
           if (a.repaired && !mine.repaired && !mine.correct) { mine.repaired = true; fresh.push([qi, { done: true, correct: true, repaired: true, points: Core.POINTS.repair, timeMs: 0 }]); }
         } else if (a && okChoice(a.choiceIndex)) {
           const first = okChoice(a.firstChoice) ? a.firstChoice : a.choiceIndex;
           const firstCorrect = first === q.answerIndex;
           const correct = firstCorrect || a.choiceIndex === q.answerIndex;
+          if (older && (Boolean(a.correct) !== correct || Boolean(a.firstCorrect) !== firstCorrect)) stale = true;
           // 정답이 바뀐 뒤에도 이미 받은 포인트는 줄이지 않는다
           const points = Math.max(firstCorrect ? Core.POINTS.first : correct ? Core.POINTS.second : 0, Math.min(cap(a.points), Core.POINTS.first));
           sub.answers[qi] = { choiceIndex: a.choiceIndex, correct, points, timeMs: Math.min(cap(a.timeMs), 600000), at: n0(a.at) || Date.now(), tries: a.tries === 2 ? 2 : 1, firstChoice: first, firstCorrect, repaired: Boolean(a.repaired) && !correct };
@@ -912,7 +936,12 @@
     const qid = p.quiz && String(p.quiz.id || '');
     const live = event === 'quiz:launched' || event === 'quiz:sync';
     if (v && v.ok && /^[\w:.-]{1,60}$/.test(qid) && !/^(__proto__|constructor|prototype)$/.test(qid)) {
-      const quiz = has(cls.quizzes, qid) ? Object.assign(cls.quizzes[qid], v.quiz) : (cls.quizzes[qid] = newQuizRecord(v.quiz, { id: qid }));
+      const quiz = has(cls.quizzes, qid) ? cls.quizzes[qid] : (cls.quizzes[qid] = newQuizRecord(v.quiz, { id: qid }));
+      // 저쪽이 더 예전 것이면 이 컴퓨터에서 고친 내용을 지킨다. 새 정답을 받으면 답안도 다시 채점한다.
+      if (n0(p.quiz.editedAt) >= n0(quiz.editedAt)) {
+        Object.assign(quiz, v.quiz, { editedAt: n0(p.quiz.editedAt) });
+        Core.regrade(quiz, submissionsOf(cls, qid), {}); // 합계는 학생 기기가 알려 준다 — 여기서 더하면 두 번 센다
+      }
       if (live) {
         const before = liveOf(cls);
         if (before && before.id !== qid) closeQuiz(cls, before);
@@ -1014,7 +1043,7 @@
       cls.quizzes[id] = newQuizRecord(Core.validateQuiz(q).quiz, {
         id, status: ['draft', 'live', 'closed'].includes(q.status) ? q.status : 'draft',
         engine: ['claude', 'heuristic', 'teacher'].includes(q.engine) ? q.engine : 'teacher', source: ['ai', 'auto', 'teacher'].includes(q.source) ? q.source : 'teacher',
-        reviewedAt: time(q.reviewedAt), sourceTitle: str(q.sourceTitle, 80), sourceKind: str(q.sourceKind, 20),
+        reviewedAt: time(q.reviewedAt), editedAt: n0(q.editedAt), sourceTitle: str(q.sourceTitle, 80), sourceKind: str(q.sourceKind, 20),
         createdAt: n0(q.createdAt), launchedAt: time(q.launchedAt), closedAt: time(q.closedAt), round: Math.max(1, Math.floor(n0(q.round))),
       });
       if (okId(q.originId)) cls.quizzes[id].originId = q.originId;

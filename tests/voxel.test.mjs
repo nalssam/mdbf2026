@@ -3,6 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import * as THREE from 'three';
+import { createModelBatch } from '../public/js/game/voxel-batch.js';
 import * as VOX from '../public/js/game/voxel.js';
 import { createVoxelStore, buildTiles, PATTERNS, DECOR, TILE, SUN_DIR } from '../public/js/game/terrain.js';
 import { BLOCK_TYPES, MAP_DEFS } from '../public/js/game/engine.js';
@@ -173,6 +175,7 @@ test('decor: drawn only on a covered floor with a free cell, never solid', () =>
   s.set(2, 0, 2, s.idOf.grass);
   s.addDecor(2, 1, 2, 'flowerR');
   assert.equal(i(), DECOR.flowerR.length * 5);
+  for (let ci = 0; ci < s.chunkCount; ci++) { const m = s.meshChunk(ci).lit; if (m) assert.equal(m.decorFrom, m.faces, 'decor quads come last'); }
   assert.ok(!s.isSolid(2, 1, 2));
   s.set(2, 1, 2, s.idOf.stone); assert.equal(i(), 0, 'covered by a block');
   s.set(2, 1, 2, 0); s.set(2, 0, 2, 0); assert.equal(i(), 0, 'floor was dug away');
@@ -191,4 +194,27 @@ test('backdrop: every map has its own skyline, clouds and landmark; small and re
     heroes.add(map.hero); shapes.add(map.skyline);
   }
   assert.equal(heroes.size, 6); assert.equal(shapes.size, 6);
+});
+
+test('batch: only models in front of the camera are sent, packed from slot 0 with their own colours', () => {
+  const scene = new THREE.Scene(), batch = createModelBatch(scene, { cullDistance: 50 });
+  const camera = new THREE.PerspectiveCamera(70, 2, 0.1, 200); // -Z를 본다
+  const make = (z, kind = 5) => { const m = batch.add(VOX.buildZombie(kind)); m.node.position.z = z; scene.add(m.node); return m; };
+  const behind = make(8, 1), ahead = make(-8), far = make(-60, 2);
+  const boxes = scene.children.find((o) => o.name === 'voxel-batch' && o.geometry.type === 'BoxGeometry');
+  const draw = () => { scene.updateMatrixWorld(true); camera.updateMatrixWorld(true); batch.update(camera); };
+  const parts = (inst) => inst.slots.filter((s) => s.layer.mesh === boxes);
+  const shows = (inst) => {
+    assert.equal(boxes.count, parts(inst).length);
+    parts(inst).forEach((s, i) => { const c = new THREE.Color(s.color); assert.ok(Math.abs(boxes.instanceColor.getX(i) - c.r) < 1e-6 && Math.abs(boxes.instanceColor.getZ(i) - c.b) < 1e-6, 'colour ' + i); });
+  };
+  draw(); shows(ahead);
+  camera.rotation.y = Math.PI; draw(); shows(behind);
+  camera.rotation.y = 0; batch.setTint(ahead, 0xffffff, 1); draw();
+  assert.equal(boxes.instanceColor.getY(0), 1, 'tint reaches the packed buffer');
+  batch.setTint(ahead, null); draw(); shows(ahead);
+  far.node.position.z = -30; ahead.node.visible = false; draw(); shows(far);
+  batch.remove(far); draw(); assert.equal(boxes.count, 0); assert.equal(boxes.visible, false);
+  const fresh = make(-8, 3); draw(); shows(fresh); // 반납한 자리를 다시 써도 새 색이다
+  batch.dispose();
 });

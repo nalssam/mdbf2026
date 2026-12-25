@@ -550,7 +550,8 @@
       id: null, title: pasted.title || '새 퀴즈', objectives: pasted.objectives.length ? pasted.objectives : [''],
       questions: pasted.questions, status: 'draft', source: make === 'ask' ? 'ai' : 'teacher',
     });
-    if (pasted.errors.length) showProblems(Core.validateQuiz(payload()).errors);
+    const bad = Core.validateQuiz(payload()).errors; // 붙여넣은 글에 모르는 줄만 있었으면 고칠 문항은 없다
+    if (bad.length) showProblems(bad);
   });
 
   // 메모장에서 저장한 옛 한글 파일(EUC-KR)도 읽는다
@@ -938,7 +939,9 @@
         title: '고친 내용이 아직 저장되지 않았어요', html: '<p>저장하지 않고 시작하면 학생은 고치기 전 문제를 풀어요.</p>',
         buttons: [{ label: '저장하고 시작', value: 'save', cls: 'gold' }, { label: '저장 안 하고 시작', value: 'skip' }, { label: '취소', value: '' }],
       });
-      if (!r || (r === 'save' && !(await saveQuiz()))) return;
+      if (!r) return;
+      // 고칠 곳이 있으면 그 문항이 보여야 하므로 편집 화면을 먼저 연다
+      if (r === 'save') { showStep(2); if (!(await saveQuiz())) return; }
       q = quizById(id);
       if (!q) return;
     }

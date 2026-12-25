@@ -284,6 +284,52 @@ function makeTextSprite(text, { size = 26, color = '#fff', bg = 'rgba(0,0,0,0.45
   return sprite;
 }
 
+// ---------- 자동 화질 ----------
+// 화면이 몇 초 내내 느리면 한 단계씩 낮춘다: 해상도 배율 1.5 → 1.25 → 1 → (아주 느릴 때만) 0.8, 보이는 거리는 맨 나중.
+// 한참 가벼우면 한 단계 올린다. 올릴 때마다 기다리는 시간을 두 배로 늘리고 다섯 번까지만 — 오르내리며 깜빡이지 않게. 한 번의 긴 멈춤·가려진 탭·불러오는 중은 세지 않는다.
+// feed(프레임 간격 ms) → 바뀌었으면 {ratio, short}, 아니면 null
+export const QUALITY = { slow: 36, verySlow: 55, fast: 21, window: 2000, minFrames: 8, slowWindows: 2, fastWindows: 6, maxRaises: 5, gap: 1000, warmup: 6000, settle: 1000 };
+export function createQuality(top) {
+  const Q = QUALITY, ratios = [top, ...[1.25, 1].filter((r) => r < top - 0.01)];
+  if (top > 0.8) ratios.push(0.8);
+  let at = 0, short = false, raises = 0;
+  let wait = Q.warmup, times = [], sum = 0, slowN = 0, fastN = 0;
+  const clear = () => { times = []; sum = 0; };
+  const restart = (ms) => { clear(); slowN = fastN = 0; wait = Math.max(wait, ms); };
+  const now = () => ({ ratio: ratios[at], short });
+  function lower(avg) {
+    const next = ratios[at + 1], tiny = next === 0.8 && top > 0.8;
+    if (next !== undefined && (!tiny || avg > Q.verySlow)) at++;
+    else if (!short) short = true;
+    else return null;
+    restart(Q.settle);
+    return now();
+  }
+  function raise() {
+    raises++;
+    if (short) short = false; else at--;
+    restart(Q.settle);
+    return now();
+  }
+  function feed(ms) {
+    if (!(ms > 0)) return null;
+    if (ms > Q.gap) { restart(Q.settle); return null; } // 탭이 가려졌거나 기기가 잠깐 멈췄다
+    if (wait > 0) { wait -= ms; return null; }
+    times.push(ms); sum += ms;
+    if (sum < Q.window || times.length < Q.minFrames) return null;
+    // 가장 긴 1할은 빼고 평균을 낸다 — 가끔 걸리는 긴 프레임 때문에 낮추지 않는다
+    const n = times.length - Math.ceil(times.length * 0.1);
+    const avg = times.sort((a, b) => a - b).slice(0, n).reduce((a, b) => a + b, 0) / n;
+    clear();
+    slowN = avg > Q.slow ? slowN + 1 : 0;
+    fastN = avg < Q.fast ? fastN + 1 : 0;
+    if (slowN >= Q.slowWindows) { slowN = 0; return lower(avg); }
+    if (fastN >= Q.fastWindows * 2 ** raises && raises < Q.maxRaises && (at > 0 || short)) return raise();
+    return null;
+  }
+  return { feed, restart: () => restart(Q.settle), now };
+}
+
 // ---------- 캐릭터 (복셀 토이 캐릭터 — 부품은 배치 렌더러가 그린다) ----------
 // 반환 그룹: position = 발 위치, rotation.y = 바라보는 방향(+Z가 정면)
 function buildCharacter(batch, avatarKey, name) {
@@ -320,7 +366,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   const map = MAP_DEFS[mapId];
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  const quality = createQuality(Math.min(devicePixelRatio || 1, 1.5));
+  renderer.setPixelRatio(quality.now().ratio);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping; // 모델 재질에만 적용(지형·무광 재질은 toneMapped=false)
   renderer.toneMappingExposure = 0.9;
@@ -1065,7 +1112,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
     for (let i = 1; i < layout.pts.length; i++) { // 발판 사이로 뛰는 길
       const a = layout.pts[i - 1], b = layout.pts[i];
-      for (const f of [1 / 3, 2 / 3]) for (let k = 1; k <= 3; k++) at(Math.round(a.x + (b.x - a.x) * f), a.y + k, Math.round(a.z + (b.z - a.z) * f), 1);
+      for (const f of [1 / 3, 2 / 3]) for (let k = 1; k <= 5; k++) at(Math.round(a.x + (b.x - a.x) * f), a.y + k, Math.round(a.z + (b.z - a.z) * f), 1);
     }
     return cost;
   }
@@ -1084,6 +1131,14 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   function stampCourses() {
     for (const def of courseDefs) {
       for (const [x, y, z] of def.cells) for (let k = 1; k <= 3; k++) setBlock(x, y + k, z, undefined);
+      // 뛰는 길 둘레의 잎·선인장도 치운다 — 머리는 발판 위 4칸 남짓까지 올라간다 (집에 쓰인 재료는 건드리지 않는다)
+      for (let i = 1; i < def.pts.length; i++) {
+        const a = def.pts[i - 1], b = def.pts[i];
+        for (let s = 0; s <= 6; s++) for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (let k = 1; k <= 5; k++) {
+          const x = Math.round(a.x + (b.x - a.x) * s / 6) + dx, z = Math.round(a.z + (b.z - a.z) * s / 6) + dz;
+          if (/^(leaf|cactus|char$)/.test(typeAt(x, a.y + k, z) || '')) setBlock(x, a.y + k, z, undefined);
+        }
+      }
       for (const [x, y, z] of def.cells) setBlock(x, y, z, 'plank');
     }
   }
@@ -1158,35 +1213,56 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
 
   // ---------- 지형 렌더링: 청크 메시 (보이는 면만, 정점색) ----------
   // 무늬 판은 배열 텍스처 1장(층 = 재료·면) — 좌표는 셰이더가 블록 위치에서 바로 구해 정점 자료가 늘지 않는다
-  const tileTex = new THREE.DataArrayTexture(store.tiles.data, store.tiles.size, store.tiles.size, store.tiles.layers);
-  tileTex.format = THREE.RGBAFormat; tileTex.type = THREE.UnsignedByteType; tileTex.colorSpace = THREE.SRGBColorSpace;
+  // 색은 제곱근으로 줄여 담는다: 셰이더에서 한 번 곱하면 되돌아와, 색 변환이 있는 텍스처보다 읽기가 가볍다
+  const packTiles = (src) => {
+    const lin = new Uint8Array(256), c = new THREE.Color();
+    for (let i = 0; i < 256; i++) lin[i] = Math.round(Math.sqrt(c.setRGB(i / 255, 0, 0, THREE.SRGBColorSpace).r) * 255);
+    return src.map((v, i) => (i % 4 === 3 ? v : lin[v]));
+  };
+  const tileTex = new THREE.DataArrayTexture(packTiles(store.tiles.data), store.tiles.size, store.tiles.size, store.tiles.layers);
+  tileTex.format = THREE.RGBAFormat; tileTex.type = THREE.UnsignedByteType; tileTex.colorSpace = THREE.NoColorSpace;
   tileTex.wrapS = tileTex.wrapT = THREE.RepeatWrapping;
   tileTex.magFilter = THREE.NearestFilter; tileTex.minFilter = THREE.LinearMipmapNearestFilter; tileTex.generateMipmaps = true;
-  tileTex.anisotropy = Math.min(2, renderer.capabilities.getMaxAnisotropy());
   tileTex.needsUpdate = true;
   const flow = { value: 0 }; // 물·용암이 흐른 시간
-  function useTiles(mat) {
-    mat.onBeforeCompile = (sh) => {
-      sh.uniforms.uTiles = { value: tileTex }; sh.uniforms.uFlow = flow;
-      sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', `#include <common>
-          attribute vec4 tile; uniform float uFlow; varying vec2 vTile; flat varying float vLayer; flat varying float vGlow;`)
-        .replace('#include <begin_vertex>', `#include <begin_vertex>
-          vTile = (abs(normal.y) > 0.5 ? position.xz : abs(normal.x) > 0.5 ? position.zy : position.xy) + 0.5;
-          vTile.y += tile.y > 1.5 ? uFlow * 6.0 : tile.y * uFlow;
-          vLayer = tile.x; vGlow = tile.z;`);
-      sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', `#include <common>
-          uniform sampler2DArray uTiles; varying vec2 vTile; flat varying float vLayer; flat varying float vGlow;`)
-        .replace('#include <color_fragment>', `#include <color_fragment>
-          diffuseColor.rgb *= texture(uTiles, vec3(vTile, vLayer)).rgb;`)
-        .replace('#include <opaque_fragment>', `outgoingLight = mix(outgoingLight, diffuseColor.rgb, vGlow); // 용암·등불은 밤에도 밝다
-          #include <opaque_fragment>`);
-    };
-    return mat;
+  // 지형 재질: 톤매핑 밖의 램버트. 면이 모두 납작해 빛은 꼭짓점에서 계산해도 똑같다 → 화면의 점마다 할 일은 무늬 한 번 읽기·안개뿐
+  // 바탕색 #e0e8f5가 따뜻한 조명을 상쇄해 햇빛 받는 윗면이 선언한 색으로 보인다
+  const terrainMat = new THREE.ShaderMaterial({
+    vertexColors: true, fog: true, toneMapped: false,
+    uniforms: {
+      fogColor: { value: new THREE.Color() }, fogNear: { value: 1 }, fogFar: { value: 2 },
+      uTiles: { value: tileTex }, uFlow: flow, uBase: { value: new THREE.Color(0xe0e8f5).multiplyScalar(TONE_MAX) },
+      uSunDir: { value: sunDir }, uSun: { value: new THREE.Color() }, uSky: { value: new THREE.Color() }, uGround: { value: new THREE.Color() },
+    },
+    vertexShader: `attribute vec4 tile; uniform float uFlow; uniform vec3 uBase, uSunDir, uSun, uSky, uGround;
+      varying vec2 vTile; varying vec3 vLight; varying float vDepth; flat varying float vLayer;
+      void main() {
+        vTile = (abs(normal.y) > 0.5 ? position.xz : abs(normal.x) > 0.5 ? position.zy : position.xy) + 0.5;
+        vTile.y += tile.y > 1.5 ? uFlow * 6.0 : tile.y * uFlow;
+        vLayer = tile.x;
+        vec3 light = mix(uGround, uSky, 0.5 * normal.y + 0.5) + uSun * max(dot(normal, uSunDir), 0.0);
+        vLight = uBase * color.rgb * mix(light, vec3(1.0), tile.z); // 용암·등불(tile.z=1)은 밤에도 밝다
+        vec4 p = viewMatrix * vec4(position, 1.0);
+        vDepth = -p.z;
+        gl_Position = projectionMatrix * p;
+      }`,
+    // 화면용 색 변환(sRGB)은 pow 대신 제곱근 세 번으로 어림한다 (차이 0.3/255 미만)
+    fragmentShader: `precision highp sampler2DArray; uniform sampler2DArray uTiles; uniform vec3 fogColor; uniform float fogNear, fogFar;
+      varying vec2 vTile; varying vec3 vLight; varying float vDepth; flat varying float vLayer;
+      void main() {
+        vec3 t = texture(uTiles, vec3(vTile, vLayer)).rgb, c = t * t * vLight;
+        vec3 a = sqrt(c), b = sqrt(a);
+        c = 0.662002687 * a + 0.684122060 * b - 0.323583601 * sqrt(b) - 0.0225411470 * c;
+        gl_FragColor = vec4(mix(c, fogColor, smoothstep(fogNear, fogFar, vDepth)), 1.0);
+      }`,
+  });
+  function updateTerrainLight() {
+    const u = terrainMat.uniforms;
+    u.uSun.value.copy(sun.color).multiplyScalar(sun.intensity / Math.PI);
+    u.uSky.value.copy(hemi.color).multiplyScalar(hemi.intensity / Math.PI);
+    u.uGround.value.copy(hemi.groundColor).multiplyScalar(hemi.intensity / Math.PI);
   }
-  // 빛 받는 지형 재질: 톤매핑 밖의 램버트 — 바탕색 #e0e8f5가 따뜻한 조명을 상쇄해 햇빛 받는 윗면이 선언한 색으로 보인다
-  const terrainMat = useTiles(new THREE.MeshLambertMaterial({ color: new THREE.Color(0xe0e8f5).multiplyScalar(TONE_MAX), vertexColors: true, toneMapped: false }));
+  updateTerrainLight();
   const chunkMeshes = new Array(store.chunkCount).fill(null);
   function rebuildChunk(ci) {
     const d = store.meshChunk(ci).lit;
@@ -1202,6 +1278,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     geo.setAttribute('tile', new THREE.BufferAttribute(d.tile, 4));
     geo.setIndex(new THREE.BufferAttribute(d.index, 1));
     geo.computeBoundingSphere();
+    geo.userData = { all: d.index.length, solid: d.decorFrom * 6 };
     if (m) { m.geometry.dispose(); m.geometry = geo; return; }
     m = chunkMeshes[ci] = new THREE.Mesh(geo, terrainMat);
     m.matrixAutoUpdate = false;
@@ -1219,6 +1296,28 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
   store.markAllDirty();
   flushDirty();
+  // 청크 그리는 순서: 가까운 것부터 — 뒤에 가려진 점을 다시 칠하지 않는다. 먼 청크의 풀·꽃은 점처럼 작아 뺀다
+  const DECOR_FAR = 46;
+  let shortView = false; // 자동 화질의 마지막 단계: 보이는 거리를 줄인다
+  function arrangeChunks() {
+    const half = store.chunk / 2, cp = camera.position, far = shortView ? scene.fog.far : Infinity, decorFar = shortView ? 12 : DECOR_FAR;
+    for (let ci = 0; ci < chunkMeshes.length; ci++) {
+      const m = chunkMeshes[ci];
+      if (!m) continue;
+      const x = Math.floor(ci / store.NCZ) * store.chunk - WORLD_R + half, z = (ci % store.NCZ) * store.chunk - WORLD_R + half;
+      const d = Math.hypot(Math.max(0, Math.abs(cp.x - x) - half), Math.max(0, Math.abs(cp.z - z) - half));
+      m.renderOrder = -2 + d * 0.004;
+      m.visible = d < far;
+      m.geometry.setDrawRange(0, d < decorFar ? m.geometry.userData.all : m.geometry.userData.solid);
+    }
+  }
+  function applyQuality(q) {
+    renderer.setPixelRatio(q.ratio);
+    shortView = q.short;
+    const k = shortView ? 0.62 : 1;
+    scene.fog.near = map.fog[0] * k; scene.fog.far = map.fog[1] * k;
+    batch.setCullDistance(shortView ? 80 : 140);
+  }
 
   // ---------- 월드 조작 ----------
   const listeners = {
@@ -2505,6 +2604,22 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
   // 먼 쪽 포털은 상징물 앞 길가에 세운다 (건물 속이나 화산 꼭대기가 아니라)
   const farPortal = (c) => (c.x === 0 ? [7, Math.sign(c.z) * 31] : [Math.sign(c.x) * 31, 5]);
+  // 처음 자리에서 가장 가까운 "사방이 트인 맨땅" — 지붕·나무 위에 서면 걸어서 못 들어간다.
+  // 처음 만들어진 땅(baseTop)만 보고 정해진 순서로 찾아 모든 기기에서 같은 자리가 나온다
+  function openGround(x0, z0) {
+    const bare = (x, z) => {
+      const k = (x + WORLD_R) * GN + (z + WORLD_R), d = BLOCK_TYPES[store.names[baseSurf[k]]];
+      return baseTop[k] === hillAt(x, z) && d && !d.swim && !d.hazard;
+    };
+    for (let r = 0; r <= 14; r++) for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
+      if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+      const x = clampW(x0 + dx), z = clampW(z0 + dz);
+      let ok = !treasureGroup.children.some((t) => Math.hypot(t.position.x - x, t.position.z - z) < 2.5);
+      for (let i = -1; i <= 1 && ok; i++) for (let j = -1; j <= 1 && ok; j++) ok = bare(x + i, z + j);
+      if (ok) return [x, z];
+    }
+    return [x0, z0];
+  }
   function seedPortals() {
     const pi = Math.max(0, map.zones.indexOf('plaza'));
     const farIdx = [1, 2, 3, 4].filter((i) => i !== pi).slice(0, 2);
@@ -2512,11 +2627,19 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const offsets = [[9, -9], [-9, 9]];
     farIdx.forEach((fi, k) => {
       const pc = ZONE_CENTERS[pi], fc = ZONE_CENTERS[fi];
-      const a = makePortalEnd(clampW(pc.x + offsets[k][0]), clampW(pc.z + offsets[k][1]), colors[k]);
-      const b = makePortalEnd(...farPortal(fc), colors[k]);
+      const a = makePortalEnd(...openGround(clampW(pc.x + offsets[k][0]), clampW(pc.z + offsets[k][1])), colors[k]);
+      const b = makePortalEnd(...openGround(...farPortal(fc)), colors[k]);
       a.other = b; b.other = a;
       portals.push(a, b);
     });
+  }
+  // 도착 자리: 포털 옆의 같은 높이 땅 (지붕이나 나무 위, 물·용암에는 내려놓지 않는다)
+  function besidePortal(o) {
+    for (const [dx, dz] of [[2, 2], [2, -2], [-2, 2], [-2, -2], [2, 0], [0, 2], [-2, 0], [0, -2], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const x = clampW(o.x + dx), z = clampW(o.z + dz), y = topY(x, z);
+      if (solid(x, y, z) && Math.abs(y + 0.5 - o.y) <= 1) return [x, z];
+    }
+    return [clampW(o.x + 1), clampW(o.z + 1)];
   }
   function updatePortals(dt) {
     const now = performance.now();
@@ -2530,7 +2653,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
         if (p.standT >= 1) {
           // 1초 서 있으면 상대 포털 옆으로 텔레포트
           const o = p.other;
-          const lx = clampW(Math.round(o.x + 2)), lz = clampW(Math.round(o.z + 2));
+          const [lx, lz] = besidePortal(o);
           burst(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), p.color, 20);
           player.pos.set(lx, topY(lx, lz) + 0.52, lz);
           player.vel.set(0, 0, 0);
@@ -2658,6 +2781,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const bright = 0.5 + 0.5 * Math.cos(getTimeOfDay() * Math.PI * 2); // 1=낮, 0=밤 (sin 보간)
     hemi.intensity = HEMI_DAY * (0.24 + 0.76 * bright);
     sun.intensity = SUN_DAY * (0.09 + 0.91 * bright);
+    updateTerrainLight();
     cloudMat.color.copy(cloudNight).lerp(cloudDay, bright); // 무광 구름도 밤에는 어둡게
     bgColor.copy(nightColor).lerp(dayColor, bright);
     topColor.copy(nightTop).lerp(dayTop, bright);
@@ -2749,21 +2873,22 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       need: Math.ceil(1.9 * t.scale), // 서 있을 때 필요한 머리 위 빈칸 수
       steer: { x: 0, z: 0, home: null, aggro: 0, side: Math.random() < 0.5 ? -1 : 1, mode: 'walk', modeT: 0, dirX: 0, dirZ: 1 },
       gy: 0, detourT: 0, detourSide: Math.random() < 0.5 ? -1 : 1, detourN: 0, freeT: 0, noChargeUntil: 0,
-      corner: Math.floor(Math.random() * 4), stuckT: 0, alert: false, returning: false, ring: null,
+      corner: Math.floor(Math.random() * 4), stuckT: 0, alert: false, returning: false, ring: null, path: null, pathT: 0,
     };
     return g;
   }
 
   // 좀비 이동/추적 규칙 상수
-  const CLIMB_STEP = 1.05;       // 좀비가 한 번에 오를 수 있는 최대 높이(블록) — 벽/탑은 못 오름
+  const CLIMB_MAX = 1;           // 좀비는 자연 땅보다 이만큼만 높이 오른다 — 피라미드·계단도 못 올라간다 (내려오는 것은 언제나 된다)
+  const HIGH_PLACE = 3;          // 자연 땅보다 이만큼 높은 곳에 선 학생은 쫓지도 물지도 않는다
   const HIGH_UNREACHABLE = 2.6;  // 플레이어가 좀비보다 이보다 높이 있으면 추적 불가(탑·비행)
   // 수준별 세력권(감지) 기본 반경 — 강하고 큰 좀비일수록 넓게 감시
   const AGGRO_BASE = { 1: 24, 2: 20, 3: 17, 4: 14, 5: 12 };
 
   // 좀비가 설 수 있는 바닥: y보다 1칸 위 ~ 3칸 아래에서 머리 위가 비어 있는 첫 블록. 없으면 null.
   // (칸의 맨 위 블록을 쓰지 않으므로 지붕·다리 밑을 지나가고, 지붕 위로 순간이동하지 않는다)
-  function groundNear(x, z, y, need) {
-    for (let by = y + 1; by >= y - 3; by--) {
+  function groundNear(x, z, y, need, down = 3) {
+    for (let by = y + 1; by >= y - down; by--) {
       if (!solid(x, by, z)) continue;
       let clear = true;
       for (let k = by + 1; k <= Math.max(by, y) + need && clear; k++) clear = !solid(x, k, z);
@@ -2831,6 +2956,16 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     return z2;
   }
 
+  // 학생이 높은 곳에 서 있는가. 뛰는 동안에는 마지막에 디딘 곳으로 보고, 내려오면 바로 풀린다
+  let playerHigh = false;
+  function updatePlayerHigh() {
+    const p = player.pos, e = PLAYER.HX;
+    let ground = Infinity;
+    for (const dx of [-e, e]) for (const dz of [-e, e]) ground = Math.min(ground, hillAt(Math.round(p.x + dx), Math.round(p.z + dz)));
+    const lift = p.y - 0.5 - ground;
+    if (player.grounded) playerHigh = lift > HIGH_PLACE - 0.1;
+    else if (lift < HIGH_PLACE - 0.5) playerHigh = false;
+  }
   // 한 걸음 옮기기 — 갈 수 있는 바닥이 있을 때만 (한 칸보다 높은 벽·탑은 못 오른다)
   function zombieStep(z, dx, dz) {
     const u = z.userData, p = z.position, len = Math.hypot(dx, dz);
@@ -2838,12 +2973,51 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const nx = clampW(p.x + dx), nz = clampW(p.z + dz);
     if (zombieBarred(nx, nz, p.x, p.z)) return false;
     const cx = Math.round(nx), cz = Math.round(nz);
-    const g = groundNear(cx, cz, u.gy, u.need);
-    if (g === null) return false;
+    // 어쩌다 높은 곳에 있게 된 좀비는 더 깊이도 내려설 수 있다 — 위에 갇히지 않게
+    const down = u.gy > hillAt(Math.round(p.x), Math.round(p.z)) + CLIMB_MAX ? 12 : 3;
+    const g = groundNear(cx, cz, u.gy, u.need, down);
+    if (g === null || (g > u.gy && g > hillAt(cx, cz) + CLIMB_MAX)) return false;
     // 몸 앞쪽 0.3칸도 확인해 벽에 파묻히지 않게 한다
     const ax = Math.round(nx + (dx / len) * 0.3), az = Math.round(nz + (dz / len) * 0.3);
-    if ((ax !== cx || az !== cz) && groundNear(ax, az, g, u.need) === null) return false;
+    if ((ax !== cx || az !== cz) && groundNear(ax, az, g, u.need, down) === null) return false;
     p.x = nx; p.z = nz; u.gy = g;
+    return true;
+  }
+  // 높은 곳에 있게 된 좀비가 땅으로 내려가는 길 — 가까운 칸부터 넓혀 가며 찾는다. 없으면 null
+  function wayDown(z, need) {
+    const u = z.userData, x0 = Math.round(z.position.x), z0 = Math.round(z.position.z);
+    const q = [{ x: x0, z: z0, y: u.gy, from: null }], seen = new Set([x0 + ',' + u.gy + ',' + z0]);
+    for (let i = 0; i < q.length && i < 1500; i++) {
+      const c = q[i];
+      if (c.y <= hillAt(c.x, c.z) + CLIMB_MAX) {
+        const path = [];
+        for (let k = c; k.from; k = k.from) path.unshift(k);
+        return path;
+      }
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const x = c.x + dx, zz = c.z + dz;
+        if (clampW(x) !== x || clampW(zz) !== zz || zombieBarred(x, zz, c.x, c.z)) continue;
+        const y = groundNear(x, zz, c.y, need, 12), k = x + ',' + y + ',' + zz;
+        if (y === null || seen.has(k)) continue;
+        seen.add(k); q.push({ x, z: zz, y, from: c });
+      }
+    }
+    return null;
+  }
+  // 찾은 길을 한 칸씩 따라 내려간다. 반환: 움직였으면 true
+  function climbDown(z, speed, dt) {
+    const u = z.userData, p = z.position;
+    if (!u.path) {
+      if ((u.pathT -= dt) > 0) return false;
+      u.path = wayDown(z, u.need) || wayDown(z, 2); u.pathT = 2; // 낮은 천장 밑에서는 몸을 숙인다
+      if (!u.path) return false;
+    }
+    const c = u.path[0];
+    if (!c || !solid(c.x, c.y, c.z) || solid(c.x, c.y + 1, c.z) || Math.hypot(c.x - p.x, c.z - p.z) > 1.7) { u.path = null; return false; } // 길이 바뀌었으면 다시 찾는다
+    const dx = c.x - p.x, dz = c.z - p.z, d = Math.hypot(dx, dz), step = Math.min(d, speed * dt);
+    if (d > 0.05) { turnTo(z, Math.atan2(dx, dz), dt); p.x += dx / d * step; p.z += dz / d * step; }
+    if (Math.round(p.x) === c.x && Math.round(p.z) === c.z) u.gy = c.y;
+    if (d - step < 0.05) u.path.shift();
     return true;
   }
   function turnTo(z, yaw, dt) {
@@ -3036,6 +3210,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const pk = Math.min(1, dt * 5);
     _pv.x += (player.vel.x - _pv.x) * pk; _pv.z += (player.vel.z - _pv.z) * pk;
     const inCastle = inKeep(player.pos.x, player.pos.z);
+    updatePlayerHigh();
     for (let i = zombies.length - 1; i >= 0; i--) {
       const z = zombies[i], u = z.userData, st = u.steer;
       const t = ZOMBIE_TYPES[u.level];
@@ -3043,7 +3218,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       // 플레이어가 이 좀비의 세력권(홈 기준 aggro 반경) 안에 있는가
       const inTerritory = Math.hypot(player.pos.x - home.x, player.pos.z - home.z) <= u.aggro;
       // 플레이어가 너무 높은 곳(탑/비행)이나 성 안에 있으면 추적 불가
-      const reachable = (player.pos.y - z.position.y) <= HIGH_UNREACHABLE && !inCastle;
+      const reachable = !playerHigh && (player.pos.y - z.position.y) <= HIGH_UNREACHABLE && !inCastle;
       const dist = Math.hypot(player.pos.x - z.position.x, player.pos.z - z.position.z);
       const leaving = quizSafe && Math.hypot(z.position.x - quizSafe.x, z.position.z - quizSafe.z) < QUIZ_SAFE_R;
       let chasing = !hold && inTerritory && reachable && !leaving;
@@ -3052,7 +3227,14 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       if (charging && (hold || leaving)) { st.mode = 'walk'; st.modeT = 0; }
       let moving = false, mode = 'home';
 
-      if (leaving) {
+      const lift = u.gy - hillAt(Math.round(z.position.x), Math.round(z.position.z));
+      if (u.path ? lift <= CLIMB_MAX : lift < HIGH_PLACE) u.path = null;
+      const tooHigh = lift >= HIGH_PLACE || !!u.path;
+      if (tooHigh) {
+        // 높은 곳에 있게 된 좀비는 쫓지 않고 먼저 땅으로 내려온다
+        st.mode = 'walk'; st.modeT = 0;
+        moving = climbDown(z, Math.max(2, t.speed), dt);
+      } else if (leaving) {
         // 학생이 서 있는 문항에서 물러난다
         const ox = z.position.x - quizSafe.x, oz = z.position.z - quizSafe.z, od = Math.hypot(ox, oz) || 1;
         moving = zombieMoveTo(z, quizSafe.x + (od > 0.01 ? ox / od : 1) * 7, quizSafe.z + (oz / od) * 7, Math.max(3, t.speed), dt);
@@ -3076,7 +3258,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
         } else if (mode === 'warn') turnTo(z, Math.atan2(st.dirX, st.dirZ), dt);
         else if (mode !== 'rest') turnTo(z, Math.atan2(player.pos.x - z.position.x, player.pos.z - z.position.z), dt);
         // 물기 공격 (근접 + 같은 높이 + 쿨다운). 거대 좀비는 예고한 돌진으로만 부딪힌다
-        const canBite = !hold && (u.move !== 'charge' || mode === 'dash');
+        const canBite = !hold && !playerHigh && (u.move !== 'charge' || mode === 'dash');
         if (canBite && dist < reach + 0.25 && Math.abs(player.pos.y - z.position.y) < 2.0 && now > u.biteAt) {
           u.biteAt = now + 1100;
           if (mode === 'dash') { st.mode = 'rest'; st.modeT = CHARGE.rest; }
@@ -3127,7 +3309,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   // 그래픽 장치를 잃으면(메모리 부족한 태블릿 등) 게임을 멈추고 알린다. 되살아나면 이어서 한다
   let contextLost = false;
   const onLost = (e) => { e.preventDefault(); if (contextLost) return; contextLost = true; emit('contextLost', {}); };
-  const onRestored = () => { if (!contextLost) return; contextLost = false; lastT = performance.now(); emit('contextRestored', {}); };
+  const onRestored = () => { if (!contextLost) return; contextLost = false; lastT = performance.now(); quality.restart(); emit('contextRestored', {}); };
   canvas.addEventListener('webglcontextlost', onLost);
   canvas.addEventListener('webglcontextrestored', onRestored);
 
@@ -3136,6 +3318,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     requestAnimationFrame(frame);
     const now = performance.now();
     if (contextLost) { lastT = now; return; }
+    const better = document.hidden ? quality.restart() : quality.feed(now - lastT);
+    if (better) applyQuality(better);
     const dt = Math.min((now - lastT) / 1000, 0.09); // 저사양 태블릿(11fps 이상)에서도 실시간 유지, 서브스텝이 터널링 방지
     lastT = now;
     physicsStep(dt);
@@ -3164,6 +3348,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       camera.position.y += (Math.random() - 0.5) * shake * 0.5;
     }
     for (const cb of tickCallbacks) cb(dt);
+    arrangeChunks();
     renderer.render(scene, camera);
   }
   frame();
@@ -3174,7 +3359,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     // 복셀 개편 API — 지형 조회·렌더 통계·자동 계단 오르기
     topY, hillAt, typeAt, setAutoStep,
     worldBounds: { r: WORLD_R, yMin: WORLD_Y_MIN, yMax: WORLD_Y_MAX },
-    renderStats: () => ({ ...batch.stats(), particles: particlePool.count, chunks: chunkMeshes.filter(Boolean).length }),
+    renderStats: () => ({ ...batch.stats(), particles: particlePool.count, chunks: chunkMeshes.filter(Boolean).length, quality: quality.now() }),
     setMove, jump, clearJump, rotateCamera, respawn,
     pickAt, raycastVoxel,
     // flush는 매 프레임 루프에서 일괄 수행 — 같은 프레임의 다중 변경을 청크당 한 번의 재메싱으로 합친다

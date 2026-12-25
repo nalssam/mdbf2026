@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   rayCapsule, planQuizSpots, PLAN_COUNT, courseLayout, steerZombie, patrolCorner, pickZombieKind, zombieTrio,
-  ZOMBIE_MOVES, CHARGE, GUARD, MAX_KINDS,
+  ZOMBIE_MOVES, CHARGE, GUARD, MAX_KINDS, createQuality, QUALITY,
 } from '../public/js/game/engine.js';
 
 // ---------- 총알 판정 ----------
@@ -165,4 +165,51 @@ test('pickZombieKind: 한 번에 세 종류까지, 거대 좀비는 한 마리�
     if (active.length > 8) active = active.slice(3);
   }
   assert.equal(met.size, 5);
+});
+
+// ---------- 자동 화질 ----------
+// ms 간격의 프레임을 sec초 동안 넣고, 바뀐 단계를 순서대로 모은다
+const play = (q, ms, sec) => { const out = []; for (let t = 0; t < sec * 1000; t += ms) { const r = q.feed(ms); if (r) out.push(r.ratio + (r.short ? ' 짧게' : '')); } return out; };
+const warmed = (top) => { const q = createQuality(top); play(q, 16.7, QUALITY.warmup / 1000 + 0.1); return q; };
+
+test('자동 화질: 빠르거나 30프레임으로 묶인 기기에서는 바꾸지 않는다', () => {
+  for (const ms of [8.3, 16.7, 25, 33.4]) assert.deepEqual(play(warmed(1.5), ms, 120), [], ms + 'ms');
+});
+
+test('자동 화질: 몇 초 내내 느리면 배율부터 낮추고 보이는 거리는 맨 나중', () => {
+  assert.deepEqual(play(warmed(1.5), 45, 60), ['1.25', '1', '1 짧게']); // 조금 느리면 1보다 흐리게 하지 않는다
+  assert.deepEqual(play(warmed(1.5), 90, 90), ['1.25', '1', '0.8', '0.8 짧게']);
+  assert.deepEqual(play(warmed(1), 45, 60), ['1 짧게']);
+  assert.deepEqual(play(warmed(1), 300, 60), ['0.8', '0.8 짧게']);
+  const q = warmed(1.5); let t = 0;
+  while (!q.feed(45)) t += 45;
+  assert.ok(t > 3500 && t < 6000, '3~6초 지켜본 뒤 낮춘다: ' + t);
+});
+
+test('자동 화질: 불러오는 중·긴 멈춤 한 번·가끔 걸리는 프레임·가려졌던 탭에는 움직이지 않는다', () => {
+  assert.deepEqual(play(createQuality(1.5), 80, QUALITY.warmup / 1000 - 0.5), [], '불러오는 중');
+  for (const stall of [400, 900, 1500, 60000]) {
+    const q = warmed(1.5), got = [];
+    for (let i = 0; i < 2000; i++) { const r = q.feed(i % 400 === 200 ? stall : 16.7); if (r) got.push(r); }
+    assert.deepEqual(got, [], stall + 'ms 멈춤');
+  }
+  // 3초 느리다가 탭이 가려졌다 돌아오면 처음부터 다시 센다
+  const q = warmed(1.5);
+  for (let i = 0; i < 10; i++) { assert.deepEqual(play(q, 45, 3), []); q.feed(5000); }
+});
+
+test('자동 화질: 가벼워지면 올리되, 올릴 때마다 두 배로 기다리고 다섯 번에서 멈춘다', () => {
+  const q = warmed(1.5);
+  assert.deepEqual(play(q, 45, 8), ['1.25']);
+  assert.deepEqual(play(q, 16.7, 60), ['1.5']);
+  assert.deepEqual(play(q, 45, 8), ['1.25']);
+  assert.deepEqual(play(q, 16.7, 20), [], '두 번째는 더 오래 지켜본다');
+  assert.deepEqual(play(q, 16.7, 10), ['1.5']);
+  let changes = 0; // 느렸다 빨라지기를 40분 되풀이해도 깜빡이지 않는다
+  const f = warmed(1.5);
+  for (let i = 0; i < 60; i++) changes += play(f, 45, 8).length + play(f, 16.7, 32).length;
+  assert.ok(changes <= 12, '바뀐 횟수 ' + changes);
+  // 처음 잠깐 느렸던 좋은 기기는 원래 화질로 돌아온다
+  const g = warmed(1.5); play(g, 45, 25); play(g, 16.7, 180);
+  assert.deepEqual(g.now(), { ratio: 1.5, short: false });
 });

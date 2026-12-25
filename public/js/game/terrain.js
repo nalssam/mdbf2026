@@ -540,8 +540,11 @@ export function createVoxelStore({ R, yMin, yMax, chunk = 24, blockTypes, seed =
         }
       }
     }
+    const decorFrom = bufs[0].count; // 장식은 맨 뒤에 모아 둔다 → 멀리서는 앞부분만 그린다
     meshDecor(ci, bufs[0]);
-    return { lit: packBuf(bufs[0]), unlit: packBuf(bufs[1]) };
+    const lit = packBuf(bufs[0]);
+    if (lit) lit.decorFrom = decorFrom;
+    return { lit, unlit: packBuf(bufs[1]) };
   }
   function meshDecor(ci, buf) {
     for (const [x, y, z, k] of decor[ci]) {

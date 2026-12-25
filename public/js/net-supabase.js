@@ -74,7 +74,7 @@
     if (!id || !core()) return null;
     const v = core().validateQuiz(raw);
     if (!v.ok) return null;
-    return Object.assign(v.quiz, { id, status: 'live', source: 'teacher' });
+    return Object.assign(v.quiz, { id, status: 'live', source: 'teacher', editedAt: n0(raw.editedAt) });
   }
 
   // Supabase 채널을 주입 가능하게(테스트용 목 채널도 받도록) 설계

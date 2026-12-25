@@ -628,7 +628,7 @@ test('backup: export, import on another computer, broken files are refused', asy
 // 자주 쓰는 준비: 학급, 학생 한 명, 퀴즈 하나
 async function classroom(n = 1) {
   const w = makeWorld(), t = await openTeacher(w), tablet = makeStorage();
-  t.connect();
+  t.sock = t.connect();
   const j = await enter(w, tablet, t.session.code, '토끼');
   const p = await openPupil(w, tablet, j);
   await w.advance(4000);
@@ -802,4 +802,182 @@ test('closing in the middle of a second try leaves a wrong answer with its key, 
   assert.deepEqual([st.reviewAnswers[0].correct, st.reviewAnswers[0].answerIndex, st.pending], [false, quiz.questions[0].answerIndex, {}]);
   const row = (await t.api('GET', `/live?quizId=${quiz.id}`)).students[0];
   assert.deepEqual([row.answers[0].correct, Boolean(row.trying[0])], [false, false]);
+});
+
+const keyAt = (q, at) => ({ questions: q.questions.map((x, i) => ({ ...x, answerIndex: at[i] })) });
+const gradesOf = (device, j, q) => Object.values(device.json(`bq_static_p_${j.student.id}`).subs[q.id].answers).map((a) => [a.correct, a.firstCorrect, a.points]);
+
+test('a teacher computer with the older answer key never undoes a correction from another computer', async () => {
+  const { w, t, tablet, j, p, make, launch, answer } = await classroom(2);
+  const q = await launch(await make('분수'));
+  await answer(p, q, 0, 1); await answer(p, q, 1, 2); await answer(p, q, 1, 3); // 2번은 틀림
+  await w.advance(4000);
+  await t.api('POST', `/quizzes/${q.id}/close`, {});
+  const pc = makeStorage();
+  pc.setItem('bq_teacher_classes', JSON.stringify([t.session]));
+  pc.setItem(`bq_teacher_store_${t.session.classId}`, t.device.getItem(`bq_teacher_store_${t.session.classId}`));
+  t.sock.close();
+  await w.advance(1000);
+  // 두 번째 컴퓨터에서 2번 정답을 고치고 닫는다
+  const b = teacherPage(w, pc, t.session), sb = b.connect();
+  await w.advance(4000);
+  await b.api('PUT', `/quizzes/${q.id}`, keyAt(q, [1, 2]));
+  await w.advance(15000);
+  assert.deepEqual(gradesOf(tablet, j, q)[1], [true, true, 130]);
+  sb.close();
+  await w.advance(1000);
+  // 고친 것을 모르는 첫 번째 컴퓨터가 다음 수업을 한다
+  t.connect();
+  await launch(await make('소수'));
+  await w.advance(30000);
+  assert.deepEqual(gradesOf(tablet, j, q)[1], [true, true, 130]);
+  assert.deepEqual(tablet.json(`bq_static_r_${t.session.code}`).closed.find((x) => x.id === q.id).questions.map((x) => x.answerIndex), [1, 2]);
+});
+
+test('two open teacher computers: a corrected key also regrades the answers on the other one, and survives a backup', async () => {
+  const { w, t, j, p, make, launch, answer } = await classroom(2);
+  const pc = makeStorage();
+  pc.setItem('bq_teacher_classes', JSON.stringify([t.session]));
+  const b = teacherPage(w, pc, t.session);
+  b.connect();
+  await w.advance(4000);
+  const q = await launch(await make('분수'));
+  await answer(p, q, 0, 2); await answer(p, q, 0, 3);
+  await w.advance(12000);
+  const mark = async (who2) => (await who2.api('GET', `/live?quizId=${q.id}`)).students[0].answers[0].correct;
+  assert.deepEqual([await mark(t), await mark(b)], [false, false]);
+  await b.api('PUT', `/quizzes/${q.id}`, keyAt(q, [2, 1]));
+  await w.advance(12000);
+  assert.deepEqual([await mark(t), await mark(b)], [true, true]);
+  assert.equal((await t.api('GET')).students[0].points, (await stateOf(p.page, j)).student.points);
+  const data = JSON.parse(JSON.stringify(b.page.window.BQShim.exportTeacherData(t.session.classId)));
+  const stamp = data.cls.quizzes[q.id].editedAt;
+  assert.ok(stamp > 0);
+  const home = w.open(makeStorage(), { path: '/', online: false });
+  home.window.BQShim.importTeacherData(data);
+  assert.equal(home.window.BQShim.exportTeacherData(t.session.classId).cls.quizzes[q.id].editedAt, stamp);
+});
+
+test('shared tablet: a key corrected while a friend sits there is applied when the first pupil comes back', async () => {
+  const { w, t, tablet, j, p, make, launch, answer } = await classroom(2);
+  const q = await launch(await make('분수'));
+  await answer(p, q, 0, 2); await answer(p, q, 0, 3);
+  await w.advance(6000);
+  p.sock.close();
+  const j2 = await enter(w, tablet, t.session.code, '나영');
+  const p2 = await openPupil(w, tablet, j2);
+  await w.advance(6000);
+  await t.api('PUT', `/quizzes/${q.id}`, keyAt(q, [2, 1]));
+  await w.advance(9000);
+  p2.sock.close();
+  await w.advance(1000);
+  const again = await enter(w, tablet, t.session.code, j.student.name);
+  assert.equal(again.student.id, j.student.id);
+  assert.equal(again.myAnswers['0'].correct, true, 'already right on the join screen');
+  const back = await openPupil(w, tablet, again);
+  await w.advance(20000);
+  const both = async () => [(await stateOf(back.page, again)).student.points, (await t.api('GET')).students.find((s) => s.id === j.student.id).points];
+  const [mine, teachers] = await both();
+  assert.equal(mine, teachers); assert.ok(mine >= 100);
+  await back.page.call('POST', 'api/answer', { ...who(again), quizId: q.id, questionIndex: 1, choiceIndex: 1 });
+  await w.advance(20000);
+  const after = await both();
+  assert.equal(after[0], after[1]); assert.ok(after[0] > mine, 'later points are not swallowed');
+});
+
+test('a second-try answer that a corrected key makes a first-try answer reaches a tablet that was off', async () => {
+  const { w, t, tablet, j, p, make, launch, answer } = await classroom(2);
+  const q = await launch(await make('분수'));
+  await answer(p, q, 0, 2); await answer(p, q, 0, 1); // 두 번째에 맞힘
+  await w.advance(6000);
+  assert.deepEqual(gradesOf(tablet, j, q)[0].slice(0, 2), [true, false]);
+  p.sock.close();
+  await w.advance(1000);
+  await t.api('PUT', `/quizzes/${q.id}`, keyAt(q, [2, 1]));
+  const next = await launch(await make('소수'));
+  const back = await openPupil(w, tablet, j);
+  await w.advance(40000);
+  assert.deepEqual(gradesOf(tablet, j, q)[0].slice(0, 2), [true, true]);
+  const both = async () => [(await stateOf(back.page, j)).student.points, (await t.api('GET')).students[0].points];
+  const [mine, teachers] = await both();
+  assert.equal(mine, teachers);
+  await back.page.call('POST', 'api/answer', { ...who(j), quizId: next.id, questionIndex: 0, choiceIndex: 1 });
+  await w.advance(20000);
+  const after = await both();
+  assert.equal(after[0], after[1]); assert.ok(after[0] >= mine + 100);
+  // 채점이 같아졌으면 더 보내지 않는다
+  const sent = w.sent.filter((m) => m.event === 'quiz:updated').length;
+  await w.advance(120000);
+  assert.equal(w.sent.filter((m) => m.event === 'quiz:updated').length, sent);
+});
+
+test('two teacher computers: points are never counted twice, whoever corrects the key', async () => {
+  for (const again of ['same computer saves again', 'other computer corrects by hand']) {
+    const { w, t, tablet, j, p, make, launch, answer } = await classroom(2);
+    const pc = makeStorage();
+    pc.setItem('bq_teacher_classes', JSON.stringify([t.session]));
+    const b = teacherPage(w, pc, t.session);
+    b.connect();
+    await w.advance(6000);
+    const q = await launch(await make('분수'));
+    await answer(p, q, 0, 1); await answer(p, q, 1, 2); await answer(p, q, 1, 3);
+    await w.advance(8000);
+    await t.api('POST', `/quizzes/${q.id}/close`, {});
+    await w.advance(6000);
+    t.sock.close();
+    await w.advance(3000);
+    await b.api('PUT', `/quizzes/${q.id}`, keyAt(q, [1, 2]));
+    await w.advance(20000);
+    const a = teacherPage(w, t.device, t.session);
+    a.connect();
+    await w.advance(30000);
+    await (again.startsWith('same') ? b : a).api('PUT', `/quizzes/${q.id}`, { title: '분수 2', ...keyAt(q, [1, 2]) });
+    await w.advance(60000);
+    const mine = tablet.json(`bq_static_p_${j.student.id}`).student;
+    for (const pcApi of [a, b]) {
+      const s = (await pcApi.api('GET')).students[0];
+      assert.deepEqual([s.points, s.correct], [mine.points, mine.correct], again);
+      assert.equal((await pcApi.api('GET', `/live?quizId=${q.id}`)).students[0].answers[1].correct, true, again);
+    }
+    assert.deepEqual([mine.points, mine.correct], [260, 2]);
+  }
+});
+
+test('an answer given offline with the old key is repaired without waiting for the next answer', async () => {
+  const { w, t, tablet, j, p, make, launch, answer } = await classroom(2);
+  const q = await launch(await make('분수'));
+  p.sock.close();
+  await w.advance(3000);
+  await answer(p, q, 0, 2); await answer(p, q, 0, 3); // 끊긴 동안 틀림
+  await t.api('PUT', `/quizzes/${q.id}`, keyAt(q, [2, 1]));
+  await launch(await make('소수'));
+  const back = await openPupil(w, tablet, j);
+  await w.advance(60000);
+  assert.deepEqual(gradesOf(tablet, j, q)[0].slice(0, 2), [true, true]);
+  const points = (await stateOf(back.page, j)).student.points;
+  assert.ok(points >= 100);
+  assert.equal((await t.api('GET')).students[0].points, points);
+});
+
+test('a key corrected before edits were stamped still reaches a pupil who was away', async () => {
+  const { w, t, tablet, j, p, make, launch, answer } = await classroom(2);
+  const q = await launch(await make('분수'));
+  await answer(p, q, 0, 2); await answer(p, q, 0, 3);
+  await w.advance(6000);
+  p.sock.close();
+  await w.advance(1000);
+  await t.api('PUT', `/quizzes/${q.id}`, keyAt(q, [2, 1]));
+  t.sock.close();
+  await w.advance(1000);
+  const key = `bq_teacher_store_${t.session.classId}`, store = t.device.json(key);
+  delete store.quizzes[q.id].editedAt; // 예전 버전이 저장한 기록
+  t.device.setItem(key, JSON.stringify(store));
+  const now = teacherPage(w, t.device, t.session);
+  now.connect();
+  const next = (await now.api('POST', '/quizzes', { quiz: quizOf('소수') })).quiz;
+  await now.api('POST', `/quizzes/${next.id}/launch`, {});
+  await w.advance(6000);
+  await openPupil(w, tablet, j);
+  await w.advance(60000);
+  assert.deepEqual(gradesOf(tablet, j, q)[0].slice(0, 2), [true, true]);
 });
