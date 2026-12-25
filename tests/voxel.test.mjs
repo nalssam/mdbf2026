@@ -105,3 +105,18 @@ test('terrain store tracks sparkle blocks', () => {
   s.set(2, 1, 2, 0);
   assert.equal(s.randomTracked(s.idOf.gold, 0.5), null);
 });
+
+test('좀비 다섯 종류는 색을 빼고 봐도 생김새가 다르다', () => {
+  // 색 없이 부품의 모양·위치만 비교하고, 키나 폭도 서로 겹치지 않아야 한다
+  const outline = [1, 2, 3, 4, 5].map((lv) => VOX.buildZombie(lv).parts.map((p) => p.shape + p.m.map((v) => v.toFixed(2)).join()).sort());
+  for (let a = 0; a < 5; a++) for (let b = a + 1; b < 5; b++) {
+    const other = new Set(outline[b]);
+    const same = outline[a].filter((s) => other.has(s)).length / Math.min(outline[a].length, outline[b].length);
+    assert.ok(same < 0.9, `zombie ${a + 1} and ${b + 1} share ${Math.round(same * 100)}% of parts`);
+  }
+});
+
+test('문항 블록은 상태마다 색을 빼고 봐도 모양이 다르다', () => {
+  const outline = ['pending', 'trying', 'correct', 'wrong', 'fixed'].map((s) => VOX.buildQuizBlock(s).parts.map((p) => p.shape + p.m.map((v) => v.toFixed(2)).join()).sort().join('|'));
+  assert.equal(new Set(outline).size, 5);
+});

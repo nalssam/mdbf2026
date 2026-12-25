@@ -91,6 +91,158 @@ function hashStr(s) {
 const keyOf = (x, y, z) => `${x},${y},${z}`;
 const parseKey = (k) => k.split(',').map(Number);
 
+// ---------- 순수 함수 (화면·엔진 상태 없이 node 테스트에서 그대로 검증한다) ----------
+// 반직선과 세로 캡슐(축 x=cx,z=cz, 높이 y0~y1, 반지름 r)의 첫 교차 거리. 없으면 -1.
+// 시작점이 캡슐 안이면 상대가 앞쪽에 있을 때만 0으로 친다 (등지고 쏜 총이 뒤의 큰 좀비에 맞지 않게).
+export function rayCapsule(ox, oy, oz, dx, dy, dz, cx, cz, y0, y1, r) {
+  const mx = ox - cx, mz = oz - cz;
+  const py = Math.max(y0, Math.min(y1, oy));
+  if (mx * mx + mz * mz + (oy - py) * (oy - py) <= r * r) {
+    return -(mx * dx + mz * dz) + (py - oy) * dy > 0 ? 0 : -1;
+  }
+  let best = Infinity;
+  const a = dx * dx + dz * dz; // 옆면(무한 원기둥)
+  if (a > 1e-9) {
+    const b = mx * dx + mz * dz, c = mx * mx + mz * mz - r * r, disc = b * b - a * c;
+    if (disc >= 0) {
+      const t = (-b - Math.sqrt(disc)) / a, y = oy + dy * t;
+      if (t >= 0 && y >= y0 && y <= y1) best = t;
+    }
+  }
+  for (const cy of [y0, y1]) { // 위·아래 반구
+    const my = oy - cy, b = mx * dx + my * dy + mz * dz, c = mx * mx + my * my + mz * mz - r * r, disc = b * b - c;
+    if (disc < 0) continue;
+    const t = -b - Math.sqrt(disc);
+    if (t >= 0 && t < best) best = t;
+  }
+  return best === Infinity ? -1 : best;
+}
+
+// 문항 자리표: 퀴즈 id와 "처음 만들어진 땅"만으로 정한다 → 학생이 짓거나 부숴도, 다시 접속해도 같은 자리.
+// ground(x,z) = 놓아도 되는 칸이면 땅 높이, 아니면 null. avoid = [{x,z,r}] 비켜 갈 곳.
+// 문항 수가 바뀌어도 자리가 밀리지 않게 늘 PLAN_COUNT개를 함께 계산한다.
+export const PLAN_COUNT = 24;
+const SPOT_GAP = 6; // 문항 사이 최소 간격(칸)
+export function planQuizSpots({ quizId, count = 0, ground, avoid = [], easy = [], worldR = WORLD_R }) {
+  const n = Math.max(PLAN_COUNT, count);
+  const used = [];
+  const lim = worldR - 2;
+  const clamp = (v) => Math.max(-lim, Math.min(lim, v));
+  const clear = (x, z, gap) => used.every((p) => Math.hypot(p.x - x, p.z - z) >= gap) && avoid.every((p) => Math.hypot(p.x - x, p.z - z) >= p.r);
+  const take = (x, z, y) => { const p = { x, z, y }; used.push(p); return p; };
+  function pick(index, salt) {
+    const rndFn = mulberry32(hashStr(quizId + ':' + index + ':' + salt));
+    for (const gap of [SPOT_GAP, 4, 2.7]) {
+      for (let tries = 0; tries < 80; tries++) {
+        const ang = rndFn() * Math.PI * 2;
+        const radius = 12 + rndFn() * (worldR - 20); // 중앙 성 밖 ~ 외곽까지 넓게 흩뿌림
+        const x = clamp(Math.round(Math.cos(ang) * radius)), z = clamp(Math.round(Math.sin(ang) * radius));
+        const y = ground(x, z);
+        if (y !== null && clear(x, z, gap)) return take(x, z, y);
+      }
+    }
+    // 마지막 수단: 가운데에서 바깥으로 훑어 첫 빈칸
+    for (let r = 12; r < lim; r++) for (let k = 0; k < r * 6; k++) {
+      const a = (k / (r * 6)) * Math.PI * 2, x = Math.round(Math.cos(a) * r), z = Math.round(Math.sin(a) * r);
+      const y = ground(x, z);
+      if (y !== null && clear(x, z, 1)) return take(x, z, y);
+    }
+    return take(0, 20 + index, 0);
+  }
+  const pending = [], solved = [];
+  for (let i = 0; i < n; i++) {
+    if (i === 0 && easy.length) { const e = easy[hashStr(String(quizId)) % easy.length]; pending.push(take(e.x, e.z, e.y)); }
+    else pending.push(pick(i, 'pending'));
+  }
+  for (let i = 0; i < n; i++) solved.push(pick(i, 'solved'));
+  return { pending, solved };
+}
+
+// 점프 코스 발판 9개 (+ 홀수 발판 옆 받침 1개씩) — 난수 없이 시작점만으로 정해진다
+export function courseLayout(sx, sz) {
+  const pts = [], cells = [];
+  let px = sx, pz = sz, py = 2;
+  for (let i = 0; i < 9; i++) {
+    pts.push({ x: px, y: py, z: pz });
+    cells.push([px, py, pz]);
+    if (i % 2 === 1) cells.push([px + 1, py, pz]);
+    px += Math.round(Math.cos(i * 0.8) * 3);
+    pz += Math.round(Math.sin(i * 0.8) * 3);
+    py += 1;
+  }
+  return { pts, cells };
+}
+
+// 좀비 종류별 움직임. 이름이 다르면 피하는 방법도 다르다(속도만 다른 것은 같은 움직임이다).
+export const ZOMBIE_MOVES = { 1: 'charge', 2: 'guard', 3: 'intercept', 4: 'flank', 5: 'seek' };
+export const CHARGE = { range: 8.5, warn: 0.8, dash: 1.5, dashSpeed: 5.2, rest: 2 }; // 돌진은 학생 걸음(6)보다 느리다
+export const GUARD = { half: 3.5, alert: 9, lose: 15 };
+const CLOSE = 3; // 이 안에서는 누구나 곧장 다가온다
+// 순찰 길: 집을 둘러싼 네모의 i번째 모퉁이
+export function patrolCorner(home, i) {
+  const k = ((i % 4) + 4) % 4;
+  return { x: home.x + (k === 0 || k === 3 ? -GUARD.half : GUARD.half), z: home.z + (k < 2 ? -GUARD.half : GUARD.half) };
+}
+// z: {x,z,home,aggro,side,mode,modeT,dirX,dirZ} · p: {x,z,vx,vz} → {tx,tz,speed,mode,fixed?,event?}
+// mode·modeT·dir는 z에 이어 적는다(돌진의 준비 → 돌진 → 쉬기). canCharge = 사이에 벽이 없다.
+export function steerZombie(move, z, p, speed, dt, canCharge = true) {
+  const dx = p.x - z.x, dz = p.z - z.z, dist = Math.hypot(dx, dz) || 1e-6;
+  const ux = dx / dist, uz = dz / dist;
+  if (move === 'charge') {
+    z.modeT = (z.modeT || 0) - dt;
+    if (z.mode === 'warn') {
+      if (z.modeT > 0) return { tx: z.x, tz: z.z, speed: 0, mode: 'warn' };
+      z.mode = 'dash'; z.modeT = CHARGE.dash;
+    }
+    if (z.mode === 'dash') {
+      const step = CHARGE.dashSpeed * dt;
+      const out = Math.hypot(z.x + z.dirX * step - z.home.x, z.z + z.dirZ * step - z.home.z) > z.aggro; // 세력권 밖으로는 돌진하지 않는다
+      if (z.modeT > 0 && !out) return { tx: z.x + z.dirX * 4, tz: z.z + z.dirZ * 4, speed: CHARGE.dashSpeed, mode: 'dash', fixed: true };
+      z.mode = 'rest'; z.modeT = CHARGE.rest;
+    }
+    if (z.mode === 'rest') {
+      if (z.modeT > 0) return { tx: z.x, tz: z.z, speed: 0, mode: 'rest' };
+      z.mode = 'walk';
+    }
+    if (dist < CHARGE.range && canCharge) {
+      z.mode = 'warn'; z.modeT = CHARGE.warn; z.dirX = ux; z.dirZ = uz; // 방향은 예고 순간에 정해진다 → 옆으로 비키면 피한다
+      return { tx: z.x, tz: z.z, speed: 0, mode: 'warn', event: 'warn' };
+    }
+    return { tx: p.x, tz: p.z, speed, mode: 'walk' };
+  }
+  let tx = p.x, tz = p.z, mode = 'seek';
+  if (dist > CLOSE && move === 'flank') {
+    // 곧장 오지 않고 약 55° 비껴 돌아 옆에서 다가온다
+    const a = 0.96 * (z.side || 1), c = Math.cos(a), s = Math.sin(a);
+    tx = z.x + (ux * c - uz * s) * 3; tz = z.z + (ux * s + uz * c) * 3; mode = 'flank';
+  } else if (dist > CLOSE && move === 'intercept') {
+    const lead = Math.min(1.6, dist / 4); // 지금 자리가 아니라 곧 도착할 자리를 막는다
+    tx = p.x + (p.vx || 0) * lead; tz = p.z + (p.vz || 0) * lead; mode = 'intercept';
+  }
+  const hd = Math.hypot(tx - z.home.x, tz - z.home.z); // 목표 지점도 세력권 안에 둔다
+  if (hd > z.aggro) { tx = z.home.x + ((tx - z.home.x) / hd) * z.aggro; tz = z.home.z + ((tz - z.home.z) / hd) * z.aggro; }
+  return { tx, tz, speed, mode };
+}
+
+// 한 번에 만나는 종류는 3가지까지. 구역·시간마다 다른 세 종류가 나온다.
+export const MAX_KINDS = 3;
+const ZOMBIE_TRIOS = [[5, 4, 3], [5, 2, 4], [5, 3, 1], [4, 5, 2], [5, 4, 1], [3, 2, 5]];
+const KIND_WEIGHT = { 5: 4, 4: 3, 3: 2, 2: 1.4, 1: 1 };
+const KIND_LIMIT = { 1: 1, 2: 3 }; // 거대 좀비는 한 번에 하나만
+export const zombieTrio = (i) => ZOMBIE_TRIOS[((i % ZOMBIE_TRIOS.length) + ZOMBIE_TRIOS.length) % ZOMBIE_TRIOS.length];
+export function pickZombieKind(active, trioIndex, r01) {
+  const kinds = new Set(active), pool = [];
+  let room = MAX_KINDS - kinds.size;
+  for (const k of zombieTrio(trioIndex)) {
+    if (KIND_LIMIT[k] && active.filter((a) => a === k).length >= KIND_LIMIT[k]) continue;
+    if (kinds.has(k)) pool.push([k, KIND_WEIGHT[k]]);
+    else if (room > 0) { room--; pool.push([k, KIND_WEIGHT[k] * 2]); } // 아직 없는 종류가 먼저 나오기 쉽다
+  }
+  let r = r01 * pool.reduce((a, [, w]) => a + w, 0);
+  for (const [k, w] of pool) { r -= w; if (r < 0) return k; }
+  return pool.length ? pool[pool.length - 1][0] : null; // null = 이번에는 쉬어 간다
+}
+
 // ---------- 텍스트 스프라이트 ----------
 function makeTextSprite(text, { size = 26, color = '#fff', bg = 'rgba(0,0,0,0.45)' } = {}) {
   const c = document.createElement('canvas');
@@ -224,7 +376,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   };
   const rnd = mulberry32(classSeed);
 
-  function setBlock(x, y, z, type) { store.set(x, y, z, ID[type]); }
+  function setBlock(x, y, z, type) { store.set(x, y, z, type ? ID[type] : 0); }
 
   // 모델 배치(도형별 인스턴스 메시) + 파티클 풀 — 렌더 직전에 인스턴스 행렬을 갱신한다
   const batch = createModelBatch(scene, { surfaceBelow, cullDistance: 140 });
@@ -285,7 +437,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
 
   const crownPoints = []; // 왕관 지점 (중앙 타워 꼭대기 gold 좌표)
-  const courseDefs = []; // 타임어택 코스 {start, goal} (plaza 점프코스)
+  const courseDefs = []; // 타임어택 코스 {cx, cz, pts, cells, start, goal} (plaza 점프코스)
+  const SPAWN = { x: 0, y: 3, z: 9 }; // 시작 지점: 성 안뜰에서 남쪽 성문을 바라본다
+  const MONUMENT = { x: 6, z: 10 }; // 우리 반 탑 자리 (성문 옆 — 시작할 때 화면 왼쪽에 보인다)
   const clampW = (v) => Math.max(-WORLD_R + 2, Math.min(WORLD_R - 2, v));
   function zoneSpot(cx, cz, r) {
     return [clampW(cx + Math.floor(rnd() * (r * 2 + 1)) - r), clampW(cz + Math.floor(rnd() * (r * 2 + 1)) - r)];
@@ -335,21 +489,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
           setBlock(bx + dx, dy, bz, 'brick');
         }
       }
-      // 나선 점프 코스 (타임어택 코스로 기록)
-      let px = cx + 6, pz = cz + 6, py = 2;
-      const pts = [];
-      for (let i = 0; i < 9; i++) {
-        setBlock(px, py, pz, 'plank');
-        if (i % 2 === 1) setBlock(px + 1, py, pz, 'plank');
-        pts.push({ x: px, y: py, z: pz });
-        const ang = i * 0.8;
-        px += Math.round(Math.cos(ang) * 3);
-        pz += Math.round(Math.sin(ang) * 3);
-        px = Math.max(cx - 16, Math.min(cx + 16, px));
-        pz = Math.max(cz - 16, Math.min(cz + 16, pz));
-        py += 1;
-      }
-      courseDefs.push({ start: pts[0], goal: pts[pts.length - 1] });
+      // 나선 점프 코스 (타임어택)
+      // (자리는 큰 건물이 다 선 뒤 placeCourses가 정한다 — 탑이나 요새에 파묻히지 않게. 난수는 쓰지 않는다)
+      courseDefs.push({ cx, cz });
       // 중앙 타워: stone 기둥 높이 8 + 꼭대기 gold (왕관 지점)
       for (let y = 1; y <= 8; y++) setBlock(cx, y, cz, 'stone');
       setBlock(cx, 9, cz, 'gold');
@@ -688,6 +830,46 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
   }
 
+  // 점프 코스 자리 고르기: 후보 가운데 다른 구조물과 가장 덜 겹치는 곳 (순서·점수 모두 결정적)
+  const COURSE_OFFSETS = [[6, 6], [-6, 6], [0, 5], [-9, -9], [3, 1], [3, -9], [9, 2], [-15, 2], [9, -9], [-15, -9], [-3, -17]];
+  const portalAt = (cx, cz) => [[cx + 9, cz - 9], [cx - 9, cz + 9]]; // seedPortals의 plaza 쪽 자리와 같다
+  function courseCost(def, layout) {
+    const soft = { wood: 1, leaf: 1, leafDark: 1, leafLight: 1, snow: 1, crate: 1 };
+    let cost = 0;
+    const at = (x, y, z, w) => { const t = typeAt(x, y, z); if (t) cost += soft[t] ? w * 0.3 : w; };
+    for (const [x, y, z] of layout.cells) {
+      if (Math.abs(x) > WORLD_R - 4 || Math.abs(z) > WORLD_R - 4) cost += 50;
+      for (let k = 0; k <= 3; k++) at(x, y + k, z, 2);
+      // 시작 지점·성문 앞길·우리 반 탑 자리는 비워 둔다
+      if (Math.abs(x) <= 2 && z >= 4 && z <= 24) cost += 8;
+      if (Math.abs(x - MONUMENT.x) <= 4 && Math.abs(z - MONUMENT.z) <= 2) cost += 8;
+      for (const [px, pz] of portalAt(def.cx, def.cz)) if (Math.abs(x - px) <= 1 && Math.abs(z - pz) <= 1) cost += 8;
+    }
+    for (let i = 1; i < layout.pts.length; i++) { // 발판 사이로 뛰는 길
+      const a = layout.pts[i - 1], b = layout.pts[i];
+      for (const f of [1 / 3, 2 / 3]) for (let k = 1; k <= 3; k++) at(Math.round(a.x + (b.x - a.x) * f), a.y + k, Math.round(a.z + (b.z - a.z) * f), 1);
+    }
+    return cost;
+  }
+  function placeCourses() {
+    for (const def of courseDefs) {
+      let best = null;
+      for (const [ox, oz] of COURSE_OFFSETS) {
+        const layout = courseLayout(def.cx + ox, def.cz + oz), cost = courseCost(def, layout);
+        if (!best || cost < best.cost) best = { ...layout, cost };
+      }
+      def.pts = best.pts; def.cells = best.cells;
+      def.start = best.pts[0]; def.goal = best.pts[best.pts.length - 1];
+    }
+    stampCourses();
+  }
+  function stampCourses() {
+    for (const def of courseDefs) {
+      for (const [x, y, z] of def.cells) for (let k = 1; k <= 3; k++) setBlock(x, y + k, z, undefined);
+      for (const [x, y, z] of def.cells) setBlock(x, y, z, 'plank');
+    }
+  }
+
   function generateWorld() {
     // 지층: 지표(y=0) → 흙 2층 → 광물이 박힌 암반 3층 → 기반암(y=-6). 외곽 기둥은 전부 기반암(벽 포함)
     for (let x = -WORLD_R; x <= WORLD_R; x++) {
@@ -721,18 +903,34 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
     // 대형 랜드마크(성/신전/미로/광맥/다리) — 존 생성 뒤에 덧쌓아 맵을 매우 복잡하게 (결정적)
     genLandmarks();
+    placeCourses(); // 언덕·자연물보다 먼저 놓아 코스 둘레가 비게 한다
     // 구조물을 피해 언덕을 올리고, 그 위에 광맥·자연물을 얹는다
     const dist = genHills();
     genScatter();
     genNature(dist);
-    // 시작 지점(0, 2) 주변은 물·용암 없이 맨바닥 — 태어나자마자 웅덩이에 빠지지 않게
-    const spawnFloor = ZONE_FLOOR[zoneAt(0, 2)] || 'grass';
-    for (let x = -1; x <= 1; x++) for (let z = 1; z <= 3; z++) {
-      const t = typeAt(x, 0, z);
-      if (t === 'water' || t === 'lava') setBlock(x, 0, z, spawnFloor);
-    }
+    stampCourses(); // 뒤에 생긴 잎·바위가 덮은 발판을 다시 깔고 머리 위를 비운다
+    // 시작 지점과 성문까지의 길, 우리 반 탑 자리를 비우고 맨바닥으로 만든다 (난수 소비 없음)
+    const clearArea = (x0, x1, z0, z1, h) => {
+      for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+        for (let y = 1; y <= h; y++) if (store.get(x, y, z)) setBlock(x, y, z, undefined);
+        const t = typeAt(x, 0, z);
+        if (!t || BLOCK_TYPES[t].hazard || BLOCK_TYPES[t].swim) setBlock(x, 0, z, ZONE_FLOOR[zoneAt(x, z)] || 'grass');
+      }
+    };
+    clearArea(-1, 1, 1, RC, 5); // 카메라가 물러설 뒤쪽부터 성문까지
+    clearArea(-2, 2, SPAWN.z - 1, RC - 1, 5); // 성문을 가리는 나뭇가지
+    clearArea(-1, 1, RC + 1, RC + 2, 2); // 성문 밖 다리 밑
+    clearArea(-4, 4, SPAWN.z - 3, RC - 1, 0); // 발 디딜 자리에 용암·물 없음
+    clearArea(MONUMENT.x - 3, MONUMENT.x + 3, MONUMENT.z - 1, MONUMENT.z + 1, 6);
   }
   generateWorld();
+
+  // 처음 만들어진 땅의 높이·재료 — 학생이 짓거나 부숴도 바뀌지 않는다 (문항 자리 계산용)
+  const baseTop = new Int8Array(GN * GN), baseSurf = new Uint8Array(GN * GN);
+  for (let x = -WORLD_R; x <= WORLD_R; x++) for (let z = -WORLD_R; z <= WORLD_R; z++) {
+    const k = (x + WORLD_R) * GN + (z + WORLD_R), y = store.topY(x, z, WORLD_Y_MIN - 1);
+    baseTop[k] = y; baseSurf[k] = store.get(x, y, z);
+  }
 
   // 해당 칸의 가장 높은 블록 y (오브젝트 배치/텔레포트용)
   function topY(x, z) { return store.topY(x, z, 0); }
@@ -780,7 +978,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   const listeners = {
     blockBroken: [], itemPickup: [], quizTouch: [],
     treasureOpen: [], meteor: [], animalTouch: [],
-    courseStart: [], courseEnd: [], crowned: [],
+    courseStart: [], courseEnd: [], courseCancel: [], crowned: [],
+    contextLost: [], contextRestored: [], zombieWarning: [],
   };
   function on(evt, cb) { (listeners[evt] || (listeners[evt] = [])).push(cb); }
   function emit(evt, ...args) { for (const cb of listeners[evt] || []) cb(...args); }
@@ -838,7 +1037,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
 
   const player = {
-    pos: new THREE.Vector3(0, 3, 2),
+    pos: new THREE.Vector3(SPAWN.x, SPAWN.y, SPAWN.z),
     vel: new THREE.Vector3(),
     yaw: 0,
     grounded: false,
@@ -849,6 +1048,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     // 전투 스탯
     hp: 100, maxHp: 100, armor: 0,
     invulnUntil: 0, lastHurtAt: 0,
+    faceUntil: 0,
   };
   const mesh = buildCharacter(batch, avatarKey, playerName);
   scene.add(mesh);
@@ -877,12 +1077,46 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   function getJetFuel() { return jetFuel; }
   function addJetFuel(sec) { jetFuel = Math.min(JET_MAX, jetFuel + sec); }
 
-  // 시작 시점: 카메라가 +Z(남쪽)에서 중앙 탑을 바라본다 — 스폰 지점 바로 뒤의 탑에 카메라가 막히지 않게
-  const cam = { yaw: 0, pitch: 0.42, dist: 7.5 };
+  // 시작 시점: 성 안에서 남쪽 성문을 바라본다 (카메라는 북쪽 뒤) — 문밖의 첫 문항이 바로 보인다
+  const START_VIEW = { yaw: Math.PI, pitch: 0.2 };
+  const cam = { yaw: START_VIEW.yaw, pitch: START_VIEW.pitch, dist: 7.5 };
+  let sensitivity = 1;
+  function setSensitivity(mult) { const m = Number(mult); sensitivity = Number.isFinite(m) ? Math.max(0.5, Math.min(2, m)) : 1; }
   function rotateCamera(dx, dy) {
-    cam.yaw -= dx * 0.005;
+    cam.yaw -= dx * 0.005 * sensitivity;
     // 아래로는 72°, 위로는 54°까지 — 위를 올려다보면 카메라가 땅에 닿아 가까워지다가 1인칭이 된다
-    cam.pitch = Math.max(-0.95, Math.min(1.25, cam.pitch + dy * 0.005));
+    cam.pitch = Math.max(-0.95, Math.min(1.25, cam.pitch + dy * 0.005 * sensitivity));
+    if (dy) { aim.pitchTo = null; aim.pitchBack = null; } // 직접 시점을 맞췄으면 자동 수평 맞춤을 그만둔다
+  }
+  // 조준 시점(총을 들었을 때): 어깨너머로 비켜 서고 시선을 수평 가까이 — 십자선이 내 캐릭터를 가리지 않는다
+  const AIM_SIDE = 0.9, AIM_UP = 0.4, AIM_PITCH = 0.14;
+  const aim = { on: false, k: 0, pitchTo: null, pitchBack: null };
+  function setAimMode(on) {
+    on = !!on;
+    if (on === aim.on) return;
+    aim.on = on;
+    if (on) {
+      aim.pitchBack = cam.pitch > AIM_PITCH ? cam.pitch : null;
+      aim.pitchTo = aim.pitchBack === null ? null : AIM_PITCH;
+    } else { aim.pitchTo = aim.pitchBack; aim.pitchBack = null; } // 도구로 돌아오면 원래 각도로
+  }
+
+  // 움직임 줄이기: 화면 흔들림을 끄고 파티클·둥둥 연출을 줄인다
+  let calm = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  function setReducedMotion(on) { calm = !!on; if (calm) shake = 0; }
+  function addShake(v) { if (!calm) shake = Math.max(shake, v); }
+
+  // 안전 모드: 문제를 읽는 동안 물리지도, 쫓기지도 않는다. 끝나면 graceMs 동안 더 봐준다
+  let safe = false, zombieHoldUntil = 0;
+  function setSafe(on, graceMs = 0) {
+    on = !!on;
+    if (on === safe) return; // 켜진 적 없이 끄기만 반복해도 무적이 생기지 않는다
+    safe = on;
+    if (on) return;
+    const until = performance.now() + Math.max(0, Number(graceMs) || 0);
+    player.invulnUntil = Math.max(player.invulnUntil, until);
+    zombieHoldUntil = Math.max(zombieHoldUntil, until);
+    for (const z of zombies) z.userData.biteAt = Math.max(z.userData.biteAt, until);
   }
 
   // 자동 계단 오르기 (기본 켬)
@@ -891,8 +1125,12 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   function setAutoStep(on) { autoStep = !!on; }
 
   function respawn() {
-    player.pos.set(0, 3, 2);
+    player.pos.set(SPAWN.x, SPAWN.y, SPAWN.z);
     player.vel.set(0, 0, 0);
+    player.yaw = 0; // 남쪽(+Z)
+    cam.yaw = START_VIEW.yaw; cam.pitch = START_VIEW.pitch;
+    if (aim.on) { aim.pitchBack = START_VIEW.pitch; aim.pitchTo = AIM_PITCH; }
+    cancelCourse();
   }
 
   function physicsStep(dt) {
@@ -932,7 +1170,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       const sin = Math.sin(cam.yaw), cos = Math.cos(cam.yaw);
       dx = (mv.x * cos - mv.y * sin) * speed;
       dz = (-mv.x * sin - mv.y * cos) * speed;
-      player.yaw = Math.atan2(dx, dz);
+      if (now >= player.faceUntil) player.yaw = Math.atan2(dx, dz); // 방금 쏜 쪽을 잠깐 바라본다
       player.moving = true;
     } else {
       player.moving = false;
@@ -1066,8 +1304,16 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
 
   const NEAR_IN = 2.2, NEAR_OUT = 2.7; // 1인칭 전환 거리(들어갈 때/나올 때 — 경계에서 깜빡이지 않게 차이를 둔다)
+  const UP = new THREE.Vector3(0, 1, 0);
   let nearView = false;
+  const _right = new THREE.Vector3();
   function updateCamera(dt) {
+    // 조준 전환은 약 0.2초에 걸쳐 부드럽게 (움직임 줄이기에서는 바로)
+    aim.k = calm ? (aim.on ? 1 : 0) : Math.max(0, Math.min(1, aim.k + (aim.on ? dt : -dt) * 5));
+    if (aim.pitchTo !== null) {
+      cam.pitch += (aim.pitchTo - cam.pitch) * (calm ? 1 : Math.min(1, dt * 10));
+      if (Math.abs(aim.pitchTo - cam.pitch) < 0.005) { cam.pitch = aim.pitchTo; aim.pitchTo = null; }
+    }
     const target = player.pos.clone().add(new THREE.Vector3(0, 1.5, 0));
     const dir = new THREE.Vector3(
       Math.sin(cam.yaw) * Math.cos(cam.pitch),
@@ -1075,9 +1321,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       Math.cos(cam.yaw) * Math.cos(cam.pitch)
     );
     // 카메라가 지형에 파묻히지 않도록 DDA로 거리 클램프 (장애물보다 멀어지면 안 된다)
-    let dist = cam.dist;
-    const hit = raycastVoxel(target, dir, cam.dist);
-    if (hit) dist = Math.max(0.4, Math.min(cam.dist, hit.dist - 0.45));
+    const clearDist = (from) => { const h = raycastVoxel(from, dir, cam.dist); return h ? Math.max(0.4, Math.min(cam.dist, h.dist - 0.45)) : cam.dist; };
+    let dist = clearDist(target);
     // 좁은 곳(굴·수직 갱도·벽에 등을 댄 자리)에서는 카메라가 캐릭터 머리 속으로 밀려 들어간다.
     // 그때는 1인칭으로 바꿔 캐릭터를 숨기고 눈높이에서 정면을 본다 — 굴을 파 들어갈 때 앞이 보인다.
     const wantNear = dist < (nearView ? NEAR_OUT : NEAR_IN);
@@ -1085,10 +1330,22 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     if (nearView) {
       camera.position.copy(target);
       camera.lookAt(target.x - dir.x, target.y - dir.y, target.z - dir.z);
-    } else {
-      camera.position.copy(target).addScaledVector(dir, dist);
-      camera.lookAt(target);
+      return;
     }
+    if (aim.k > 0) {
+      // 어깨너머: 머리에서 오른쪽·위로 비킨다. 벽이 있으면 그 앞까지만 (벽 속을 들여다보지 않게)
+      const e = aim.k * aim.k * (3 - 2 * aim.k);
+      _right.set(Math.cos(cam.yaw), 0, -Math.sin(cam.yaw));
+      const wall = raycastVoxel(target, _right, AIM_SIDE + 0.4);
+      const side = Math.max(0, Math.min(AIM_SIDE, wall ? wall.dist - 0.4 : AIM_SIDE)) * e;
+      const roof = raycastVoxel(target, UP, AIM_UP + 0.4);
+      const up = Math.max(0, Math.min(AIM_UP, roof ? roof.dist - 0.4 : AIM_UP)) * e;
+      const shifted = target.clone().addScaledVector(_right, side); shifted.y += up;
+      const d2 = clearDist(shifted);
+      if (d2 >= NEAR_IN) { target.copy(shifted); dist = d2; } // 비킨 자리가 막혀 있으면 원래 시점 유지
+    }
+    camera.position.copy(target).addScaledVector(dir, dist);
+    camera.lookAt(target);
   }
 
   // ---------- DDA 복셀 레이캐스트 ----------
@@ -1101,7 +1358,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     let tMaxY = bound(origin.y, y, stepY) * tDeltaY;
     let tMaxZ = bound(origin.z, z, stepZ) * tDeltaZ;
     let face = null, t = 0;
-    for (let i = 0; i < 64; i++) {
+    const cells = Math.max(64, Math.ceil(maxDist * 1.8)); // 멀리 볼 때는 그만큼 더 훑는다
+    for (let i = 0; i < cells; i++) {
       if (solid(x, y, z) && t > 0.001) {
         return { key: keyOf(x, y, z), type: typeAt(x, y, z), dist: t, face, pos: { x, y, z } };
       }
@@ -1145,7 +1403,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       }
     }
     // 3) 복셀
-    const hit = raycastVoxel(rc.ray.origin, rc.ray.direction, maxDist + cam.dist);
+    const hit = raycastVoxel(rc.ray.origin, rc.ray.direction, maxDist + cam.dist + 1);
     if (hit) {
       const playerDist = new THREE.Vector3(hit.pos.x, hit.pos.y, hit.pos.z).distanceTo(player.pos);
       if (playerDist <= maxDist) return { kind: 'block', ...hit };
@@ -1197,6 +1455,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
 
   // ---------- 파티클 (인스턴스 풀 1개) ----------
   function burst(pos, color, count = 14, size = 1) {
+    if (calm && count > 2) count = Math.ceil(count * 0.35);
     for (let i = 0; i < count; i++) {
       const s = 0.14 * (size === 1 ? 0.7 + Math.random() * 0.9 : size * 6);
       particlePool.spawn(pos.x, pos.y, pos.z,
@@ -1250,7 +1509,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     burst(pos, 0xf6ac3e, 30);
     burst(pos, 0x88756d, 20);
     burst(pos, 0xffcf59, 16);
-    shake = 0.5;
+    addShake(0.5);
     if (window.BQ) BQ.sound('explosion');
     // 플레이어 넉백 — 밀린 위치가 블록 속이면 밀지 않는다 (벽 끼임 방지)
     if (!remote) {
@@ -1293,26 +1552,75 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   // 불꽃 총알: 밝은 주황 코어(강화) + 꼬리 불꽃 파티클
   const projGeo = new THREE.BoxGeometry(0.22, 0.22, 0.62); // 길쭉한 블록 볼트 (진행 방향 = Z)
   const projMat = new THREE.MeshBasicMaterial({ color: 0xf6ac3e, toneMapped: false });
+  const goldMat = new THREE.MeshBasicMaterial({ color: 0xffe27a, toneMapped: false }); // 황금 총알
   const PROJ_SPEED = 140; // 근접 히트스캔급 속도 (기존 26 → 5배 이상 빠르게, 정면 직선 관통)
   const PROJ_LIFE = 4.2;  // 사정거리 ≈ PROJ_SPEED×LIFE ≈ 580칸 (기존 대비 10배 이상 — 맵 끝까지 관통)
+  // 황금 총알(정답 보상): 남은 시간은 놀 때만 줄어든다 — 해설을 읽는 동안에는 멈춘다
+  let boostLeft = 0;
+  function setBulletBoost(seconds) { const n = Math.max(0, Number(seconds) || 0); boostLeft = n ? Math.max(boostLeft, n) : 0; }
+  function getBulletBoost() { return boostLeft; }
   function shootFrom(origin, dir, { remote } = {}) {
-    const p = new THREE.Mesh(projGeo, projMat);
+    const golden = !remote && boostLeft > 0;
+    const p = new THREE.Mesh(projGeo, golden ? goldMat : projMat);
     p.position.copy(origin);
-    p.userData = { dir: dir.clone().normalize(), life: PROJ_LIFE, remote };
+    p.userData = { dir: dir.clone().normalize(), life: PROJ_LIFE, remote, golden };
     p.lookAt(origin.clone().add(p.userData.dir));
     projectiles.push(p);
     scene.add(p);
     if (window.BQ) BQ.sound('shoot');
   }
-  // 플레이어 시점 사격 — 캐릭터 정면(크로스헤어) 방향으로 가슴 높이에서 직선 발사
-  function shoot() {
-    const dir = new THREE.Vector3();
-    camera.getWorldDirection(dir);
+  // 겨눌 곳 찾기: 화면 반직선에서 "내 캐릭터보다 먼" 첫 좀비·블록 (카메라와 나 사이의 것은 무시)
+  const AIM_FAR = 160, ASSIST_RANGE = 25, ASSIST_ANGLE = 12 * Math.PI / 180;
+  function aimPoint(ray, chest, pad) {
+    const skip = Math.max(0, chest.clone().sub(ray.origin).dot(ray.direction)) + 0.5;
+    const from = ray.origin.clone().addScaledVector(ray.direction, skip);
+    const zHit = zombieHitByRay(from, ray.direction, AIM_FAR, pad);
+    const bHit = raycastVoxel(from, ray.direction, AIM_FAR);
+    if (zHit && (!bHit || zHit.t < bHit.dist)) return zombieBody(zHit.z, from.y + ray.direction.y * zHit.t);
+    return from.addScaledVector(ray.direction, bHit ? bHit.dist + 0.05 : AIM_FAR);
+  }
+  // 좀비 몸통의 한 점 (높이는 y에 가깝게)
+  function zombieBody(z, y) {
+    const s = z.scale.x;
+    return new THREE.Vector3(z.position.x, Math.max(z.position.y + 0.4 * s, Math.min(z.position.y + 1.4 * s, y)), z.position.z);
+  }
+  // 버튼·F키용 가벼운 조준 도움: 바라보는 쪽 12도·25칸 안에서 벽에 가리지 않은 좀비
+  function assistTarget(chest) {
+    const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
+    let best = null;
+    for (const z of zombies) {
+      const dx = z.position.x - chest.x, dz = z.position.z - chest.z, d = Math.hypot(dx, dz);
+      if (d > ASSIST_RANGE) continue;
+      const along = dx * fx + dz * fz, angle = Math.acos(Math.max(-1, Math.min(1, along / (d || 1e-6))));
+      if (along <= 0 && d > 0.6) continue;
+      // 코앞의 좀비는 각도가 크게 벌어지므로 옆으로 0.9칸까지 봐준다
+      if (angle > ASSIST_ANGLE && Math.abs(dx * fz - dz * fx) > 0.9) continue;
+      const score = angle + d * 0.012;
+      if (best && score >= best.score) continue;
+      const to = zombieBody(z, chest.y), v = to.clone().sub(chest), len = v.length();
+      const wall = len > 0.3 ? raycastVoxel(chest, v.divideScalar(len), len) : null;
+      if (wall && wall.dist < len - 0.3) continue;
+      best = { score, to };
+    }
+    return best && best.to;
+  }
+  // 플레이어 사격 — 가슴에서 겨눈 곳으로 곧게. 좌표가 있으면 탭한 곳, 없으면 십자선 + 조준 도움
+  function shoot(clientX, clientY) {
+    const chest = player.pos.clone().add(new THREE.Vector3(0, 1.4, 0));
+    const tapped = Number.isFinite(clientX) && Number.isFinite(clientY);
+    const ray = tapped ? screenRay(clientX, clientY).ray : { origin: camera.position.clone(), direction: camera.getWorldDirection(new THREE.Vector3()) };
+    const to = (tapped ? null : assistTarget(chest)) || aimPoint(ray, chest, tapped ? 0.35 : 0.1);
+    const dir = to.sub(chest);
+    if (dir.length() < 0.5) dir.copy(ray.direction);
     dir.normalize();
-    // 총구를 캐릭터 정면 중앙(가슴 높이)에 두고 총알이 몸을 통과하지 않도록 살짝 앞에서 출발
-    const origin = player.pos.clone().add(new THREE.Vector3(0, 1.4, 0)).addScaledVector(dir, 0.9);
-    shootFrom(origin, dir);
-    return { origin, dir };
+    if (Math.hypot(dir.x, dir.z) > 0.05) { // 캐릭터도 쏘는 쪽으로 돌아선다
+      player.yaw = Math.atan2(dir.x, dir.z);
+      player.faceUntil = performance.now() + 400;
+    }
+    // 판정은 가슴에서 바로 시작한다 — 코앞의 좀비나 맞붙은 벽을 건너뛰지 않게
+    shootFrom(chest, dir);
+    burst(chest.clone().addScaledVector(dir, 0.7), boostLeft > 0 ? 0xffcf59 : 0xf6ac3e, 2, 0.3);
+    return { origin: chest, dir };
   }
   let onProjectileHit = null;
   function updateProjectiles(dt) {
@@ -1332,7 +1640,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
           const zHit = zombieHitByRay(p.position, p.userData.dir, seg);
           if (zHit && (!hit || zHit.t < hit.dist)) {
             burst(zHit.z.position.clone().add(new THREE.Vector3(0, 1, 0)), 0xf6ac3e, 10, 0.6);
-            damageZombie(zHit.z, gunDamage(), false);
+            damageZombie(zHit.z, gunDamage() * (p.userData.golden ? 2 : 1), false);
             scene.remove(p); projectiles.splice(i, 1); consumed = true; break;
           }
         }
@@ -1356,8 +1664,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       }
       if (consumed) continue;
       // 불꽃 꼬리 (프레임마다 작은 불꽃 파티클) + 코어 깜빡임
-      if (Math.random() < 0.85) burst(p.position, Math.random() < 0.5 ? 0xf6ac3e : 0xffcf59, 1, 0.34);
-      p.scale.setScalar(0.85 + Math.random() * 0.35);
+      const gold = p.userData.golden;
+      if (Math.random() < 0.85) burst(p.position, gold || Math.random() < 0.5 ? 0xffcf59 : 0xf6ac3e, 1, gold ? 0.5 : 0.34);
+      p.scale.setScalar((0.85 + Math.random() * 0.35) * (gold ? 1.6 : 1));
     }
   }
 
@@ -1488,95 +1797,151 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   beaconMesh.frustumCulled = false;
   beaconMesh.count = 0;
   scene.add(beaconMesh);
+  // 지금 찾아갈 문항의 빛기둥은 훨씬 굵고 진하다 (안개에도 묻히지 않는다)
+  const targetBeacon = new THREE.Mesh(
+    new THREE.BoxGeometry(0.8, BEACON_H + 8, 0.8),
+    new THREE.MeshBasicMaterial({ color: 0xffb52e, transparent: true, opacity: 0.55, depthWrite: false, toneMapped: false, fog: false })
+  );
+  targetBeacon.visible = false;
+  scene.add(targetBeacon);
   const _beaconM = new THREE.Matrix4();
+  const isOpen = (st) => st === 'pending' || st === 'trying'; // 아직 답할 수 있는 문항
   function refreshBeacons() {
     let n = 0;
+    targetBeacon.visible = false;
     for (const g of quizGroup.children) {
+      if (!isOpen(g.userData.state)) continue; // 푼 문항은 빛기둥을 끈다
+      if (g.userData.quizIndex === quizTarget) {
+        targetBeacon.position.set(g.position.x, g.userData.baseY + 1.9 + (BEACON_H + 8) / 2, g.position.z); // 번호표를 가리지 않게 그 위에서 시작
+        targetBeacon.visible = true;
+        continue;
+      }
       if (n >= BEACON_MAX) break;
-      if (g.userData.state !== 'pending') continue; // 푼 문항은 빛기둥을 끈다
       _beaconM.makeTranslation(g.position.x, g.userData.baseY + BEACON_H / 2, g.position.z);
       beaconMesh.setMatrixAt(n++, _beaconM);
     }
     beaconMesh.count = n;
     beaconMesh.instanceMatrix.needsUpdate = true;
   }
-  let quizId_ = 'none';
-  // 맵 전역에서 걸어서 닿을 수 있는(낮은) 지상 한 칸을 "순수 함수"로 고른다 (씨앗만으로 결정 →
-  // 폴링 재빌드 때도 같은 위치, 학생마다·문항마다 다른 곳). 용암/물/허공/고지대는 회피.
-  function pickQuizSpot(rndFn) {
-    for (let tries = 0; tries < 80; tries++) {
-      const ang = rndFn() * Math.PI * 2;
-      const radius = 12 + rndFn() * (WORLD_R - 20); // 중앙 성 밖 ~ 외곽까지 넓게 흩뿌림
-      const x = clampW(Math.round(Math.cos(ang) * radius));
-      const z = clampW(Math.round(Math.sin(ang) * radius));
-      const gy = topY(x, z);
-      if (gy > hillAt(x, z) + 2) continue;               // 탑/다리/나무 위 등 고지대 제외 (걸어서 도달 가능하게)
-      const surf = typeAt(x, gy, z);
-      if (!surf) continue;                               // 허공(하늘섬 구멍)
-      const d = BLOCK_TYPES[surf];
-      if (!d || d.hazard || d.swim) continue;            // 용암/물 위 금지
-      return { x, z, y: gy };
+  let quizId_ = 'none', quizPlan = null, quizPlanId = null, quizTarget = -1, quizCheckT = 0;
+  // 문항을 놓아도 되는 칸이면 "처음 땅"의 높이, 아니면 null (탑·나무 위, 물·용암, 허공, 용암 옆은 제외)
+  function quizGround(x, z) {
+    if (Math.abs(x) > WORLD_R - 2 || Math.abs(z) > WORLD_R - 2) return null;
+    const k = (x + WORLD_R) * GN + (z + WORLD_R), gy = baseTop[k];
+    if (gy < 0 || gy > hillAt(x, z) + 2) return null; // 걸어서(두 번 뛰어) 닿는 높이만
+    const d = BLOCK_TYPES[store.names[baseSurf[k]]];
+    if (!d || d.hazard || d.swim) return null;
+    for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+      const nd = BLOCK_TYPES[store.names[baseSurf[k + dx * GN + dz]]];
+      if (nd && nd.hazard) return null;
     }
-    const fx = clampW(Math.round(rndFn() * 40 - 20)), fz = clampW(Math.round(rndFn() * 40 - 20));
-    return { x: fx, z: fz, y: Math.min(hillAt(fx, fz) + 2, topY(fx, fz)) };
+    return gy;
   }
-  // 문항 위치: 아직 안 푼 문항과 "이미 푼 문항"의 씨앗을 달리해 서로 다른 장소에 생성 (풀면 딴 곳으로!)
-  function quizSpotFor(quizId, index, state) {
-    const salt = (state === 'correct' || state === 'wrong') ? 'solved' : 'pending';
-    return pickQuizSpot(mulberry32(hashStr(quizId + ':' + index + ':' + salt)));
+  // 1번 문항용 쉬운 자리: 남쪽 성문 밖, 시작 지점에서 8~13칸, 시작 화면에서 바로 보이는 평지.
+  // 학생이 무언가 짓기 전(엔진을 만들 때) 한 번만 계산해 모두 같은 자리를 쓴다.
+  function findEasySpots() {
+    const eye = new THREE.Vector3(SPAWN.x, 2, SPAWN.z);
+    const camPos = eye.clone().add(new THREE.Vector3(0, Math.sin(START_VIEW.pitch), -Math.cos(START_VIEW.pitch)).multiplyScalar(cam.dist));
+    const sees = (from, to) => { const v = to.clone().sub(from), len = v.length(); return !raycastVoxel(from, v.divideScalar(len), len); };
+    const found = [];
+    for (let z = RC + 5; z <= RC + 9; z++) for (const x of [2, -2, 3, -3, 4, -4, 5, -5]) {
+      const d = Math.hypot(x - SPAWN.x, z - SPAWN.z), gy = quizGround(x, z);
+      if (d < 8 || d > 13 || gy === null || gy !== hillAt(x, z)) continue;
+      let score = 0; // 블록 몸통이 시작 화면과 눈높이에서 얼마나 보이는가
+      for (const [ox, oy] of [[0, 0], [0, 0.3], [0.4, 0], [-0.4, 0], [0.6, 0], [-0.6, 0], [0.7, 0], [-0.7, 0]]) {
+        const c = new THREE.Vector3(x + ox, gy + 1.3 + oy, z);
+        score += (sees(camPos, c) ? 2 : 0) + (sees(eye, c) ? 1 : 0);
+      }
+      found.push({ x, z, y: gy, score });
+    }
+    const top = found.reduce((a, f) => Math.max(a, f.score), 0);
+    return found.filter((f) => f.score === top);
   }
-  const quizLabel = (index, state) => (state === 'correct' ? `${index + 1}번 ✓` : state === 'wrong' ? `${index + 1}번 ✗` : `${index + 1}번 ❓`);
+  let easySpots = [];
+  function planFor(quizId, count) {
+    if (quizPlan && quizPlanId === quizId && quizPlan.pending.length >= count) return;
+    const avoid = [{ x: SPAWN.x, z: SPAWN.z, r: 8 }, { x: MONUMENT.x, z: MONUMENT.z, r: 4 }];
+    for (const c of courses) avoid.push({ x: c.start.x, z: c.start.z, r: 4 });
+    for (const p of portals) avoid.push({ x: p.x, z: p.z, r: 5 });
+    for (const t of treasureGroup.children) avoid.push({ x: t.position.x, z: t.position.z, r: 3 });
+    quizPlan = planQuizSpots({ quizId, count, ground: quizGround, avoid, easy: easySpots });
+    quizPlanId = quizId;
+  }
+  // 자리는 표에서 꺼내고, 누가 그 위에 지었으면 높이만 첫 빈칸으로 올린다 (3칸까지 — 더 높으면 옆에서 닿을 수 있게 원래 높이)
+  function quizSpotFor(index, state) {
+    const p = (isOpen(state) ? quizPlan.pending : quizPlan.solved)[index];
+    let up = 0;
+    while (up <= 3 && store.get(p.x, p.y + 1 + up, p.z) !== 0) up++;
+    return { x: p.x, z: p.z, y: p.y + (up > 3 ? 0 : up) + 0.8 };
+  }
+  const QUIZ_MARKS = { pending: '❓', trying: '다시!', correct: '✓', wrong: '✗', fixed: '✓ 고쳤어요' };
+  const quizLabel = (index, state) => `${index + 1}번 ${QUIZ_MARKS[state]}`;
+  const cleanState = (st) => (QUIZ_MARKS[st] || st === 'hidden' ? st : 'pending');
+  const quizStateOf = []; // 문항 번호 → 상태 ('hidden'이면 그룹이 없다)
+  const quizGroupOf = (index) => quizGroup.children.find((c) => c.userData.quizIndex === index);
+  function dressQuiz(g, state) {
+    const u = g.userData;
+    if (u.inst) batch.remove(u.inst);
+    if (u.mark) { g.remove(u.mark); disposeObject(u.mark); }
+    u.state = state;
+    u.inst = batch.add(VOX.buildQuizBlock(state), { scale: QUIZ_SCALE });
+    u.mark = makeTextSprite(quizLabel(u.quizIndex, state), { size: 26, bg: 'rgba(0,0,0,0.55)' });
+    u.mark.position.y = 1.32;
+    g.add(u.inst.node, u.mark);
+  }
+  function putQuiz(g, spot) { g.position.set(spot.x, spot.y, spot.z); g.userData.baseY = spot.y; }
+  function addQuiz(index, state) {
+    const g = new THREE.Group();
+    g.userData = { quizIndex: index, state, baseY: 0, t: (index * 1.7) % 6 };
+    g.add(makeHitBox(1.2, 1.2, 1.2));
+    dressQuiz(g, state);
+    putQuiz(g, quizSpotFor(index, state));
+    quizGroup.add(g);
+    return g;
+  }
   function setQuizBlocks(quizId, count, states) {
     for (const child of [...quizGroup.children]) disposeObject(child);
     quizGroup.clear();
+    quizStateOf.length = 0;
+    const same = quizId_ === quizId;
     quizId_ = quizId;
     if (count) {
+      planFor(quizId, count);
       for (let i = 0; i < count; i++) {
-        const st = (states && states[i]) || 'pending';
-        const spot = quizSpotFor(quizId, i, st);
-        const g = new THREE.Group();
-        const inst = batch.add(VOX.buildQuizBlock(st), { scale: QUIZ_SCALE });
-        const mark = makeTextSprite(quizLabel(i, st), { size: 26, bg: 'rgba(0,0,0,0.55)' });
-        mark.position.y = 1.2;
-        g.add(inst.node, makeHitBox(1.2, 1.2, 1.2), mark);
-        g.position.set(spot.x, spot.y + 0.8, spot.z);
-        g.userData = { quizIndex: i, inst, mark, state: st, baseY: spot.y + 0.8, t: (i * 1.7) % 6 };
-        quizGroup.add(g);
+        quizStateOf[i] = cleanState((states && states[i]) || 'pending');
+        if (quizStateOf[i] !== 'hidden') addQuiz(i, quizStateOf[i]);
       }
     }
+    if (!same || !isOpen(quizStateOf[quizTarget])) quizTarget = -1; // 같은 퀴즈를 다시 받으면 찾아가던 문항을 유지
+    chooseTarget();
     refreshBeacons();
   }
   function updateQuizBlockState(index, state) {
-    const g = quizGroup.children.find((c) => c.userData.quizIndex === index);
-    if (!g) return;
-    const prev = g.userData.state;
-    g.userData.state = state;
-    if (prev !== state) {
-      // 상태 색이 다른 모델로 교체 (대기 = 호박색, 정답 = 초록, 오답 = 회갈색)
-      batch.remove(g.userData.inst);
-      g.userData.inst = batch.add(VOX.buildQuizBlock(state), { scale: QUIZ_SCALE });
-      g.add(g.userData.inst.node);
-      const old = g.userData.mark;
-      const mark = makeTextSprite(quizLabel(index, state), { size: 26, bg: 'rgba(0,0,0,0.55)' });
-      mark.position.copy(old.position);
-      g.remove(old);
-      disposeObject(old);
-      g.add(mark);
-      g.userData.mark = mark;
+    state = cleanState(state);
+    const prev = quizStateOf[index];
+    if (prev === undefined || prev === state) return;
+    quizStateOf[index] = state;
+    let g = quizGroupOf(index);
+    if (state === 'hidden') {
+      if (g) { disposeObject(g); quizGroup.remove(g); }
+    } else if (!g) {
+      g = addQuiz(index, state);
+    } else {
+      dressQuiz(g, state);
+      if (state === 'correct' || state === 'fixed') burst(g.position, 0x9abc45, 24);
+      // 답을 마친 문항은 바로 다른 장소로 이동 — 다시 접속해도 같은 자리표를 쓴다. '다시!'는 제자리에 남는다
+      if (isOpen(prev) !== isOpen(state)) {
+        burst(g.position.clone(), 0xffcf59, 14); // 사라지는 연출
+        putQuiz(g, quizSpotFor(index, state));
+        burst(g.position.clone().add(new THREE.Vector3(0, 0.6, 0)), 0x83d3d9, 14); // 등장 연출
+      }
     }
-    if (state === 'correct') burst(g.position, 0x9abc45, 24);
-    // 방금 푼(정답/오답) 문항은 즉시 다른 장소로 이동 — 재빌드(폴링) 때와 같은 결정적 위치로
-    if (prev === 'pending' && (state === 'correct' || state === 'wrong')) {
-      burst(g.position.clone(), 0xffcf59, 14); // 사라지는 연출
-      const spot = quizSpotFor(quizId_, index, state); // state가 correct/wrong → 'solved' 위치 (재빌드와 동일)
-      g.position.set(spot.x, spot.y + 0.8, spot.z);
-      g.userData.baseY = spot.y + 0.8;
-      burst(g.position.clone().add(new THREE.Vector3(0, 0.6, 0)), 0x83d3d9, 14); // 등장 연출
-    }
+    if (index === quizTarget && !isOpen(state)) quizTarget = -1;
+    chooseTarget();
     refreshBeacons();
   }
   function celebrateQuizBlock(index) {
-    const g = quizGroup.children.find((c) => c.userData.quizIndex === index);
+    const g = quizGroupOf(index);
     if (g) { burst(g.position, 0xffcf59, 30); burst(g.position, 0x9abc45, 20); }
   }
   function nearestQuizBlock() {
@@ -1589,29 +1954,96 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
     return best;
   }
+
+  // ---------- 찾아갈 문항 ----------
+  const flatDist = (g) => Math.hypot(g.position.x - player.pos.x, g.position.z - player.pos.z);
+  const openQuizzes = () => quizGroup.children.filter((g) => isOpen(g.userData.state)).sort((a, b) => flatDist(a) - flatDist(b));
+  // 정해 둔 문항이 없으면 가장 가까운 것. 시작할 때는 성문 밖의 1번을 먼저 권한다
+  function chooseTarget() {
+    if (isOpen(quizStateOf[quizTarget])) return;
+    const open = openQuizzes();
+    const first = open.find((g) => g.userData.quizIndex === 0 && flatDist(g) <= 16);
+    quizTarget = open.length ? (first || open[0]).userData.quizIndex : -1;
+  }
+  function nextQuiz() {
+    const g = quizTarget >= 0 ? quizGroupOf(quizTarget) : null;
+    if (!g) return null;
+    const dx = g.position.x - player.pos.x, dz = g.position.z - player.pos.z;
+    const sin = Math.sin(cam.yaw), cos = Math.cos(cam.yaw);
+    // 카메라 앞 = (-sin,-cos), 오른쪽 = (cos,-sin)
+    return { index: quizTarget, dist: Math.hypot(dx, dz), bearing: Math.atan2(dx * cos - dz * sin, -dx * sin - dz * cos), dy: g.userData.baseY - 0.8 + 0.5 - player.pos.y };
+  }
+  function cycleQuizTarget() {
+    const open = openQuizzes();
+    if (open.length > 1) {
+      const at = open.findIndex((g) => g.userData.quizIndex === quizTarget);
+      quizTarget = open[(at + 1) % open.length].userData.quizIndex;
+      refreshBeacons();
+    }
+    return nextQuiz();
+  }
   function updateQuizBlocks(dt) {
     for (const g of quizGroup.children) {
+      if (calm) { g.position.y = g.userData.baseY; continue; }
       g.userData.t += dt;
-      g.rotation.y += dt * (g.userData.state === 'pending' ? 1.2 : 0.2);
+      g.rotation.y += dt * (isOpen(g.userData.state) ? 1.2 : 0.2);
       g.position.y = g.userData.baseY + Math.sin(g.userData.t * 1.8) * 0.16;
     }
+    // 다 왔으면 기둥을 흐리게 — 문제 블록과 번호표가 잘 보이게
+    if (targetBeacon.visible) {
+      const d = Math.hypot(targetBeacon.position.x - player.pos.x, targetBeacon.position.z - player.pos.z);
+      targetBeacon.material.opacity = 0.12 + 0.43 * Math.max(0, Math.min(1, (d - 2.5) / 6));
+    }
+    // 누가 문항 자리에 블록을 놓거나 치웠으면 높이를 다시 맞춘다 (0.5초마다)
+    quizCheckT -= dt;
+    if (quizCheckT > 0 || !quizPlan) return;
+    quizCheckT = 0.5;
+    let moved = false;
+    for (const g of quizGroup.children) {
+      const y = quizSpotFor(g.userData.quizIndex, g.userData.state).y;
+      if (y !== g.userData.baseY) { g.userData.baseY = y; moved = true; }
+    }
+    if (moved) refreshBeacons();
   }
+
+  // ---------- 우리 반 탑 (학급 목표 단계, 보기 전용 — 부딪히지 않는다) ----------
+  let monument = null, classStage = -1;
+  function setClassStage(stage) {
+    const n = Math.max(0, Math.min(VOX.MONUMENT_MAX, Math.floor(Number(stage) || 0)));
+    if (n === classStage) return;
+    const grew = classStage >= 0 && n > classStage; // 처음 알려 준 단계는 축하하지 않는다
+    classStage = n;
+    if (monument) batch.remove(monument);
+    monument = batch.add(VOX.buildMonument(n), { shadow: null });
+    monument.node.position.set(MONUMENT.x, topYBase(MONUMENT.x, MONUMENT.z) + 0.5, MONUMENT.z);
+    scene.add(monument.node);
+    if (!grew) return;
+    const at = monument.node.position.clone().add(new THREE.Vector3(0, monument.model.size[1], 0));
+    for (const c of [0xffcf59, 0x9abc45, 0x79e1dd]) burst(at, c, 18);
+    if (!calm) launchFirework(at);
+  }
+  const topYBase = (x, z) => baseTop[(x + WORLD_R) * GN + (z + WORLD_R)];
 
   // ---------- 원격 플레이어 ----------
   const remotes = new Map(); // id → {mesh, target:{pos,yaw}, anim}
   function addRemote(id, { name, avatar }) {
     if (remotes.has(id)) removeRemote(id);
-    const m = buildCharacter(batch, avatar || 'steve', name || '친구');
+    const m = buildCharacter(batch, avatar || 'explorer', name || '친구');
     m.position.set(0, 1, 0);
     scene.add(m);
-    remotes.set(id, { mesh: m, target: { pos: new THREE.Vector3(0, 1, 0), yaw: 0 }, anim: 'idle' });
+    remotes.set(id, { mesh: m, target: { pos: new THREE.Vector3(0, 1, 0), yaw: 0 }, anim: 'idle', left: 0, seen: false });
   }
-  function updateRemote(id, { x, y, z, yaw, anim }) {
+  // interval(ms): 다음 위치가 올 때까지 걸릴 시간. 그 시간에 걸쳐 같은 빠르기로 걷게 해, 드문드문 와도 순간이동하지 않는다
+  function updateRemote(id, { x, y, z, yaw, anim, interval }) {
     const r = remotes.get(id);
     if (!r) return;
     r.target.pos.set(x, y, z);
     r.target.yaw = yaw;
     r.anim = anim;
+    r.left = Math.max(0.05, Math.min(3, (Number(interval) || 100) / 1000));
+    // 처음 받은 자리나 아주 먼 자리(처음 자리로 돌아감)는 걸어가지 않고 바로 옮긴다
+    if (!r.seen || r.mesh.position.distanceTo(r.target.pos) > 16) { r.mesh.position.copy(r.target.pos); r.left = 0; }
+    r.seen = true;
   }
   function removeRemote(id) {
     const r = remotes.get(id);
@@ -1623,12 +2055,16 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
   function updateRemotes(dt) {
     for (const r of remotes.values()) {
-      r.mesh.position.lerp(r.target.pos, Math.min(1, dt * 10));
+      const moving = r.left > 0;
+      r.mesh.position.lerp(r.target.pos, moving ? Math.min(1, dt / r.left) : 1);
+      r.left = Math.max(0, r.left - dt);
+      // 다음 소식이 조금 늦어도 걸음이 끊겨 보이지 않게 잠깐 이어 걷고, 오래 없으면 멈춘다
+      r.still = moving ? 0 : (r.still || 0) + dt;
       let dy = r.target.yaw - r.mesh.rotation.y;
       while (dy > Math.PI) dy -= Math.PI * 2;
       while (dy < -Math.PI) dy += Math.PI * 2;
       r.mesh.rotation.y += dy * Math.min(1, dt * 10);
-      animateCharacter(r.mesh, r.anim === 'walk', dt);
+      animateCharacter(r.mesh, r.anim === 'walk' && r.still < 0.25, dt);
     }
   }
 
@@ -1840,7 +2276,13 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
 
   // ---------- 타임어택 링 (plaza 점프코스 시작/골) ----------
   const courses = [];
-  let courseActive = false, courseT0 = 0;
+  let courseActive = null, courseT0 = 0; // 진행 중인 코스 (없으면 null)
+  const COURSE_FAR = 25, COURSE_LIMIT = 180000;
+  function cancelCourse() {
+    if (!courseActive) return;
+    courseActive = null;
+    emit('courseCancel', {});
+  }
   function makeRing(x, y, z, colors) {
     // 눕힌 계단식 고리 (그림자 없음 — 발판 위에 떠 있는 표식)
     const ring = batch.add(VOX.buildRing(0.7, 0.16, colors[0], colors[1], 'xz'), { shadow: null }).node;
@@ -1870,17 +2312,19 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       const onStart = nearPlatform(c.start), onGoal = nearPlatform(c.goal);
       if (onStart && !c.wasOnStart) {
         // 시작 링 밟음 → 타이머 시작 (다시 밟으면 재시작)
-        courseActive = true; courseT0 = now;
+        courseActive = c; courseT0 = now;
         burst(new THREE.Vector3(c.start.x, c.start.y + 1, c.start.z), 0x52b799, 12, 0.5);
         emit('courseStart');
       }
-      if (onGoal && !c.wasOnGoal && courseActive) {
-        courseActive = false;
+      if (onGoal && !c.wasOnGoal && courseActive === c) {
+        courseActive = null;
         burst(new THREE.Vector3(c.goal.x, c.goal.y + 1, c.goal.z), 0xffcf59, 24);
         emit('courseEnd', (now - courseT0) / 1000);
       }
       c.wasOnStart = onStart; c.wasOnGoal = onGoal;
     }
+    // 멀리 떠났거나 너무 오래 걸리면 조용히 끝낸다 — 초시계가 화면에 계속 남지 않게
+    if (courseActive && (now - courseT0 > COURSE_LIMIT || Math.hypot(player.pos.x - courseActive.start.x, player.pos.z - courseActive.start.z) > COURSE_FAR)) cancelCourse();
   }
 
   // ---------- 왕관 (중앙 타워 꼭대기 도달, 쿨다운 30초) ----------
@@ -1975,6 +2419,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   seedPortals();
   seedCourses();
   seedAnimals();
+  easySpots = findEasySpots();
 
   // ---------- 루프 ----------
   let shake = 0;
@@ -1993,19 +2438,19 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   resize();
 
   // ---------- 좀비 (5종: 1수준=가장 강하고 큼 ~ 5수준=기본) ----------
+  // 움직임은 ZOMBIE_MOVES(돌진·경비·가로채기·옆치기·느림보), 생김새는 voxel.js가 종류마다 다르게 만든다
   // color = 몸 색(처치 파티클용) — 모델 색은 voxel.js의 ZOMBIE_LOOKS와 같다
   const ZOMBIE_TYPES = {
-    1: { name: '거대 좀비', hp: 260, scale: 1.9, speed: 1.9, dmg: 22, points: 120, color: VOX.ZOMBIE_LOOKS[1].body },
-    2: { name: '정예 좀비', hp: 160, scale: 1.55, speed: 2.1, dmg: 16, points: 70, color: VOX.ZOMBIE_LOOKS[2].body },
-    3: { name: '강화 좀비', hp: 100, scale: 1.3, speed: 2.3, dmg: 12, points: 40, color: VOX.ZOMBIE_LOOKS[3].body },
+    1: { name: '거대 좀비', hp: 260, scale: 1.9, speed: 1.6, dmg: 22, points: 120, color: VOX.ZOMBIE_LOOKS[1].body },
+    2: { name: '정예 좀비', hp: 160, scale: 1.55, speed: 2.4, dmg: 16, points: 70, color: VOX.ZOMBIE_LOOKS[2].body },
+    3: { name: '강화 좀비', hp: 100, scale: 1.3, speed: 2.7, dmg: 12, points: 40, color: VOX.ZOMBIE_LOOKS[3].body },
     4: { name: '변이 좀비', hp: 60, scale: 1.12, speed: 2.5, dmg: 8, points: 22, color: VOX.ZOMBIE_LOOKS[4].body },
-    5: { name: '기본 좀비', hp: 30, scale: 0.95, speed: 2.6, dmg: 5, points: 10, color: VOX.ZOMBIE_LOOKS[5].body },
+    5: { name: '기본 좀비', hp: 30, scale: 0.95, speed: 1.8, dmg: 5, points: 10, color: VOX.ZOMBIE_LOOKS[5].body },
   };
-  // 스폰 가중치: 약한 좀비(4·5수준)가 흔하고, 강한 좀비(1·2수준)는 드물게
-  const SPAWN_WEIGHTS = [5, 5, 5, 5, 4, 4, 4, 3, 3, 2, 1];
   const MAX_ZOMBIES = 14;
+  const DESPAWN_DIST = 55; // 이보다 멀어진 좀비는 조용히 사라진다 → 새로 간 곳에도 좀비가 나온다
   const zombies = [];
-  let zombieSpawnAt = 0;
+  let zombieSpawnAt = performance.now() + 8000; // 들어오자마자 달려들지 않게 잠깐 기다린다
 
   function buildZombie(level) {
     const t = ZOMBIE_TYPES[level];
@@ -2013,12 +2458,20 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const inst = batch.add(VOX.buildZombie(level));
     // HP 바 (초록, 위에 표시)
     const bar = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x52b799, depthTest: false, toneMapped: false }));
-    bar.position.y = 2.1; bar.scale.set(0.9, 0.12, 1);
+    const barY = inst.model.size[1] + 0.22; // 뿔·모자 위
+    bar.position.y = barY; bar.scale.set(0.9, 0.12, 1);
     const barBg = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x593531, depthTest: false, toneMapped: false }));
-    barBg.position.y = 2.1; barBg.scale.set(0.94, 0.16, 1); barBg.renderOrder = 1; bar.renderOrder = 2;
+    barBg.position.y = barY; barBg.scale.set(0.94, 0.16, 1); barBg.renderOrder = 1; bar.renderOrder = 2;
     g.add(barBg, bar, inst.node);
     g.scale.setScalar(t.scale);
-    g.userData = { level, hp: t.hp, maxHp: t.hp, bar, inst, armL: inst.joints.armL, armR: inst.joints.armR, phase: Math.random() * 6, biteAt: 0, flashUntil: 0 };
+    g.userData = {
+      level, move: ZOMBIE_MOVES[level], hp: t.hp, maxHp: t.hp, bar, inst, armL: inst.joints.armL, armR: inst.joints.armR,
+      phase: Math.random() * 6, biteAt: 0, flashUntil: 0,
+      need: Math.ceil(1.9 * t.scale), // 서 있을 때 필요한 머리 위 빈칸 수
+      steer: { x: 0, z: 0, home: null, aggro: 0, side: Math.random() < 0.5 ? -1 : 1, mode: 'walk', modeT: 0, dirX: 0, dirZ: 1 },
+      gy: 0, detourT: 0, detourSide: Math.random() < 0.5 ? -1 : 1, detourN: 0, freeT: 0, noChargeUntil: 0,
+      corner: Math.floor(Math.random() * 4), stuckT: 0, alert: false, returning: false, ring: null,
+    };
     return g;
   }
 
@@ -2028,56 +2481,173 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   // 수준별 세력권(감지) 기본 반경 — 강하고 큰 좀비일수록 넓게 감시
   const AGGRO_BASE = { 1: 24, 2: 20, 3: 17, 4: 14, 5: 12 };
 
-  function spawnZombie() {
-    // 약한 좀비 위주로 무작위 종류
-    const level = SPAWN_WEIGHTS[Math.floor(Math.random() * SPAWN_WEIGHTS.length)];
-    // 플레이어에서 14~26칸 떨어진 지상에 스폰
-    // 나무·성벽 꼭대기가 아닌 맨땅을 고른다 (몇 번 다시 뽑아도 없으면 마지막 자리 사용)
-    let x = 0, z = 0;
-    for (let tries = 0; tries < 8; tries++) {
-      const ang = Math.random() * Math.PI * 2;
-      const rad = 14 + Math.random() * 12;
-      x = clampW(Math.round(player.pos.x + Math.cos(ang) * rad));
-      z = clampW(Math.round(player.pos.z + Math.sin(ang) * rad));
-      if (topY(x, z) <= hillAt(x, z) + 1) break;
+  // 좀비가 설 수 있는 바닥: y보다 1칸 위 ~ 3칸 아래에서 머리 위가 비어 있는 첫 블록. 없으면 null.
+  // (칸의 맨 위 블록을 쓰지 않으므로 지붕·다리 밑을 지나가고, 지붕 위로 순간이동하지 않는다)
+  function groundNear(x, z, y, need) {
+    for (let by = y + 1; by >= y - 3; by--) {
+      if (!solid(x, by, z)) continue;
+      let clear = true;
+      for (let k = by + 1; k <= Math.max(by, y) + need && clear; k++) clear = !solid(x, k, z);
+      if (!clear) continue;
+      const above = BLOCK_TYPES[typeAt(x, by + 1, z)];
+      return above && above.hazard ? null : by; // 용암에는 들어가지 않는다
     }
-    const gy = topY(x, z);
-    const z2 = buildZombie(level);
-    z2.position.set(x, gy + 0.5, z);
-    // 개별 세력권: 홈(스폰 지점) 기준 aggro 반경 안에 플레이어가 들어오면만 추적한다
-    z2.userData.home = { x, z };
-    z2.userData.aggro = AGGRO_BASE[level] + (Math.random() * 4 - 1); // 좀비마다 조금씩 다른 영역값
-    z2.userData.wanderT = Math.random() * 4;
-    z2.userData.wander = { x, z };
-    zombies.push(z2);
-    scene.add(z2);
+    return null;
+  }
+  const inKeep = (x, z) => Math.abs(x) < RC + 0.6 && Math.abs(z) < RC + 0.6; // 중앙 성 안(시작 지점)은 안전지대
+  const QUIZ_SAFE_R = 4.2;
+  let quizSafe = null; // 학생이 서 있는 문항 둘레 {x, z} — 좀비가 들어오지 않는다
+  function zombieBarred(nx, nz, ox, oz) {
+    if (inKeep(nx, nz) && !inKeep(ox, oz)) return true;
+    if (!quizSafe) return false;
+    const d = Math.hypot(nx - quizSafe.x, nz - quizSafe.z);
+    return d < QUIZ_SAFE_R && d < Math.hypot(ox - quizSafe.x, oz - quizSafe.z); // 나가는 것은 된다
   }
 
-  // 좀비 지상 이동 (물리 근사) — 오를 수 없는 높이(벽/탑)는 막아 높은 곳을 못 따라오게 한다.
-  // 반환: 실제로 이동했으면 true
-  function zombieMoveTo(z, tx, tz, speed, dt) {
-    const dx = tx - z.position.x, dz = tz - z.position.z;
+  // 구역이 바뀌거나 75초가 지나면 나오는 종류도 바뀐다
+  const trioNow = () => zoneIndexAt(player.pos.x, player.pos.z) + Math.floor(worldTime / 75);
+  // 지난 차례의 종류는 쫓는 중이 아니고 눈에 안 띌 때(멀거나 등 뒤) 한 마리씩 물러난다 → 새 종류가 들어올 자리가 생긴다
+  function retireOldKind() {
+    const trio = zombieTrio(trioNow());
+    const old = zombies.find((z) => {
+      if (trio.includes(z.userData.level) || !['home', 'patrol'].includes(z.userData.mode)) return false;
+      const dx = z.position.x - player.pos.x, dz = z.position.z - player.pos.z, d = Math.hypot(dx, dz);
+      return d > 28 || (d > 12 && dx * Math.sin(cam.yaw) + dz * Math.cos(cam.yaw) > 0);
+    });
+    if (old) removeZombie(old);
+  }
+
+  function spawnZombie() {
+    // 플레이어에서 14~26칸 떨어진 맨땅에 스폰 (나무·성벽 꼭대기, 성 안, 문항 옆, 물·용암은 다시 뽑는다)
+    let spot = null;
+    for (let tries = 0; tries < 12 && !spot; tries++) {
+      const ang = Math.random() * Math.PI * 2;
+      const rad = 14 + Math.random() * 12;
+      const x = clampW(Math.round(player.pos.x + Math.cos(ang) * rad));
+      const z = clampW(Math.round(player.pos.z + Math.sin(ang) * rad));
+      const y = topY(x, z), def = BLOCK_TYPES[typeAt(x, y, z)];
+      if (Math.hypot(x - player.pos.x, z - player.pos.z) < 12) continue; // 맵 끝에서 잘려 코앞에 나오지 않게
+      if (!def || def.hazard || def.swim || y > hillAt(x, z) + 1 || inKeep(x, z)) continue;
+      if (zombieBarred(x, z, Infinity, Infinity)) continue;
+      spot = { x, y, z };
+    }
+    if (!spot) return false;
+    const { x, y, z } = spot;
+    const level = pickZombieKind(zombies.map((o) => o.userData.level), trioNow(), Math.random());
+    if (level === null) return false;
+    placeZombie(level, x, y, z);
+    return true;
+  }
+  function placeZombie(level, x, y, z) {
+    const z2 = buildZombie(level), u = z2.userData;
+    z2.position.set(x, y + 0.5, z);
+    u.gy = y;
+    // 개별 세력권: 홈(스폰 지점) 기준 aggro 반경 안에 플레이어가 들어오면만 추적한다
+    u.home = { x, z };
+    u.aggro = AGGRO_BASE[level] + (Math.random() * 4 - 1); // 좀비마다 조금씩 다른 영역값
+    u.wanderT = Math.random() * 4;
+    u.wander = { x, z };
+    zombies.push(z2);
+    scene.add(z2);
+    return z2;
+  }
+
+  // 한 걸음 옮기기 — 갈 수 있는 바닥이 있을 때만 (한 칸보다 높은 벽·탑은 못 오른다)
+  function zombieStep(z, dx, dz) {
+    const u = z.userData, p = z.position, len = Math.hypot(dx, dz);
+    if (len < 1e-6) return false;
+    const nx = clampW(p.x + dx), nz = clampW(p.z + dz);
+    if (zombieBarred(nx, nz, p.x, p.z)) return false;
+    const cx = Math.round(nx), cz = Math.round(nz);
+    const g = groundNear(cx, cz, u.gy, u.need);
+    if (g === null) return false;
+    // 몸 앞쪽 0.3칸도 확인해 벽에 파묻히지 않게 한다
+    const ax = Math.round(nx + (dx / len) * 0.3), az = Math.round(nz + (dz / len) * 0.3);
+    if ((ax !== cx || az !== cz) && groundNear(ax, az, g, u.need) === null) return false;
+    p.x = nx; p.z = nz; u.gy = g;
+    return true;
+  }
+  function turnTo(z, yaw, dt) {
+    let d = yaw - z.rotation.y;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    z.rotation.y += d * Math.min(1, dt * 10);
+  }
+  // 좀비 지상 이동 — 막히면 벽을 따라 미끄러지고, 그래도 막히면 옆으로 60도 비켜 돌아간다.
+  // fixed면 방향을 바꾸지 않는다(돌진). 반환: 실제로 이동했으면 true
+  function zombieMoveTo(z, tx, tz, speed, dt, fixed) {
+    const u = z.userData;
+    let dx = tx - z.position.x, dz = tz - z.position.z;
     const dist = Math.hypot(dx, dz);
     if (dist < 0.06) return false;
-    const step = Math.min(dist, speed * dt);
-    const nx = clampW(z.position.x + (dx / dist) * step);
-    const nz = clampW(z.position.z + (dz / dist) * step);
-    const curGY = topY(Math.round(z.position.x), Math.round(z.position.z));
-    const nextGY = topY(Math.round(nx), Math.round(nz));
-    if (nextGY - curGY > CLIMB_STEP) return false; // 한 칸에 오를 수 없는 높이 → 이동 취소
-    z.position.x = nx; z.position.z = nz;
-    z.rotation.y = Math.atan2(dx, dz);
-    return true;
+    dx /= dist; dz /= dist;
+    let step = Math.min(dist, speed * dt);
+    if (fixed) { turnTo(z, Math.atan2(dx, dz), dt); return zombieStep(z, dx * step, dz * step); }
+    if (u.detourT > 0) {
+      u.detourT -= dt;
+      const a = u.detourSide * Math.PI / 3, c = Math.cos(a), s = Math.sin(a), ox = dx;
+      dx = ox * c - dz * s; dz = ox * s + dz * c;
+      step = speed * dt;
+    }
+    turnTo(z, Math.atan2(dx, dz), dt);
+    if (zombieStep(z, dx * step, dz * step)) {
+      u.freeT += dt;
+      if (u.detourT <= 0 && u.freeT > 1) u.detourN = 0;
+      return true;
+    }
+    u.freeT = 0;
+    // 한 축으로만 — 벽을 따라 미끄러진다
+    const alongX = Math.abs(dx) > 0.25 && zombieStep(z, Math.sign(dx) * step, 0);
+    if (alongX || (Math.abs(dz) > 0.25 && zombieStep(z, 0, Math.sign(dz) * step))) return true;
+    // 옆걸음 시작 (막힐수록 길게, 다섯 번 막히면 반대쪽으로)
+    if (u.detourT > 0) u.detourSide = -u.detourSide;
+    else if (++u.detourN > 4) { u.detourN = 1; u.detourSide = -u.detourSide; }
+    u.detourT = 1.4 * Math.max(1, u.detourN) / speed; // 느린 좀비도 같은 거리만큼 비켜 간다
+    return false;
+  }
+  // 서로 밀어내기 — 겹쳐서 몇 마리인지 안 보이는 일을 막는다
+  function separateZombies(dt) {
+    const cap = 3 * dt;
+    for (let i = 0; i < zombies.length; i++) for (let j = i + 1; j < zombies.length; j++) {
+      const a = zombies[i], b = zombies[j];
+      const gap = 0.45 * (a.scale.x + b.scale.x);
+      let dx = b.position.x - a.position.x, dz = b.position.z - a.position.z;
+      let d = Math.hypot(dx, dz);
+      if (d >= gap || Math.abs(a.position.y - b.position.y) > 2) continue;
+      const push = Math.min(cap, (gap - d) / 2);
+      if (d < 1e-3) { dx = Math.cos(i + j * 2.4); dz = Math.sin(i + j * 2.4); d = 1; } // 완전히 겹쳤으면 번호로 방향을 정한다
+      // 준비·돌진 중인 거대 좀비는 밀리지 않고 상대가 비킨다
+      const heavyA = a.userData.ring || a.userData.steer.mode === 'dash', heavyB = b.userData.ring || b.userData.steer.mode === 'dash';
+      if (!heavyA) zombieStep(a, -(dx / d) * push, -(dz / d) * push);
+      if (!heavyB) zombieStep(b, (dx / d) * push, (dz / d) * push);
+    }
+  }
+
+  // 돌진 예고: 바닥 고리 + 밝아진 몸 + 치켜든 팔 (색·모양·움직임으로 함께 알린다)
+  const WARN_TINT = 0xffcf59;
+  function showWarning(z, on) {
+    const u = z.userData;
+    if (on === !!u.ring) return;
+    if (on) {
+      u.ring = batch.add(VOX.buildRing(1.6, 0.24, 0xe03e46, 0xffcf59, 'xz'), { shadow: null });
+      u.ring.node.position.set(z.position.x, z.position.y + 0.12, z.position.z);
+      scene.add(u.ring.node);
+    } else { batch.remove(u.ring); u.ring = null; }
+    batch.setTint(u.inst, on ? WARN_TINT : null, 0.4);
+  }
+  function removeZombie(z) {
+    showWarning(z, false);
+    const idx = zombies.indexOf(z);
+    if (idx >= 0) zombies.splice(idx, 1);
+    scene.remove(z);
+    disposeObject(z);
   }
 
   function killZombie(z, byExplosion) {
     const t = ZOMBIE_TYPES[z.userData.level];
     burst(z.position.clone().add(new THREE.Vector3(0, 0.8, 0)), t.color, byExplosion ? 10 : 18);
     burst(z.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 0x9abc45, 8);
-    const idx = zombies.indexOf(z);
-    if (idx >= 0) zombies.splice(idx, 1);
-    scene.remove(z);
-    disposeObject(z);
+    removeZombie(z);
     emit('zombieKilled', { level: z.userData.level, points: t.points, name: t.name });
   }
 
@@ -2101,32 +2671,26 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
   }
 
-  // 발사체 경로에서 가장 먼저 맞는 좀비 (구 근사 교차)
-  function zombieHitByRay(origin, dir, maxT) {
+  // 발사체 경로에서 가장 먼저 맞는 좀비 — 발끝부터 머리까지 덮는 세로 캡슐. pad = 탭 조준용 여유
+  function zombieHitByRay(origin, dir, maxT, pad = 0) {
     let best = null;
     for (const z of zombies) {
-      const oc = _zTmp.copy(origin).sub(z.position); oc.y -= 0.95 * z.scale.x; // 몸통 중심 (크기에 비례)
-      const r = 0.62 * z.scale.x;
-      const b = oc.dot(dir);
-      const c = oc.dot(oc) - r * r;
-      const disc = b * b - c;
-      if (disc < 0) continue;
-      const tHit = -b - Math.sqrt(disc);
-      if (tHit >= 0 && tHit <= maxT && (!best || tHit < best.t)) best = { z, t: tHit };
+      const s = z.scale.x, p = z.position;
+      const t = rayCapsule(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, p.x, p.z, p.y + 0.5 * s, p.y + 1.35 * s, 0.5 * s + pad);
+      if (t >= 0 && t <= maxT && (!best || t < best.t)) best = { z, t };
     }
     return best;
   }
-  const _zTmp = new THREE.Vector3();
 
   // 플레이어 피해 (좀비에게 물림) — 방어력만큼 경감
   function hurtPlayer(dmg) {
     const now = performance.now();
-    if (now < player.invulnUntil) return;
+    if (safe || now < player.invulnUntil) return;
     const applied = Math.max(1, Math.round(dmg - player.armor));
     player.hp = Math.max(0, player.hp - applied);
     player.lastHurtAt = now;
     player.invulnUntil = now + 550;
-    shake = Math.max(shake, 0.35);
+    addShake(0.35);
     if (window.BQ) BQ.sound('wrong');
     burst(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 0xc82d2c, 10, 0.5);
     emit('playerHurt', { hp: player.hp, maxHp: player.maxHp, applied });
@@ -2143,62 +2707,137 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     burst(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 0xfffaf0, 24);
   }
 
+  // 발밑 바닥 추적 — 바닥이 사라지면 내려가고, 몸이 블록에 묻히면 위로 비킨다. 설 곳이 없으면 false
+  function settleZombie(z, dt) {
+    const u = z.userData, x = Math.round(z.position.x), cz = Math.round(z.position.z);
+    if (!solid(x, u.gy, cz) || solid(x, u.gy + 1, cz)) {
+      let g = null;
+      if (solid(x, u.gy + 1, cz)) { for (let k = 1; k <= 4 && g === null; k++) if (solid(x, u.gy + k, cz) && !solid(x, u.gy + k + 1, cz) && !solid(x, u.gy + k + 2, cz)) g = u.gy + k; if (g === null) g = u.gy; }
+      else for (let y = u.gy - 1; y >= WORLD_Y_MIN && g === null; y--) if (solid(x, y, cz)) g = y;
+      if (g === null) return false; // 하늘섬 구멍으로 떨어졌다
+      u.gy = g;
+    }
+    const to = u.gy + 0.5;
+    z.position.y = Math.abs(to - z.position.y) < 0.02 ? to : z.position.y + (to - z.position.y) * Math.min(1, dt * 12);
+    if (u.ring) u.ring.node.rotation.y += calm ? 0 : dt * 3;
+    return true;
+  }
+  // 종류·상태별 자세: 팔 2개와 몸 전체 기울기만 움직인다
+  function poseZombie(z, mode, moving, dt) {
+    const u = z.userData, k = Math.min(1, dt * 12), body = u.inst.node;
+    if (moving) u.phase += dt * (mode === 'dash' ? 14 : u.move === 'seek' ? 4 : 7);
+    const sw = moving ? Math.sin(u.phase) * 0.12 : 0;
+    const arm = mode === 'warn' ? -1.35 : mode === 'rest' ? 0.75 : mode === 'dash' ? -0.35 : u.move === 'seek' ? 0.35 : 0; // 예고 = 팔 번쩍, 쉬기 = 축 처짐
+    const lean = mode === 'dash' ? 0.32 : mode === 'warn' ? -0.14 : mode === 'rest' ? 0.2 : u.move === 'intercept' && mode === 'intercept' ? 0.16 : 0;
+    u.armL.rotation.x += (arm + sw - u.armL.rotation.x) * k;
+    u.armR.rotation.x += (arm - sw - u.armR.rotation.x) * k;
+    body.rotation.x += (lean - body.rotation.x) * k;
+    body.rotation.z = u.move === 'seek' && moving ? Math.sin(u.phase) * 0.09 : body.rotation.z * (1 - k); // 느림보는 뒤뚱뒤뚱
+  }
+
+  let retireAt = 0;
+  const _pv = { x: 0, z: 0 }; // 가로채기용: 부드럽게 따라가는 학생 속도
   function updateZombies(dt) {
     const now = performance.now();
-    // 스폰 (밤에 더 자주)
-    const night = getTimeOfDay() > 0.5;
-    const interval = night ? 2200 : 3800;
-    if (now > zombieSpawnAt && zombies.length < MAX_ZOMBIES) {
-      zombieSpawnAt = now + interval;
-      spawnZombie();
-    }
+    const hold = safe || now < zombieHoldUntil; // 문제를 읽는 중이거나 막 끝낸 참 — 쫓지 않는다
+    // 멀리 두고 온 좀비는 정리한다 (보상·알림 없음)
     for (let i = zombies.length - 1; i >= 0; i--) {
-      const z = zombies[i];
-      const t = ZOMBIE_TYPES[z.userData.level];
-      const home = z.userData.home;
-      // 플레이어가 이 좀비의 세력권(홈 기준 aggro 반경) 안에 있는가
-      const inTerritory = Math.hypot(player.pos.x - home.x, player.pos.z - home.z) <= z.userData.aggro;
-      // 플레이어가 너무 높은 곳(탑/비행)에 있으면 추적 불가
-      const reachable = (player.pos.y - z.position.y) <= HIGH_UNREACHABLE;
-      const chasing = inTerritory && reachable;
-      let moving = false;
-      const dist = Math.hypot(player.pos.x - z.position.x, player.pos.z - z.position.z);
+      if (Math.hypot(zombies[i].position.x - player.pos.x, zombies[i].position.z - player.pos.z) > DESPAWN_DIST) removeZombie(zombies[i]);
+    }
+    // 풀지 않은 문항 앞에 서 있으면 그 둘레를 비운다
+    const near = nearestQuizBlock();
+    const nearG = near && isOpen(near.state) ? quizGroupOf(near.index) : null;
+    quizSafe = nearG ? { x: nearG.position.x, z: nearG.position.z } : null;
+    // 스폰 (밤에 더 자주)
+    const night = Math.abs(getTimeOfDay() - 0.5) < 0.2;
+    if (!hold && now > retireAt) { retireAt = now + 1500; retireOldKind(); }
+    if (hold) zombieSpawnAt = Math.max(zombieSpawnAt, now + 1000);
+    else if (now > zombieSpawnAt && zombies.length < MAX_ZOMBIES) zombieSpawnAt = now + (spawnZombie() ? (night ? 2200 : 3800) : 700);
 
-      if (chasing) {
-        // 세력권 안 + 도달 가능 → 플레이어 추적 (오를 수 없는 높이는 zombieMoveTo가 막는다)
-        if (dist > 1.1) moving = zombieMoveTo(z, player.pos.x, player.pos.z, t.speed, dt);
-        // 물기 공격 (근접 + 같은 높이 + 쿨다운)
-        if (dist < 1.3 && Math.abs(player.pos.y - z.position.y) < 2.0 && now > z.userData.biteAt) {
-          z.userData.biteAt = now + 1100;
+    const pk = Math.min(1, dt * 5);
+    _pv.x += (player.vel.x - _pv.x) * pk; _pv.z += (player.vel.z - _pv.z) * pk;
+    const inCastle = inKeep(player.pos.x, player.pos.z);
+    for (let i = zombies.length - 1; i >= 0; i--) {
+      const z = zombies[i], u = z.userData, st = u.steer;
+      const t = ZOMBIE_TYPES[u.level];
+      const home = u.home;
+      // 플레이어가 이 좀비의 세력권(홈 기준 aggro 반경) 안에 있는가
+      const inTerritory = Math.hypot(player.pos.x - home.x, player.pos.z - home.z) <= u.aggro;
+      // 플레이어가 너무 높은 곳(탑/비행)이나 성 안에 있으면 추적 불가
+      const reachable = (player.pos.y - z.position.y) <= HIGH_UNREACHABLE && !inCastle;
+      const dist = Math.hypot(player.pos.x - z.position.x, player.pos.z - z.position.z);
+      const leaving = quizSafe && Math.hypot(z.position.x - quizSafe.x, z.position.z - quizSafe.z) < QUIZ_SAFE_R;
+      let chasing = !hold && inTerritory && reachable && !leaving;
+      if (u.move === 'guard') { u.alert = chasing && dist <= (u.alert ? GUARD.lose : GUARD.alert); chasing = u.alert; } // 가까이 와야 순찰을 멈춘다
+      const charging = u.move === 'charge' && st.mode !== 'walk';
+      if (charging && (hold || leaving)) { st.mode = 'walk'; st.modeT = 0; }
+      let moving = false, mode = 'home';
+
+      if (leaving) {
+        // 학생이 서 있는 문항에서 물러난다
+        const ox = z.position.x - quizSafe.x, oz = z.position.z - quizSafe.z, od = Math.hypot(ox, oz) || 1;
+        moving = zombieMoveTo(z, quizSafe.x + (od > 0.01 ? ox / od : 1) * 7, quizSafe.z + (oz / od) * 7, Math.max(3, t.speed), dt);
+        mode = 'leave';
+      } else if (chasing || (charging && st.mode !== 'walk')) {
+        const reach = 0.85 + 0.25 * z.scale.x; // 큰 좀비일수록 조금 멀리서 멈춘다
+        st.x = z.position.x; st.z = z.position.z; st.home = home; st.aggro = u.aggro;
+        let open = true;
+        if (u.move === 'charge' && (st.mode === 'walk' || st.mode === 'rest') && dist < CHARGE.range) {
+          // 사이가 벽으로 막혔거나 높이가 다르면 돌진하지 않는다
+          const from = new THREE.Vector3(z.position.x, z.position.y + 1.2, z.position.z);
+          const v = new THREE.Vector3(player.pos.x, player.pos.y + 1.2, player.pos.z).sub(from), len = v.length();
+          open = now > u.noChargeUntil && Math.abs(player.pos.y - z.position.y) < 1.6 && !(len > 0.3 && raycastVoxel(from, v.divideScalar(len), len));
+        }
+        const go = steerZombie(u.move, st, { x: player.pos.x, z: player.pos.z, vx: _pv.x, vz: _pv.z }, t.speed, dt, open);
+        mode = go.mode;
+        if (go.event === 'warn') emit('zombieWarning', { kind: u.level });
+        if (go.speed > 0 && dist > (go.fixed ? 0.9 : reach)) {
+          moving = zombieMoveTo(z, go.tx, go.tz, go.speed, dt, go.fixed);
+          if (go.fixed && !moving) { st.mode = 'rest'; st.modeT = CHARGE.rest; u.noChargeUntil = now + 7000; } // 벽이나 안전지대에 부딪히면 쉬고, 다음에는 걸어서 돌아간다
+        } else if (mode === 'warn') turnTo(z, Math.atan2(st.dirX, st.dirZ), dt);
+        else if (mode !== 'rest') turnTo(z, Math.atan2(player.pos.x - z.position.x, player.pos.z - z.position.z), dt);
+        // 물기 공격 (근접 + 같은 높이 + 쿨다운). 거대 좀비는 예고한 돌진으로만 부딪힌다
+        const canBite = !hold && (u.move !== 'charge' || mode === 'dash');
+        if (canBite && dist < reach + 0.25 && Math.abs(player.pos.y - z.position.y) < 2.0 && now > u.biteAt) {
+          u.biteAt = now + 1100;
+          if (mode === 'dash') { st.mode = 'rest'; st.modeT = CHARGE.rest; }
           hurtPlayer(t.dmg);
         }
+      } else if (u.move === 'guard') {
+        // 경비: 집 둘레의 네모 길을 따라 돈다
+        const c = patrolCorner(home, u.corner);
+        moving = zombieMoveTo(z, c.x, c.z, t.speed * 0.6, dt);
+        u.stuckT = moving ? 0 : u.stuckT + dt;
+        u.cornerT = (u.cornerT || 0) + dt;
+        if (Math.hypot(z.position.x - c.x, z.position.z - c.z) < 0.4 || u.stuckT > 1 || u.cornerT > 12) { u.corner++; u.stuckT = 0; u.cornerT = 0; }
+        mode = 'patrol';
       } else {
         // 세력권 밖이거나 도달 불가 → 홈으로 복귀 후 홈 근처를 배회 (계속 따라오지 않음)
         const dHome = Math.hypot(z.position.x - home.x, z.position.z - home.z);
-        if (dHome > 1.5) {
-          moving = zombieMoveTo(z, home.x, home.z, t.speed * 0.7, dt);
-        } else {
-          z.userData.wanderT -= dt;
-          if (z.userData.wanderT <= 0) {
-            z.userData.wanderT = 2 + Math.random() * 3;
-            z.userData.wander = { x: clampW(home.x + (Math.random() * 6 - 3)), z: clampW(home.z + (Math.random() * 6 - 3)) };
+        u.returning = dHome > (u.returning ? 1.5 : 5);
+        if (u.returning) moving = zombieMoveTo(z, home.x, home.z, t.speed * 0.7, dt);
+        else {
+          u.wanderT -= dt;
+          if (u.wanderT <= 0) {
+            u.wanderT = 2 + Math.random() * 3;
+            u.wander = { x: clampW(home.x + (Math.random() * 6 - 3)), z: clampW(home.z + (Math.random() * 6 - 3)) };
           }
-          moving = zombieMoveTo(z, z.userData.wander.x, z.userData.wander.z, t.speed * 0.5, dt);
+          moving = zombieMoveTo(z, u.wander.x, u.wander.z, t.speed * 0.5, dt);
         }
       }
-      // 걷기 흔들림
-      if (moving) {
-        z.userData.phase += dt * 6;
-        const sw = Math.sin(z.userData.phase) * 0.4;
-        z.userData.armL.rotation.x = sw * 0.3; z.userData.armR.rotation.x = -sw * 0.3; // 뻗은 팔이 번갈아 까딱
-      }
-      if (z.userData.flashUntil && now > z.userData.flashUntil) { z.userData.flashUntil = 0; batch.setTint(z.userData.inst, null); }
-      // 바닥 높이 추적 (이동 후 현재 위치 기준)
-      z.position.y = topY(Math.round(z.position.x), Math.round(z.position.z)) + 0.5;
+      u.mode = mode;
+      showWarning(z, mode === 'warn' && st.mode === 'warn');
+      poseZombie(z, mode, moving, dt);
+      if (u.flashUntil && now > u.flashUntil) { u.flashUntil = 0; batch.setTint(u.inst, u.ring ? WARN_TINT : null, 0.4); }
+    }
+    separateZombies(dt);
+    for (let i = zombies.length - 1; i >= 0; i--) {
+      const z = zombies[i], u = z.userData;
+      if (!settleZombie(z, dt)) { removeZombie(z); continue; }
       // HP 바 갱신 (초록→노랑→빨강)
-      const frac = Math.max(0, z.userData.hp / z.userData.maxHp);
-      z.userData.bar.scale.x = 0.9 * frac;
-      z.userData.bar.material.color.setHex(frac > 0.5 ? 0x52b799 : frac > 0.25 ? 0xffcf59 : 0xc82d2c);
+      const frac = Math.max(0, u.hp / u.maxHp);
+      u.bar.scale.x = 0.9 * frac;
+      u.bar.material.color.setHex(frac > 0.5 ? 0x52b799 : frac > 0.25 ? 0xffcf59 : 0xc82d2c);
     }
     // 체력 회복 (피격 5초 후 서서히)
     if (player.hp < player.maxHp && now - player.lastHurtAt > 5000) {
@@ -2206,16 +2845,25 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
   }
 
+  // 그래픽 장치를 잃으면(메모리 부족한 태블릿 등) 게임을 멈추고 알린다. 되살아나면 이어서 한다
+  let contextLost = false;
+  const onLost = (e) => { e.preventDefault(); if (contextLost) return; contextLost = true; emit('contextLost', {}); };
+  const onRestored = () => { if (!contextLost) return; contextLost = false; lastT = performance.now(); emit('contextRestored', {}); };
+  canvas.addEventListener('webglcontextlost', onLost);
+  canvas.addEventListener('webglcontextrestored', onRestored);
+
   function frame() {
     if (!running) return;
     requestAnimationFrame(frame);
     const now = performance.now();
+    if (contextLost) { lastT = now; return; }
     const dt = Math.min((now - lastT) / 1000, 0.09); // 저사양 태블릿(11fps 이상)에서도 실시간 유지, 서브스텝이 터널링 방지
     lastT = now;
     physicsStep(dt);
     updateZone();
     updateCamera(dt);
     updateParticles(dt);
+    if (boostLeft > 0 && !safe) boostLeft = Math.max(0, boostLeft - dt);
     updateBombs(dt);
     updateProjectiles(dt);
     updateItems(dt);
@@ -2258,6 +2906,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     shoot, shootFrom, setOnProjectileHit: (cb) => { onProjectileHit = cb; },
     burst,
     setQuizBlocks, updateQuizBlockState, celebrateQuizBlock, nearestQuizBlock,
+    nextQuiz, cycleQuizTarget, setClassStage,
+    // 안전 모드·조준 시점·보상·접근성
+    setSafe, setAimMode, setBulletBoost, getBulletBoost, setReducedMotion, setSensitivity,
     addRemote, updateRemote, removeRemote,
     setSpeedBoost: (ms) => { player.speedBoostUntil = performance.now() + ms; },
     // 신규 API — 맵/존
@@ -2268,9 +2919,14 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     // 신규 API — 전투(좀비/총/HP/방어력)
     setGunLevel, getGunLevel, setArmor, getPlayerHp, getMaxHp, getArmor,
     getZombieCount: () => zombies.length,
-    getZombies: () => zombies.map((z) => ({ x: z.position.x, y: z.position.y, z: z.position.z, level: z.userData.level, hp: z.userData.hp, maxHp: z.userData.maxHp, home: z.userData.home, aggro: z.userData.aggro })),
+    getZombies: () => zombies.map((z) => ({ x: z.position.x, y: z.position.y, z: z.position.z, level: z.userData.level, hp: z.userData.hp, maxHp: z.userData.maxHp, home: z.userData.home, aggro: z.userData.aggro, move: z.userData.move, mode: z.userData.mode || 'home' })),
     on, onTick,
     keyOf, parseKey,
-    dispose: () => { running = false; scene.onBeforeRender = () => {}; batch.dispose(); particlePool.dispose(); renderer.dispose(); },
+    dispose: () => {
+      running = false;
+      removeEventListener('resize', resize);
+      canvas.removeEventListener('webglcontextlost', onLost); canvas.removeEventListener('webglcontextrestored', onRestored);
+      scene.onBeforeRender = () => {}; batch.dispose(); particlePool.dispose(); renderer.dispose();
+    },
   };
 }

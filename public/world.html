@@ -2,375 +2,503 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <!-- 확대는 막고(두 손가락 조작과 겹친다) 대신 설정의 '큰 글씨'를 쓴다 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>BlockQuest — 3D 월드</title>
   <link rel="stylesheet" href="css/game.css" />
   <style>
+    :root {
+      --sl: env(safe-area-inset-left, 0px); --sr: env(safe-area-inset-right, 0px);
+      --st: env(safe-area-inset-top, 0px); --sb: env(safe-area-inset-bottom, 0px);
+      --hud-bg: rgba(24, 21, 17, 0.78);
+    }
     html, body { overflow: hidden; height: 100%; overscroll-behavior: none; }
     #game-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
     .hud { position: fixed; z-index: 10; user-select: none; -webkit-user-select: none; touch-action: none; }
-    .overlay { touch-action: manipulation; } /* 오버레이는 스크롤 허용, 더블탭 확대만 차단 */
+    .overlay { z-index: 40; touch-action: manipulation; }
+    button { font-family: var(--font-body); }
 
-    /* 상단 상태바 */
-    #hud-top {
-      top: 8px; left: 8px; right: 8px;
-      display: flex; align-items: center; gap: 10px;
-      background: rgba(0, 0, 0, 0.4);
-      border: 3px solid var(--ink);
-      padding: 6px 10px; color: #fff;
-      box-shadow: 3px 3px 0 rgba(0,0,0,.35);
+    /* ---------- 위쪽: 상태 띠 · 목표 칩 · 버튼 두 개 ---------- */
+    /* 한 기둥 안에서 차례로 쌓이므로 알림이 상태 띠나 서로를 덮지 않는다 */
+    #hud-head {
+      top: calc(8px + var(--st)); left: calc(8px + var(--sl)); right: calc(8px + var(--sr));
+      display: flex; flex-direction: column; gap: 6px; pointer-events: none;
     }
-    #hud-top .nm { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    #hud-top .pts { font-family: var(--font-pixel); font-size: 15px; color: var(--gold); text-shadow: 1px 1px 0 #000; white-space: nowrap; }
-    #coin-count { font-family: var(--font-pixel); font-size: 14px; color: #ffd94f; text-shadow: 1px 1px 0 #000; white-space: nowrap; }
-    #armor-badge { font: 700 13px sans-serif; color: #bfe3ff; text-shadow: 1px 1px 0 #000; white-space: nowrap; }
-    #hp-bar { position: fixed; top: 54px; left: 8px; width: 190px; height: 22px; border: 3px solid var(--ink); background: #3a1010; border-radius: 6px; overflow: hidden; z-index: 20; }
-    #hp-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: linear-gradient(#ff6a6a, #c62828); transition: width .18s; }
-    #hp-bar span { position: relative; display: block; width: 100%; height: 100%; line-height: 22px; text-align: center; font: 700 12px sans-serif; color: #fff; text-shadow: 1px 1px 0 #000; }
-    #hud-hearts { display: flex; gap: 3px; }
-    #hud-hearts .h { width: 14px; height: 14px; border: 2px solid var(--ink); background: #d7d7d7; }
-    #hud-hearts .h.ok { background: var(--ok); }
-    #hud-hearts .h.bad { background: var(--danger); }
-    #hud-hearts .h.pending { background: var(--gold); }
-    #btn-classic { margin-left: auto; }
+    #hud-top { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: start; }
+    #hud-status {
+      justify-self: start; min-width: 0; max-width: 100%; min-height: 48px;
+      display: grid; grid-template-columns: auto auto; gap: 3px 10px; align-items: center;
+      padding: 5px 10px; color: #fff; background: var(--hud-bg); border: 3px solid var(--ink);
+      font-size: 14px; font-weight: 700; line-height: 1.2; white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    #hud-status .lv { color: var(--gold); }
+    #hud-status .bt { font-size: 12px; opacity: 0.92; }
+    #hp-bar { position: relative; width: 112px; height: 18px; border: 2px solid var(--ink); background: #4a1513; overflow: hidden; }
+    #hp-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: #b93434; transition: width 0.18s; }
+    #hp-text { position: relative; display: block; line-height: 14px; text-align: center; font-size: 12px; color: #fff; }
+    #hud-actions { justify-self: end; display: flex; gap: 6px; pointer-events: auto; }
+    .hud-btn {
+      min-width: 48px; height: 48px; padding: 0 10px;
+      display: flex; align-items: center; justify-content: center; gap: 5px;
+      border: 3px solid var(--ink); background: var(--gold); color: var(--ink);
+      font-size: 15px; font-weight: 800; white-space: nowrap; cursor: pointer;
+      box-shadow: inset -3px -3px 0 rgba(0,0,0,.2), inset 3px 3px 0 rgba(255,255,255,.4);
+      touch-action: manipulation;
+    }
+    #btn-menu { background: #fdf6e3; font-size: 22px; padding: 0; }
+    .hud-btn:active { transform: translateY(2px); }
+    .hud-btn:focus-visible, .game-btn:focus-visible, .slot:focus-visible, #objective:focus-visible { outline: 4px solid #fff; outline-offset: 2px; box-shadow: 0 0 0 8px #1f5fd0; }
 
-    /* 조이스틱 */
+    #objective {
+      justify-self: center; pointer-events: auto; cursor: pointer; touch-action: manipulation;
+      display: flex; align-items: center; gap: 10px; min-height: 48px; max-width: 100%;
+      padding: 4px 14px 4px 10px; text-align: left; color: var(--ink);
+      background: #fdf6e3; border: 3px solid var(--ink); box-shadow: 0 3px 0 rgba(0,0,0,.35);
+    }
+    #obj-arrow {
+      flex: none; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center;
+      background: var(--ink); border-radius: 50%; font-size: 17px; line-height: 1;
+    }
+    #obj-arrow svg { width: 22px; height: 22px; display: block; }
+    #obj-text { min-width: 0; line-height: 1.25; }
+    #obj-main { display: block; font-size: 16px; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    #obj-sub { display: block; font-size: 13px; font-weight: 600; color: #5b564c; white-space: nowrap; }
+
+    /* 알림 기둥: 연결 상태 · 타이머 · 안내 · 토스트가 차례로 쌓인다 */
+    #hud-stack { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .chip {
+      max-width: min(92vw, 460px); padding: 5px 12px; font-size: calc(14px * var(--fs)); font-weight: 700; line-height: 1.35;
+      color: #fff; background: var(--hud-bg); border: 2px solid var(--ink); text-align: center; word-break: keep-all;
+    }
+    #net-status.warn { background: #fff3c4; color: var(--ink); }
+    #hud-timers { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+    #hud-timers:empty { display: none; }
+    #hud-timers .chip { font-variant-numeric: tabular-nums; }
+    #hint { display: flex; align-items: center; gap: 8px; padding: 0 0 0 14px; background: #fdf6e3; color: var(--ink); pointer-events: auto; }
+    #hint-text { padding: 8px 0; text-align: left; }
+    .x-btn { flex: none; width: 44px; height: 44px; border: 0; background: transparent; color: inherit; font-size: 18px; font-weight: 800; cursor: pointer; }
+    #notice {
+      max-width: min(94vw, 480px); padding: 8px 8px 10px 14px; pointer-events: auto; touch-action: manipulation;
+      color: var(--ink); background: #fdf6e3; border: 3px solid var(--ink); box-shadow: 0 4px 0 rgba(0,0,0,.35);
+    }
+    #notice .top { display: flex; align-items: flex-start; gap: 6px; }
+    #notice-text { flex: 1; margin: 0; padding-top: 6px; font-size: calc(15px * var(--fs)); font-weight: 600; line-height: 1.45; word-break: keep-all; }
+    #notice-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding-right: 6px; }
+    #toast { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    #toast .chip { font-size: calc(15px * var(--fs)); animation: toast-in 0.18s ease-out; }
+    #toast .chip.quest { background: #fdf6e3; color: var(--ink); border-width: 3px; }
+    @keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } }
+
+    /* ---------- 아래쪽: 조작 ---------- */
     #joy {
-      left: 18px; bottom: 22px;
-      width: 128px; height: 128px;
-      border: 4px solid rgba(0,0,0,0.55);
-      border-radius: 50%;
-      background: rgba(255,255,255,0.14);
-      touch-action: none;
+      left: calc(18px + var(--sl)); bottom: calc(20px + var(--sb)); width: 128px; height: 128px;
+      border: 4px solid rgba(0,0,0,0.55); border-radius: 50%; background: rgba(255,255,255,0.18);
     }
     #joy-knob {
-      position: absolute; left: 50%; top: 50%;
-      width: 56px; height: 56px; margin: -28px 0 0 -28px;
-      border-radius: 50%;
-      background: rgba(255, 207, 63, 0.9);
-      border: 4px solid var(--ink);
-      box-shadow: inset -3px -3px 0 rgba(0,0,0,.3), inset 3px 3px 0 rgba(255,255,255,.4);
-      pointer-events: none;
+      position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px;
+      border-radius: 50%; background: rgba(255, 207, 63, 0.92); border: 4px solid var(--ink); pointer-events: none;
     }
-
-    /* 버튼들 */
+    #joy.nudge { box-shadow: 0 0 0 6px var(--gold); }
     .game-btn {
-      width: 76px; height: 76px;
-      border-radius: 50%;
-      border: 4px solid var(--ink);
-      font-size: 30px;
-      display: flex; align-items: center; justify-content: center;
-      box-shadow: inset -4px -4px 0 rgba(0,0,0,.3), inset 4px 4px 0 rgba(255,255,255,.4), 3px 3px 0 rgba(0,0,0,.4);
-      cursor: pointer;
-      touch-action: none;
+      width: 76px; height: 76px; padding: 0; border-radius: 50%; border: 4px solid var(--ink);
+      font-size: 30px; display: flex; align-items: center; justify-content: center; cursor: pointer;
+      box-shadow: inset -4px -4px 0 rgba(0,0,0,.25), inset 4px 4px 0 rgba(255,255,255,.4);
       background: #d7d7d7;
     }
-    .game-btn:active { transform: scale(0.93); }
-    #btn-jump { right: 22px; bottom: 26px; background: var(--grass); }
-    #btn-act { right: 112px; bottom: 66px; background: var(--gold); }
+    .game-btn:active { transform: scale(0.94); }
+    #btn-jump { right: calc(18px + var(--sr)); bottom: calc(22px + var(--sb)); background: var(--grass); }
+    #btn-act { right: calc(106px + var(--sr)); bottom: calc(40px + var(--sb)); width: 68px; height: 68px; background: var(--gold); }
+    /* 제트 연료는 점프 버튼 바로 위에 (점프를 꾹 눌러 쓰므로) */
+    #fuel-bar { right: calc(18px + var(--sr)); bottom: calc(106px + var(--sb)); width: 76px; height: 14px; border: 3px solid var(--ink); background: rgba(0,0,0,0.5); pointer-events: none; }
+    #fuel-fill { height: 100%; width: 0%; background: #ff8c1a; }
 
-    /* 핫바 */
-    #hotbar {
-      left: 50%; bottom: 14px; transform: translateX(-50%);
-      display: flex; gap: 6px;
-    }
+    #hotbar { left: 50%; bottom: calc(10px + var(--sb)); transform: translateX(-50%); display: flex; gap: 5px; }
     .slot {
-      width: 58px; height: 58px;
-      border: 3px solid var(--ink);
-      background: rgba(0,0,0,0.45);
-      color: #fff;
-      display: flex; flex-direction: column; align-items: center; justify-content: center;
-      font-size: 22px; cursor: pointer;
-      box-shadow: 2px 2px 0 rgba(0,0,0,.4);
-      touch-action: none;
+      width: 54px; height: 54px; padding: 0; border: 3px solid var(--ink); background: var(--hud-bg); color: #fff;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+      font-size: 20px; line-height: 1.1; cursor: pointer; touch-action: none;
     }
-    .slot .cnt { font-size: 11px; font-family: var(--font-pixel); color: var(--gold); }
-    .slot.sel { outline: 4px solid var(--gold); background: rgba(255, 207, 63, 0.25); }
+    .slot .cnt { font-size: 14px; font-weight: 800; color: #fff; }
+    .slot.sel { background: #fdf6e3; color: var(--ink); outline: 4px solid var(--gold); }
+    .slot.sel .cnt { color: var(--ink); }
 
-    /* 크로스헤어 */
-    #crosshair {
-      left: 50%; top: 50%; transform: translate(-50%, -50%);
-      color: #fff; font-size: 22px; text-shadow: 1px 1px 0 #000;
-      pointer-events: none; display: none;
-    }
+    #crosshair { left: 50%; top: 50%; transform: translate(-50%, -50%); color: #fff; font-size: 24px; font-weight: 800; text-shadow: 0 0 3px #000, 0 0 3px #000; pointer-events: none; display: none; }
 
-    /* 퀴즈 프롬프트 */
-    #quiz-prompt {
-      left: 50%; bottom: 96px; transform: translateX(-50%);
-      display: none;
-    }
-    #quiz-prompt .btn { font-size: 20px; }
+    #quiz-prompt { left: 50%; bottom: calc(78px + var(--sb)); transform: translateX(-50%); display: none; width: max-content; }
+    #quiz-prompt .btn { font-size: 18px; padding: 10px 18px; min-height: 52px; }
 
-    #toast {
-      top: 64px; left: 50%; transform: translateX(-50%);
-      background: rgba(0,0,0,0.65); color: #fff;
-      border: 3px solid var(--ink);
-      padding: 8px 16px; font-size: 16px;
-      display: none; max-width: 86vw; text-align: center;
-      box-shadow: 3px 3px 0 rgba(0,0,0,.4);
-      pointer-events: none; /* 입력을 가로채지 않는다 */
-    }
+    #hurt { position: fixed; inset: 0; z-index: 9; pointer-events: none; opacity: 0; transition: opacity 0.12s; background: radial-gradient(transparent 45%, rgba(200,0,0,0.42)); }
+    #hurt.on { opacity: 1; }
+    html.bq-calm #hurt { background: none; border: 8px solid #b93434; } /* 번쩍임 대신 테두리 */
 
-    /* 로딩 오버레이 (부팅: 상태 로드 → 맵 생성 동안 표시) */
-    #loading-overlay {
-      position: fixed; inset: 0; z-index: 100;
-      background: #87b7f2;
-      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+    /* 세로로 든 휴대폰: 목표 칩을 둘째 줄로, 도구 칸을 화면 폭에 맞추고 조작 버튼을 그 위로 */
+    @media (max-width: 660px) {
+      #hud-top { grid-template-columns: minmax(0, 1fr) auto; }
+      #hud-actions { grid-column: 2; grid-row: 1; }
+      #objective { grid-column: 1 / -1; grid-row: 2; }
+      #hotbar { left: calc(8px + var(--sl)); right: calc(8px + var(--sr)); transform: none; bottom: calc(8px + var(--sb)); }
+      .slot { flex: 1; width: auto; min-width: 0; height: 52px; }
+      #joy { bottom: calc(76px + var(--sb)); left: calc(12px + var(--sl)); }
+      #btn-jump { bottom: calc(80px + var(--sb)); right: calc(12px + var(--sr)); }
+      #btn-act { bottom: calc(84px + var(--sb)); right: calc(98px + var(--sr)); }
+      #fuel-bar { bottom: calc(164px + var(--sb)); right: calc(12px + var(--sr)); }
+      #quiz-prompt { bottom: calc(216px + var(--sb)); }
     }
-    #loading-overlay.hidden { display: none; }
-    #loading-overlay .cube {
-      width: 44px; height: 44px;
-      background: var(--gold);
-      border: 4px solid var(--ink);
-      box-shadow: inset -5px -5px 0 rgba(0,0,0,.25), inset 5px 5px 0 rgba(255,255,255,.4);
-      animation: bq-spin 1.1s ease-in-out infinite;
+    /* 가로로 든 휴대폰: 위아래가 좁다 */
+    @media (max-height: 480px) {
+      #joy { width: 112px; height: 112px; bottom: calc(12px + var(--sb)); }
+      #btn-jump { bottom: calc(12px + var(--sb)); }
+      #btn-act { bottom: calc(24px + var(--sb)); }
+      #fuel-bar { bottom: calc(94px + var(--sb)); }
+      .slot { width: 46px; height: 46px; font-size: 17px; }
+      .slot .cnt { font-size: 13px; }
+      #quiz-prompt { bottom: calc(64px + var(--sb)); }
     }
+    /* 왼손잡이: 조이스틱과 버튼의 좌우를 바꾼다 */
+    html.bq-left #joy { left: auto; right: calc(18px + var(--sr)); }
+    html.bq-left #btn-jump { right: auto; left: calc(18px + var(--sl)); }
+    html.bq-left #btn-act { right: auto; left: calc(106px + var(--sl)); }
+    html.bq-left #fuel-bar { right: auto; left: calc(18px + var(--sl)); }
+
+    /* ---------- 로딩 ---------- */
+    #loading-overlay { position: fixed; inset: 0; z-index: 100; background: #3f6fb5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; }
+    #loading-overlay .cube { width: 44px; height: 44px; background: var(--gold); border: 4px solid var(--ink); animation: bq-spin 1.1s ease-in-out infinite; }
     @keyframes bq-spin { 50% { transform: rotate(180deg) scale(0.82); } 100% { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { #loading-overlay .cube { animation: none; } }
     #loading-overlay.failed .cube { animation: none; background: #c9c2b4; }
-    #loading-overlay.failed #loading-msg { max-width: 320px; line-height: 1.5; padding: 0 16px; }
-    #loading-msg {
-      font-family: var(--font-pixel); font-size: 15px; color: #fff;
-      text-shadow: 2px 2px 0 rgba(0,0,0,.45); text-align: center;
-    }
+    #loading-msg { max-width: 340px; padding: 0 16px; font-size: 17px; font-weight: 700; line-height: 1.5; color: #fff; text-align: center; word-break: keep-all; }
 
-    /* 제트 연료 게이지 (jet 보유 시에만 표시) */
-    #fuel-bar {
-      left: 50%; bottom: 84px; transform: translateX(-50%);
-      width: 150px; height: 13px;
-      border: 3px solid var(--ink);
-      background: rgba(0,0,0,0.45);
-      box-shadow: 2px 2px 0 rgba(0,0,0,.4);
+    /* ---------- 메뉴 서랍 ---------- */
+    #menu-overlay { padding: 0; justify-content: flex-end; align-items: stretch; }
+    #menu-overlay .block-panel {
+      width: min(380px, 100vw); max-width: none; max-height: none; border-width: 0 0 0 4px; box-shadow: none;
+      padding: calc(12px + var(--st)) calc(14px + var(--sr)) calc(16px + var(--sb)) 14px;
     }
-    #fuel-bar.hidden { display: none; }
-    #fuel-fill { height: 100%; width: 0%; background: #ff8c1a; box-shadow: inset 0 3px 0 rgba(255,255,255,.35); }
+    .menu-who { display: flex; align-items: center; gap: 10px; }
+    .menu-who .nm { font-size: calc(18px * var(--fs)); font-weight: 800; overflow-wrap: anywhere; }
+    .menu-sec { margin-top: 14px; padding-top: 12px; border-top: 2px solid #d8cdb0; }
+    .menu-sec h3 { margin-bottom: 8px; font-size: calc(15px * var(--fs)); }
+    .goal-line { display: flex; justify-content: space-between; gap: 8px; font-size: calc(15px * var(--fs)); font-weight: 700; }
+    .goal-bar { height: 14px; margin-top: 6px; border: 2px solid var(--ink); background: #fff; }
+    .goal-bar i { display: block; height: 100%; width: 0; background: #3f7d1f; transition: width 0.5s; }
+    .menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .menu-grid .btn, .menu-sec > .btn { padding: 8px; min-height: 52px; font-size: calc(15px * var(--fs)); border-width: 3px; line-height: 1.25; white-space: normal; word-break: keep-all; }
+    #menu-msg { grid-column: 1 / -1; font-size: calc(14px * var(--fs)); font-weight: 700; word-break: keep-all; }
+    #menu-msg:empty { display: none; }
+    #emote-picker { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+    #emote-picker .em { height: 48px; min-width: 0; padding: 0; font-size: 24px; border: 3px solid var(--ink); background: #fff; cursor: pointer; }
+    .set-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 48px; padding: 4px 0; border: 0; background: none; color: var(--ink); font-size: calc(16px * var(--fs)); font-weight: 600; text-align: left; cursor: pointer; }
+    .set-row .sw { flex: none; min-width: 58px; padding: 5px 8px; border: 3px solid var(--ink); background: #fff; text-align: center; font-weight: 800; }
+    .set-row[aria-checked="true"] .sw { background: #3f7d1f; color: #fff; }
+    .set-row:focus-visible, #emote-picker .em:focus-visible, .bag-item:focus-visible, .x-btn:focus-visible { outline: 4px solid #1f5fd0; outline-offset: 2px; }
+    #set-speed { width: 150px; height: 44px; accent-color: #3f7d1f; }
 
-    /* 타임어택 타이머 */
-    #course-timer {
-      top: 104px; left: 50%; transform: translateX(-50%);
-      font-family: var(--font-pixel); font-size: 16px; color: #fff;
-      background: rgba(0,0,0,0.6); border: 3px solid var(--ink);
-      padding: 6px 14px; display: none;
-      box-shadow: 3px 3px 0 rgba(0,0,0,.4);
-      pointer-events: none;
-    }
+    /* ---------- 퀴즈 ---------- */
+    #quiz-overlay .block-panel { max-width: 680px; }
+    .qhead { display: flex; align-items: center; gap: 8px; }
+    .qtext { font-size: calc(22px * var(--fs)); font-weight: 700; line-height: 1.5; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+    .qobj { margin-top: 8px; font-size: calc(14px * var(--fs)); font-weight: 600; line-height: 1.4; color: #5b564c; word-break: keep-all; }
+    #qz-safe { word-break: keep-all; margin-top: 10px; font-size: calc(13px * var(--fs)); color: #5b564c; }
+    .fb-inline { border: 3px solid var(--ink); padding: 12px; margin-top: 14px; font-size: calc(16px * var(--fs)); line-height: 1.55; word-break: keep-all; overflow-wrap: anywhere; }
+    .fb-inline.good { background: #dff2d8; }
+    .fb-inline.bad { background: #fbe3dc; }
+    .fb-inline.hint { background: #fff0b8; }
+    .fb-inline .rw { display: inline-block; margin-top: 6px; padding: 3px 10px; background: #fff; border: 2px solid var(--ink); font-weight: 800; }
+    .sticky-go { position: sticky; bottom: -2px; z-index: 2; box-shadow: 0 -8px 12px var(--paper), 0 20px 0 var(--paper), inset -4px -4px 0 rgba(0,0,0,.2), inset 4px 4px 0 rgba(255,255,255,.35); }
+    #intro-objectives { margin: 0; padding-left: 22px; font-size: calc(17px * var(--fs)); line-height: 1.6; word-break: keep-all; }
 
-    /* 이모지 픽커 */
-    #emote-picker {
-      top: 62px; right: 8px;
-      display: flex; gap: 6px;
-      background: rgba(0,0,0,0.6); border: 3px solid var(--ink);
-      padding: 6px; z-index: 30;
-      box-shadow: 3px 3px 0 rgba(0,0,0,.4);
-    }
-    #emote-picker.hidden { display: none; }
-    #emote-picker .em {
-      width: 46px; height: 46px; font-size: 26px;
-      border: 3px solid var(--ink); background: #fff;
-      cursor: pointer; display: flex; align-items: center; justify-content: center;
-      box-shadow: 2px 2px 0 rgba(0,0,0,.35);
-    }
-    #emote-picker .em:active { transform: scale(0.92); }
+    /* ---------- 결과 ---------- */
+    #result-overlay .block-panel { max-width: 640px; }
+    .result-score { font-size: calc(44px * var(--fs)); font-weight: 900; line-height: 1.1; color: #3f7d1f; font-variant-numeric: tabular-nums; }
+    .review-obj { margin: 14px 0 8px; font-size: calc(15px * var(--fs)); font-weight: 800; word-break: keep-all; }
+    .review-item { padding: 10px 12px; margin-bottom: 8px; border: 3px solid var(--ink); background: #fff; text-align: left; font-size: calc(15px * var(--fs)); line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; }
+    .review-item.fixed { background: #dff2d8; }
+    .review-item .q { font-weight: 700; }
+    .review-item .btn { margin-top: 8px; }
 
-    /* 가방(인벤토리) 오버레이 */
-    .bag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-    .bag-item {
-      min-width: 72px; padding: 8px 6px;
-      border: 3px solid var(--ink); background: #fff;
-      text-align: center; font-size: 22px; cursor: pointer;
-      box-shadow: 2px 2px 0 rgba(0,0,0,.25);
-    }
-    .bag-item .bag-nm { font-size: 12px; margin-top: 2px; }
-    .bag-item .bag-cnt { font-family: var(--font-pixel); font-size: 13px; color: #a06a00; }
-    .bag-item.none { opacity: 0.35; cursor: default; }
+    /* ---------- 가방 · 도움말 ---------- */
+    .bag-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; margin-top: 6px; }
+    .bag-item { min-height: 72px; padding: 8px 4px; border: 3px solid var(--ink); background: #fff; color: var(--ink); text-align: center; font-size: 22px; }
+    button.bag-item { cursor: pointer; }
+    .bag-item .bag-nm { font-size: calc(13px * var(--fs)); margin-top: 2px; }
+    .bag-item .bag-cnt { font-size: 14px; font-weight: 800; }
+    .bag-item.none { background: #e9e2cf; color: #6b6455; border-style: dashed; }
     .bag-item.sel { outline: 4px solid var(--gold); background: #fff4d6; }
-    .bag-chip { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--ink); vertical-align: -2px; }
+    .bag-chip { display: inline-block; width: 20px; height: 20px; border: 2px solid var(--ink); }
+    .help-grid { display: grid; grid-template-columns: 36px 1fr; gap: 12px; font-size: calc(16px * var(--fs)); line-height: 1.5; align-items: center; word-break: keep-all; }
+    .help-grid .k { font-size: 26px; text-align: center; }
+    details.more { margin-top: 12px; border: 3px solid var(--ink); background: #fff; }
+    details.more summary { min-height: 48px; padding: 12px; font-size: calc(16px * var(--fs)); font-weight: 800; cursor: pointer; }
+    details.more .help-grid { padding: 4px 12px 14px; font-size: calc(15px * var(--fs)); }
+    .only-key { display: none; }
+    html.in-key .only-key { display: revert; }
+    html.in-key .only-touch { display: none; }
 
-    .overlay { z-index: 40; }
-    .qtext { font-size: 19px; line-height: 1.5; white-space: pre-wrap; word-break: keep-all; }
-    .fb-inline { border: 3px solid var(--ink); padding: 10px; margin-top: 12px; font-size: 15px; }
-    .fb-inline.good { background: #d9f2d9; }
-    .fb-inline.bad { background: #f9dcdc; }
-    .result-score { font-family: var(--font-pixel); font-size: 38px; color: var(--gold); text-shadow: 3px 3px 0 var(--shadow); }
-    .help-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; font-size: 15px; align-items: center; }
-    .help-grid .k { font-size: 22px; text-align: center; }
+    @media (max-height: 480px) {
+      .qtext { font-size: calc(18px * var(--fs)); }
+      .mt16 { margin-top: 10px; }
+      #qz-safe { display: none; }
+      /* 접속 QR: 코드까지 한 화면에 — QR은 왼쪽, 글과 코드는 오른쪽 */
+      #qr-overlay .block-panel { display: grid; grid-template-columns: auto 1fr; column-gap: 16px; align-items: center; max-width: 620px !important; }
+      #qr-overlay canvas { grid-row: 1 / 6; grid-column: 1; max-width: 62vh !important; }
+      #qr-overlay .block-panel > :not(canvas) { grid-column: 2; }
+      #quiz-overlay .choice.reveal-wrong { display: none; } /* 해설이 한 화면에 들어오게 */
+    }
   </style>
 </head>
 <body>
-  <canvas id="game-canvas"></canvas>
+  <canvas id="game-canvas" aria-label="3D 블록 월드"></canvas>
+  <div id="hurt"></div>
 
-  <!-- 로딩 오버레이 (부팅: 상태 로드 → 맵 생성) -->
+  <!-- 로딩 (상태 로드 → 맵 생성) -->
   <div id="loading-overlay">
     <div class="cube"></div>
-    <div id="loading-msg">월드를 만드는 중...</div>
+    <div id="loading-msg" role="status">월드를 만드는 중이에요…</div>
     <button id="loading-retry" class="btn grass" hidden>🔄 다시 시도</button>
   </div>
 
-  <!-- HUD -->
-  <div id="hud-top" class="hud">
-    <canvas id="me-avatar" class="avatar-canvas" width="34" height="34"></canvas>
-    <div class="nm" id="me-name">-</div>
-    <div class="pts"><span id="me-points">0</span>P</div>
-    <div id="coin-count">⭐0</div>
-    <div id="streak" class="streak-flame">🔥0</div>
-    <div id="armor-badge" title="방어력 — 문제를 풀고 복습할수록 올라가 좀비 피해를 줄여요">🛡0</div>
-    <div id="hud-hearts"></div>
-    <button id="btn-gun-up" class="btn small gold" title="총 업그레이드 (코인 소모, 5단계까지)">🔫 Lv.1</button>
-    <button id="btn-music" class="btn small stone" title="배경음 켜기/끄기">🔊</button>
-    <button id="btn-emote" class="btn small stone" title="이모지">😊</button>
-    <button id="btn-bag" class="btn small stone" title="가방">🎒</button>
-    <button id="btn-qr" class="btn small gold" title="접속 QR 다시 보기 (튕겼을 때 재접속)">📷 QR</button>
-    <button id="btn-help" class="btn small stone">?</button>
-    <button id="btn-classic" class="btn small stone">클래식</button>
-  </div>
-
-  <!-- 체력 바 (좀비에게 물리면 감소, 시간이 지나면 회복) -->
-  <div id="hp-bar" class="hud"><div id="hp-fill"></div><span id="hp-text">100/100</span></div>
-
-  <!-- 접속 QR 모달 (튕겼을 때 재접속·친구 초대용) -->
-  <div id="qr-overlay" class="overlay hidden">
-    <div class="block-panel" style="text-align:center;max-width:360px">
-      <h2>📷 우리 반 접속 QR</h2>
-      <p class="muted">튕겨서 나갔을 때 이 QR을 다시 찍으면 같은 학급으로 재접속돼요.</p>
-      <canvas id="qr-canvas" width="240" height="240" style="background:#fff;border:4px solid var(--ink);image-rendering:pixelated;max-width:82vw"></canvas>
-      <div class="mt8">학급 코드</div>
-      <div id="qr-code" style="font-family:var(--font-pixel);font-size:34px;letter-spacing:8px;color:var(--grass-dark)">------</div>
-      <button id="qr-close" class="btn grass big mt16">닫기</button>
+  <!-- ========== HUD ========== -->
+  <div id="hud-head" class="hud">
+    <div id="hud-top">
+      <div id="hud-status">
+        <div><span class="lv" id="me-level">Lv.1</span> <span id="me-points">0</span>점</div>
+        <div id="coin-count" title="코인">⭐0</div>
+        <div id="hp-bar" role="img" aria-label="체력"><div id="hp-fill"></div><span id="hp-text">❤ 100</span></div>
+        <div class="bt" id="battle-count" title="사냥 점수">⚔️0</div>
+      </div>
+      <button id="objective" type="button">
+        <span id="obj-arrow" aria-hidden="true"></span>
+        <span id="obj-text"><span id="obj-main">월드를 준비하고 있어요</span><span id="obj-sub"></span></span>
+      </button>
+      <div id="hud-actions">
+        <button id="btn-qr" class="hud-btn" type="button" title="접속 QR 다시 보기">📷 QR</button>
+        <button id="btn-menu" class="hud-btn" type="button" aria-label="메뉴 열기" title="메뉴 (M)">☰</button>
+      </div>
+    </div>
+    <div id="hud-stack">
+      <div id="net-status" class="chip hidden" role="status"></div>
+      <div id="notice" class="hidden" role="status">
+        <div class="top"><p id="notice-text"></p><button id="notice-close" class="x-btn" type="button" aria-label="알림 닫기">✕</button></div>
+        <div id="notice-btns"></div>
+      </div>
+      <div id="hud-timers"></div>
+      <div id="hint" class="chip hidden" role="status"><span id="hint-text"></span><button id="hint-skip" class="x-btn" type="button" aria-label="안내 그만 보기">✕</button></div>
+      <div id="toast" role="status" aria-live="polite"></div>
     </div>
   </div>
 
-  <!-- 이모지 픽커 -->
-  <div id="emote-picker" class="hud hidden">
-    <button class="em" data-e="😀">😀</button>
-    <button class="em" data-e="😂">😂</button>
-    <button class="em" data-e="😮">😮</button>
-    <button class="em" data-e="👍">👍</button>
-    <button class="em" data-e="❤️">❤️</button>
-    <button class="em" data-e="🎉">🎉</button>
+  <div id="joy" class="hud" aria-hidden="true"><div id="joy-knob"></div></div>
+  <button id="btn-act" class="hud game-btn" type="button" aria-label="도구 쓰기" title="도구 쓰기 (F)">⛏️</button>
+  <button id="btn-jump" class="hud game-btn" type="button" aria-label="점프" title="점프 (스페이스)">⬆️</button>
+  <div id="hotbar" class="hud" role="toolbar" aria-label="도구 고르기"></div>
+  <div id="fuel-bar" class="hud hidden"><div id="fuel-fill"></div></div>
+  <div id="crosshair" class="hud" aria-hidden="true">＋</div>
+  <div id="quiz-prompt" class="hud"><button class="btn gold" type="button">❓ 문제 풀기</button></div>
+
+  <!-- ========== 겹쳐 뜨는 화면 (열고 닫기·초점·키보드는 hud.js가 맡는다) ========== -->
+
+  <!-- 메뉴 서랍 -->
+  <div id="menu-overlay" class="overlay hidden">
+    <div class="block-panel" aria-label="메뉴">
+      <div class="menu-who">
+        <canvas id="me-avatar" class="avatar-canvas" width="44" height="44"></canvas>
+        <div class="grow"><div class="nm" id="me-name">-</div><div class="muted" id="me-class"></div></div>
+        <button id="menu-close" class="btn small stone" type="button" aria-label="메뉴 닫기">✕</button>
+      </div>
+      <div class="menu-sec">
+        <div class="goal-line"><span class="goal-text"></span><span class="goal-next"></span></div>
+        <div class="goal-bar"><i class="goal-fill"></i></div>
+        <button id="btn-review" class="btn gold mt8 hidden" type="button" style="width:100%">📚 내 결과와 다시 볼 개념</button>
+      </div>
+      <div class="menu-sec">
+        <h3>친구에게 표정 보내기</h3>
+        <div id="emote-picker">
+          <button class="em" type="button" data-e="😀" aria-label="웃음">😀</button>
+          <button class="em" type="button" data-e="😂" aria-label="빵 터짐">😂</button>
+          <button class="em" type="button" data-e="😮" aria-label="놀람">😮</button>
+          <button class="em" type="button" data-e="👍" aria-label="좋아요">👍</button>
+          <button class="em" type="button" data-e="❤️" aria-label="하트">❤️</button>
+          <button class="em" type="button" data-e="🎉" aria-label="축하">🎉</button>
+        </div>
+      </div>
+      <div class="menu-sec menu-grid">
+        <button id="btn-bag" class="btn" type="button">🎒 가방</button>
+        <button id="btn-gun-up" class="btn" type="button">🔫 총 강화</button>
+        <button id="btn-home" class="btn" type="button">🏠 처음 자리로</button>
+        <button id="btn-help" class="btn" type="button">❓ 도움말</button>
+        <div id="menu-msg" role="status"></div>
+      </div>
+      <div class="menu-sec">
+        <h3>설정</h3>
+        <button id="btn-music" class="set-row" type="button" role="switch" data-set="sound"><span>소리</span><span class="sw"></span></button>
+        <button class="set-row" type="button" role="switch" data-set="bigText"><span>큰 글씨</span><span class="sw"></span></button>
+        <button class="set-row" type="button" role="switch" data-set="reduceMotion"><span>화면 흔들림 줄이기</span><span class="sw"></span></button>
+        <button class="set-row" type="button" role="switch" data-set="leftHanded"><span>왼손잡이 (버튼 좌우 바꾸기)</span><span class="sw"></span></button>
+        <label class="set-row" for="set-speed"><span>둘러보기 빠르기</span><input id="set-speed" type="range" min="0.5" max="2" step="0.25" /></label>
+      </div>
+      <div class="menu-sec">
+        <div class="muted" id="me-armor"></div>
+        <button id="btn-classic" class="btn mt8" type="button" style="width:100%">📄 클래식 화면으로 가기</button>
+      </div>
+    </div>
   </div>
 
-  <div id="joy" class="hud"><div id="joy-knob"></div></div>
-  <button id="btn-jump" class="hud game-btn" title="점프 (스페이스) · 꾹 누르면 제트팩 🚀">⬆️</button>
-  <button id="btn-act" class="hud game-btn" title="도구 사용 (F)">⛏️</button>
-  <div id="hotbar" class="hud"></div>
-  <div id="fuel-bar" class="hud hidden"><div id="fuel-fill"></div></div>
-  <div id="course-timer" class="hud">⏱ 0.0초</div>
-  <div id="crosshair" class="hud">＋</div>
-  <div id="quiz-prompt" class="hud"><button class="btn gold big">❓ 문제 풀기!</button></div>
-  <div id="toast" class="hud"></div>
+  <!-- 접속 QR (튕겼을 때 재접속·친구 초대용) -->
+  <div id="qr-overlay" class="overlay hidden">
+    <div class="block-panel center" style="max-width:360px" aria-label="접속 QR">
+      <h2>📷 우리 반 접속 QR</h2>
+      <p class="muted">게임에서 튕겼을 때 이 QR을 찍으면 다시 들어올 수 있어요.</p>
+      <canvas id="qr-canvas" width="240" height="240" style="background:#fff;border:4px solid var(--ink);image-rendering:pixelated;max-width:min(76vw,46vh)"></canvas>
+      <div class="mt8">학급 코드</div>
+      <div id="qr-code" style="font-family:var(--font-code);font-weight:800;font-size:34px;letter-spacing:8px;text-indent:8px;color:var(--grass-dark)">------</div>
+      <button id="qr-close" class="btn grass big mt16 sticky-go" type="button">닫기</button>
+    </div>
+  </div>
 
-  <!-- 퀴즈 오버레이 -->
+  <!-- 퀴즈 -->
   <div id="quiz-overlay" class="overlay hidden">
-    <div class="block-panel">
-      <div class="row">
+    <div class="block-panel" aria-labelledby="qz-text">
+      <div class="qhead">
         <span class="tag live" id="qz-no">1번</span>
         <span class="tag" id="qz-diff">보통</span>
         <span class="tag hidden" id="qz-practice-tag">📚 복습</span>
         <span class="grow"></span>
-        <button id="qz-close" class="btn small stone">✕</button>
+        <button id="qz-speak" class="btn small hidden" type="button" aria-pressed="false">🔊 읽어 줘</button>
+        <button id="qz-close" class="btn small stone" type="button" aria-label="문제 닫기">✕</button>
       </div>
-      <div class="qtext mt16" id="qz-text"></div>
-      <div class="choice-grid mt16" id="qz-choices"></div>
-      <div id="qz-feedback" class="fb-inline hidden"></div>
-      <button id="qz-done" class="btn gold big mt16 hidden">확인 ▶</button>
+      <div class="qobj" id="qz-obj"></div>
+      <div class="qtext mt8" id="qz-text"></div>
+      <div class="choice-grid mt16" id="qz-choices" role="group" aria-label="보기"></div>
+      <div id="qz-feedback" class="fb-inline hidden" role="status" aria-live="polite" tabindex="-1"></div>
+      <div id="qz-safe">🛡 문제를 푸는 동안에는 좀비가 다가오지 않아요. 천천히 읽어요.</div>
+      <button id="qz-done" class="btn gold big mt16 sticky-go hidden" type="button">확인 ▶</button>
     </div>
   </div>
 
   <!-- 퀴즈 시작 안내 -->
   <div id="intro-overlay" class="overlay hidden">
-    <div class="block-panel">
-      <span class="tag live">QUEST</span>
+    <div class="block-panel" aria-labelledby="intro-title">
+      <span class="tag live">새 퀘스트</span>
       <h2 class="mt8" id="intro-title"></h2>
       <p class="muted" id="intro-summary"></p>
-      <h3 class="mt8">🎯 학습목표</h3>
-      <ul id="intro-objectives" style="padding-left:20px"></ul>
-      <p class="muted" id="intro-desc"></p>
-      <button id="intro-go" class="btn grass big mt8">⚔️ 퀘스트 시작!</button>
+      <h3 class="mt8">🎯 오늘의 목표</h3>
+      <ul id="intro-objectives"></ul>
+      <p id="intro-desc" style="font-size:calc(16px*var(--fs));line-height:1.55;word-break:keep-all"></p>
+      <button id="intro-go" class="btn grass big mt8 sticky-go" type="button">퀘스트 시작!</button>
     </div>
   </div>
 
-  <!-- 결과 오버레이 -->
+  <!-- 결과 · 다시 볼 개념 -->
   <div id="result-overlay" class="overlay hidden">
-    <div class="block-panel center">
-      <h2>🎉 퀘스트 클리어!</h2>
-      <div class="result-score"><span id="result-score">0</span>P</div>
-      <div class="muted" id="result-detail"></div>
-      <div class="podium mt16" id="result-podium"></div>
-      <div id="result-board" class="mt16" style="max-height:180px;overflow:auto"></div>
-      <button id="result-close" class="btn grass big mt16">월드로 돌아가기</button>
+    <div class="block-panel" aria-labelledby="result-title">
+      <div class="center">
+        <h2 id="result-title">오늘의 결과</h2>
+        <div class="muted" style="font-weight:700">맞힌 개수</div>
+        <div class="result-score"><span id="result-score">0</span><span id="result-total" style="font-size:.6em"></span></div>
+        <div id="result-detail" class="mt8" style="font-weight:700"></div>
+      </div>
+      <div class="menu-sec">
+        <div class="goal-line"><span class="goal-text"></span><span class="goal-next"></span></div>
+        <div class="goal-bar"><i class="goal-fill"></i></div>
+      </div>
+      <div id="result-review"></div>
+      <div id="result-board" class="mt16 hidden"></div>
+      <button id="result-close" class="btn grass big mt16 sticky-go" type="button">월드로 돌아가기</button>
     </div>
   </div>
 
-  <!-- 가방(인벤토리) -->
+  <!-- 가방 -->
   <div id="bag-overlay" class="overlay hidden">
-    <div class="block-panel">
+    <div class="block-panel" aria-label="내 가방">
       <div class="row">
-        <h2>🎒 내 가방</h2>
+        <h2 style="margin:0">🎒 내 가방</h2>
         <span class="grow"></span>
-        <button id="bag-close" class="btn small stone">✕</button>
+        <button id="bag-close" class="btn small stone" type="button" aria-label="가방 닫기">✕</button>
       </div>
-      <div class="mt8" id="bag-coins">⭐ 0 코인</div>
-      <h3 class="mt16">🎨 장식 블록 <span class="muted" style="font-size:12px">복습 보상으로 모아요 · 핫바 🎨 슬롯으로 설치</span></h3>
+      <div class="mt8" id="bag-coins" style="font-weight:800"></div>
+      <h3 class="mt16">🎨 장식 블록</h3>
+      <div class="muted">복습으로 모아요. 아래쪽 🎨 칸에서 골라 놓을 수 있어요.</div>
       <div class="bag-grid" id="bag-decors"></div>
-      <h3 class="mt16">🎩 모자 <span class="muted" style="font-size:12px">탭하면 장착/해제</span></h3>
+      <h3 class="mt16">🎩 모자</h3>
+      <div class="muted">누르면 쓰고, 다시 누르면 벗어요.</div>
       <div class="bag-grid" id="bag-hats"></div>
-      <h3 class="mt16">🐾 펫 <span class="muted" style="font-size:12px">탭하면 장착/해제</span></h3>
+      <h3 class="mt16">🐾 펫</h3>
+      <div class="muted">누르면 데려가고, 다시 누르면 돌려보내요.</div>
       <div class="bag-grid" id="bag-pets"></div>
     </div>
   </div>
 
-  <!-- 조작법 -->
+  <!-- 도움말: 기본 네 가지 + 더 알아보기 -->
   <div id="help-overlay" class="overlay hidden">
-    <div class="block-panel">
-      <h2>🎮 조작법</h2>
-      <div class="help-grid mt8">
-        <div class="k">🕹️</div><div>왼쪽 조이스틱(또는 <b>WASD</b>)으로 이동</div>
-        <div class="k">⬆️</div><div>점프 버튼(또는 <b>스페이스바</b>) — 공중에서 한 번 더 누르면 <b>이중 점프!</b></div>
-        <div class="k">🚀</div><div>🚀 제트엔진을 먹은 뒤 점프 버튼을 <b>꾹 누르면</b> 하늘을 날아요 (연료 게이지 확인!)</div>
-        <div class="k">👆</div><div>화면을 드래그하면 카메라 회전, 블록을 탭하면 도구 사용 · 탭할 곳이 없으면 <b>내 앞</b>에 설치돼요</div>
-        <div class="k">⛏️</div><div>곡괭이: 벽돌·판자·상자는 물론 <b>땅도 캘 수 있어요!</b> 풀밭 아래로 흙 → 암반 → 깊은 광석층까지 파 내려가 보세요 (맨 아래 <b>기반암</b>은 못 캐요). 캔 블록은 🧱 블록 칸에 모여요 · 상자에서는 아이템이 나와요!</div>
-        <div class="k">🧱</div><div>블록: 탭한 곳에 블록을 쌓아 나만의 공간을 만들어요 — 깊은 구덩이에서는 벽을 계단 모양으로 캐거나 블록을 쌓아 올라와요</div>
-        <div class="k">🥾</div><div><b>자동 오르기</b>: 한 칸 높이 턱은 걸어가면 저절로 올라가요 (두 칸부터는 점프!)</div>
-        <div class="k">🎨</div><div>장식 블록: 복습 보상으로 받은 모래·얼음·유리·💎보석 등을 설치! 슬롯을 다시 탭하면 종류가 바뀌어요</div>
-        <div class="k">💎</div><div><b>새 광물 15종</b>: 화강암·현무암·사암·대리석·다이아몬드·에메랄드·루비·자수정·수정·흑요석 등이 맵 곳곳 <b>광맥</b>에 숨어 있어요. 곡괭이로 캐보세요!</div>
-        <div class="k">🧨</div><div><b>TNT 폭탄 블록</b>: 총으로 쏘거나 곡괭이로 부수면 <b>대폭발</b>! 옆에 있던 TNT까지 연쇄 폭발해요 (서쪽 흑요석 요새에 보관소가 있어요)</div>
-        <div class="k">🔥</div><div>블래스터: <b>불꽃 총알</b>이 캐릭터 정면에서 <b>직선으로 아주 멀리</b>(맵 끝까지) 날아가요! 멀리 있는 좀비도 한 방에 (탄약 필요)</div>
-        <div class="k">💣</div><div>폭탄: 주변 블록과 좀비를 한꺼번에 폭파!</div>
-        <div class="k">🧟</div><div><b>좀비 출현!</b> 총(🔥)이나 폭탄으로 물리치면 포인트와 코인을 얻어요. 좀비는 5종류 — 크고 붉은 좀비일수록 강해요(1수준). 물리면 ❤️체력이 깎이니 조심! 좀비는 <b>자기 구역 안에서만</b> 쫓아오고, <b>높은 곳</b>(탑·블록 위)엔 못 올라와요 — 위로 피하세요!</div>
-        <div class="k">📷</div><div><b>QR 버튼</b>: 게임 중 튕겨서 나가면 위쪽 📷 QR 버튼의 코드로 다시 접속할 수 있어요</div>
-        <div class="k">🔫</div><div><b>총 업그레이드</b>: 위쪽 🔫 버튼으로 코인을 써서 5단계까지 강화 — 셀수록 좀비가 빨리 쓰러져요</div>
-        <div class="k">🛡</div><div><b>방어력</b>: 문제를 풀고 복습할수록 올라가 좀비 피해를 줄여줘요 (많이 공부할수록 튼튼!)</div>
-        <div class="k">🎆</div><div>폭죽: 하늘에 불꽃을 쏘아 올려요 (보물상자·복습 보상에서 획득)</div>
-        <div class="k">⭐</div><div>월드 곳곳의 코인을 모아요 — 가끔 찾아오는 <b>✨ 황금 시간</b>엔 2배!</div>
-        <div class="k">❓</div><div><b>황금 퀴즈 블록</b>(빛기둥 표시, 최대 20개)이 넓은 맵 곳곳에 흩어져 있어요 — 찾아가 문제를 맞혀요! <b>한 번 푼 문항은 다른 장소로 옮겨가</b> 계속 탐험하게 돼요. 이미 푼 문제는 <b>📚 복습</b>으로 다시 풀고 보상을 받아요 (하루 3번)</div>
-        <div class="k">🗺️</div><div>존마다 배경음악이 달라져요 · 포털을 밟으면 순간이동, 초록 링은 <b>타임어택</b> 출발점!</div>
-        <div class="k">😊</div><div>😊 버튼으로 이모지를 보내고, 🎒 가방에서 모자·펫을 장착해요</div>
+    <div class="block-panel" aria-label="도움말">
+      <div class="row">
+        <h2 style="margin:0">❓ 도움말</h2>
+        <span class="grow"></span>
+        <button id="help-x" class="btn small stone" type="button" aria-label="도움말 닫기">✕</button>
       </div>
-      <button id="help-close" class="btn grass big mt16">알겠어요!</button>
+      <div class="help-grid mt16">
+        <div class="k">🕹️</div>
+        <div><b>움직이기</b> — <span class="only-touch">왼쪽 아래 동그라미를 밀어요. ⬆️ 버튼은 점프예요.</span><span class="only-key"><b>W A S D</b> 또는 화살표 키, 점프는 <b>스페이스</b>예요.</span></div>
+        <div class="k">👀</div>
+        <div><b>둘러보기</b> — <span class="only-touch">화면 빈 곳을 손가락으로 밀어요.</span><span class="only-key">마우스 버튼을 누른 채로 움직여요.</span></div>
+        <div class="k">❓</div>
+        <div><b>문제 풀기</b> — 위쪽 화살표를 따라 황금 블록을 찾아요. <span class="only-touch">가까이 가면 나오는 버튼을 눌러요.</span><span class="only-key">가까이 가서 <b>E</b> 또는 <b>Enter</b>를 눌러요.</span> 틀려도 힌트를 보고 다시 고를 수 있어요.</div>
+        <div class="k">⛏️</div>
+        <div><b>도구 쓰기</b> — <span class="only-touch">아래 칸에서 도구를 고르고 블록을 톡 눌러요.</span><span class="only-key"><b>1–6</b>으로 도구를 고르고 클릭하거나 <b>F</b>를 눌러요.</span></div>
+      </div>
+      <details class="more">
+        <summary>도구를 더 알고 싶어요</summary>
+        <div class="help-grid">
+          <div class="k">⛏️</div><div>벽돌, 상자, 땅을 캐요. 캔 블록은 🧱 칸에 모이고 상자에서는 아이템이 나와요. 맨 아래 기반암은 캘 수 없어요.</div>
+          <div class="k">🧱</div><div>누른 곳에 블록을 놓아요. 깊은 구덩이에서는 블록을 쌓아 올라와요.</div>
+          <div class="k">🎨</div><div>복습으로 모은 장식 블록을 놓아요. 칸을 다시 누르면 종류가 바뀌어요.</div>
+          <div class="k">🔫</div><div>불꽃 총알이 곧게, 아주 멀리 날아가요. 노리는 곳을 직접 누르면 그쪽으로 쏴요.</div>
+          <div class="k">💣</div><div>2초 뒤에 터져요. TNT 블록은 총이나 곡괭이로 부수면 터져요.</div>
+          <div class="k">🎆</div><div>하늘에 폭죽을 쏘아 올려요.</div>
+        </div>
+      </details>
+      <details class="more">
+        <summary>좀비가 무서워요</summary>
+        <div class="help-grid">
+          <div class="k">🧟</div><div>좀비는 자기 구역 안에서만 쫓아와요. 높은 곳에는 못 올라오니 블록이나 탑 위로 피해요.</div>
+          <div class="k">🛡</div><div>문제를 풀고 복습할수록 튼튼해져서 덜 아파요. 문제를 푸는 동안에는 좀비가 다가오지 않아요.</div>
+          <div class="k">⚔️</div><div>좀비를 물리치면 사냥 점수와 코인을 얻어요. 배움 점수는 문제를 풀어야 올라요.</div>
+        </div>
+      </details>
+      <details class="more">
+        <summary>코인, 탈것, 놀거리</summary>
+        <div class="help-grid">
+          <div class="k">⭐</div><div>코인을 모으면 메뉴에서 총을 강화할 수 있어요.</div>
+          <div class="k">🚀</div><div>제트팩을 주우면 점프를 꾹 눌러 날 수 있어요. 점프 버튼 위에 남은 연료가 보여요.</div>
+          <div class="k">🏁</div><div>초록 고리를 밟으면 달리기 기록 재기가 시작돼요. 금빛 고리까지 달려요.</div>
+          <div class="k">📷</div><div>게임에서 튕기면 QR 버튼에 나온 코드로 다시 들어와요.</div>
+        </div>
+      </details>
+      <button id="help-close" class="btn grass big mt16 sticky-go" type="button">알겠어요!</button>
     </div>
   </div>
 
+  <!-- 되묻기 · 알림 창 (교실에서 나감, 화면 복구 등에도 쓴다) -->
+  <div id="confirm-overlay" class="overlay hidden">
+    <div class="block-panel center" style="max-width:400px" aria-labelledby="confirm-title">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text" style="font-size:calc(16px*var(--fs));line-height:1.5;word-break:keep-all"></p>
+      <button id="confirm-ok" class="btn grass big mt8" type="button"></button>
+      <button id="confirm-cancel" class="btn big mt8" type="button">그만두기</button>
+    </div>
+  </div>
+
+  <script src="js/theme.js"></script>
+  <script src="js/bq-core.js"></script>
   <script src="js/net-config.js"></script>
   <script src="vendor/supabase/supabase.min.js"></script>
   <script src="js/net-supabase.js"></script>
   <script src="js/static-shim.js"></script>
   <script src="socket.io/socket.io.js"></script>
   <script src="vendor/qrcode/qrcode.min.js"></script>
-  <script src="js/theme.js"></script>
   <script type="importmap">
     { "imports": { "three": "./vendor/three/three.module.min.js" } }
-  </script>
-  <div id="net-status" style="position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:60;padding:6px 12px;border-radius:20px;border:2px solid var(--ink,#1d1a16);font:600 13px sans-serif;display:none;pointer-events:none;box-shadow:2px 2px 0 rgba(0,0,0,.2)"></div>
-  <script>
-  (function(){
-    var el=document.getElementById("net-status");var hideT=null;
-    function show(msg,bg){el.textContent=msg;el.style.background=bg;el.style.display="block";clearTimeout(hideT);hideT=setTimeout(function(){el.style.display="none";},4000);}
-    if(!window.BQ_DEMO){return;} // 서버 모드에선 표시 안 함
-    show("🌐 친구들과 연결 중…","#fff3c4");
-    addEventListener("bq-net-status",function(e){
-      if(e.detail==="connected")show("🌐 친구들과 연결됐어요!","#c7f0c0");
-      else if(e.detail==="failed")show("⚠️ 실시간 연결 안 됨 — 혼자 플레이 중","#f6d0d0");
-    });
-  })();
   </script>
   <script>
   // 게임을 시작하지 못하면 로딩 화면에 멈춰 있지 않고 알려준다 (파일 누락·네트워크 끊김·3D 미지원 기기)

@@ -3,262 +3,380 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BlockQuest — 교사 대시보드</title>
+  <title>BlockQuest — 선생님 화면</title>
   <link rel="stylesheet" href="css/game.css" />
-  <style>
-    body { background: #e8eef7; }
-    .t-layout { display: flex; min-height: 100vh; }
-    .t-side {
-      width: 220px; flex-shrink: 0;
-      background: #2f2b26; color: #f4ead2;
-      padding: 18px 12px;
-      border-right: 4px solid var(--ink);
-    }
-    .t-side .logo { font-family: var(--font-pixel); font-size: 18px; color: var(--gold); margin-bottom: 4px; }
-    .t-side .cls { font-size: 14px; opacity: 0.85; margin-bottom: 18px; word-break: keep-all; }
-    .t-nav button {
-      display: block; width: 100%; text-align: left;
-      background: none; border: 3px solid transparent;
-      color: #f4ead2; font-family: var(--font-body); font-size: 16px;
-      padding: 10px 12px; margin-bottom: 6px; cursor: pointer;
-    }
-    .t-nav button:hover { background: rgba(255,255,255,0.08); }
-    .t-nav button.active { background: var(--grass); color: #fff; border-color: var(--ink); box-shadow: 3px 3px 0 rgba(0,0,0,.4); }
-    .t-main { flex: 1; padding: 22px; max-width: 1100px; }
-    .panel {
-      background: #fff; border: 3px solid var(--ink);
-      box-shadow: 5px 5px 0 var(--shadow);
-      padding: 18px; margin-bottom: 18px;
-    }
-    .code-display { font-family: var(--font-pixel); font-size: 44px; letter-spacing: 10px; color: var(--grass-dark); }
-    .stat-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
-    .q-editor { border: 2px solid #d0d0d0; padding: 12px; margin-bottom: 12px; background: #fafafa; }
-    .q-editor .choices input[type="text"] { font-size: 14px; padding: 8px; }
-    .q-editor .row-choice { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
-    .material-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
-    .material-tabs .btn.on { background: var(--gold); }
-    .note-item { background: #fff8e0; border-left: 5px solid var(--gold); padding: 10px 12px; margin-bottom: 8px; font-size: 15px; }
-    .quiz-item { display: flex; align-items: center; gap: 10px; border: 2px solid #d0d0d0; padding: 10px 12px; margin-bottom: 8px; background: #fafafa; flex-wrap: wrap; }
-    .quiz-item .ttl { flex: 1; min-width: 160px; font-size: 16px; }
-    .spinner { display: inline-block; animation: spin 1s steps(8) infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    .chart-box { margin-top: 10px; }
-    .section-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-    /* QR 전체화면 모달 (프로젝터 표시용) */
-    #qr-modal { background: rgba(20, 18, 14, 0.93); z-index: 80; flex-direction: column; }
-    #qr-modal img {
-      width: min(56vh, 82vw); height: auto;
-      background: #fff; border: 6px solid #fff;
-      image-rendering: pixelated;
-    }
-    .qr-modal-code {
-      font-family: var(--font-pixel);
-      font-size: clamp(44px, 11vw, 104px);
-      letter-spacing: 0.25em; text-indent: 0.25em;
-      color: var(--gold); text-shadow: 5px 5px 0 rgba(0, 0, 0, 0.55);
-      margin-top: 16px;
-    }
-    .qr-modal-hint { color: #f4ead2; font-size: 18px; margin: 6px 0 16px; text-align: center; }
-    @media (max-width: 780px) {
-      .t-layout { flex-direction: column; }
-      .t-side { width: auto; display: flex; align-items: center; gap: 8px; overflow-x: auto; padding: 10px; }
-      .t-side .cls { display: none; }
-      .t-nav { display: flex; gap: 6px; }
-      .t-nav button { white-space: nowrap; margin: 0; }
-      .t-main { padding: 12px; }
-    }
-  </style>
+  <link rel="stylesheet" href="css/teacher.css" />
 </head>
-<body>
-  <div class="t-layout">
+<body class="t-body">
+  <div class="t-layout" id="t-app">
     <aside class="t-side">
-      <div class="logo">⛏ BlockQuest</div>
-      <div class="cls" id="side-class-name">-</div>
-      <nav class="t-nav">
-        <button data-tab="dash" class="active">🏠 대시보드</button>
-        <button data-tab="quiz">🤖 AI 퀴즈</button>
-        <button data-tab="live">📡 실시간 현황</button>
-        <button data-tab="insight">📊 인사이트</button>
+      <div class="t-brand">
+        <a class="logo" href="./" title="첫 화면으로">⛏ BlockQuest</a>
+        <div class="cls" id="side-class-name">-</div>
+        <button type="button" class="net-badge" id="net-badge" data-state="connecting" aria-live="polite">
+          <span class="net-ico" aria-hidden="true">…</span><span id="net-text">연결 중</span>
+        </button>
+      </div>
+      <nav class="t-nav" aria-label="선생님 메뉴">
+        <button type="button" data-tab="dash" class="active" aria-current="page"><span aria-hidden="true">🏠</span> 우리 반</button>
+        <button type="button" data-tab="quiz"><span aria-hidden="true">📝</span> 퀴즈</button>
+        <button type="button" data-tab="live"><span aria-hidden="true">📡</span> 실시간</button>
+        <button type="button" data-tab="insight"><span aria-hidden="true">📊</span> 결과</button>
       </nav>
     </aside>
 
     <main class="t-main">
-      <!-- ===== 대시보드 ===== -->
+      <!-- 연결이 끊겼을 때만 보이는 안내 -->
+      <div id="net-banner" class="t-banner warn hidden" role="status">
+        <div class="grow">
+          <b id="net-banner-title">학생 화면과 연결되지 않았어요</b>
+          <div id="net-banner-text">학교 인터넷에서 막혔을 수 있어요.</div>
+        </div>
+        <button type="button" class="btn small gold" id="btn-reconnect">다시 연결</button>
+        <button type="button" class="btn small hidden" id="btn-net-share">퀴즈가 담긴 링크 복사</button>
+      </div>
+      <!-- 진행 중인 퀴즈: 어느 탭에서나 보이고 바로 끝낼 수 있다 -->
+      <div id="live-strip" class="t-banner live hidden" role="status">
+        <div class="grow"><b>▶ 진행 중</b> <span id="strip-title"></span> <span id="strip-count" class="nowrap"></span></div>
+        <button type="button" class="btn small" id="strip-view">현황 보기</button>
+        <button type="button" class="btn small gold" id="strip-projector">크게 띄우기</button>
+        <button type="button" class="btn small danger" id="strip-end">퀴즈 끝내기</button>
+      </div>
+
+      <!-- ===== 우리 반 ===== -->
       <section id="tab-dash">
+        <div class="panel next-card" id="next-card"></div>
         <div class="panel">
           <div class="section-title">
-            <h2>🏠 학급 접속 정보</h2>
+            <h2>학생 들어오기</h2>
             <span class="muted" id="dash-teacher"></span>
           </div>
-          <div class="row wrap mt8">
-            <div class="center" style="min-width:260px">
-              <div class="muted">학급 코드</div>
+          <div class="join-grid">
+            <div class="join-code">
+              <div class="t-label">학급 코드</div>
               <div class="code-display" id="dash-code">------</div>
-              <div class="muted mt8">학생들은 첫 화면에서 이 코드를 입력해요</div>
+              <button type="button" id="btn-projector" class="btn gold">📽 화면에 크게 띄우기</button>
             </div>
-            <div class="center">
-              <img id="dash-qr" alt="접속 QR 코드" width="200" height="200" style="border:3px solid var(--ink)" />
-              <div class="muted mt8">태블릿 카메라로 QR을 찍으면 바로 접속!</div>
-              <button id="btn-qr-full" class="btn small gold mt8">🔍 QR 크게 보기</button>
+            <div class="join-qr">
+              <img id="dash-qr" alt="학생 접속 QR 코드" width="180" height="180" />
+              <div class="t-hint">태블릿 카메라로 찍으면 바로 들어와요</div>
             </div>
-            <div class="grow" style="min-width:220px">
-              <div class="muted">접속 주소</div>
-              <input id="dash-url" class="input mt8" readonly style="font-size:14px" />
-              <button id="btn-copy-url" class="btn small gold mt8">주소 복사</button>
+            <div class="join-url">
+              <label class="t-label" for="dash-url">접속 주소</label>
+              <input id="dash-url" class="input" readonly />
+              <button type="button" id="btn-copy-url" class="btn small">주소 복사</button>
             </div>
           </div>
         </div>
+
         <div class="panel">
           <div class="section-title">
-            <h2>🗺 월드 맵</h2>
-            <span class="muted">현재 맵: <b id="dash-map-label">-</b></span>
+            <h2>우리 반 학생 <span class="tag" id="dash-count">0명</span></h2>
+            <label class="t-inline">보는 순서
+              <select id="dash-sort" class="input compact">
+                <option value="name">이름</option>
+                <option value="points">배움 포인트</option>
+              </select>
+            </label>
           </div>
-          <div class="row wrap mt8">
-            <select id="map-select" class="input" style="width:auto;min-width:180px">
-              <option value="classic">초원 왕국</option>
-              <option value="desert">사막 대탐험</option>
-              <option value="snow">눈의 왕국</option>
-              <option value="volcano">화산 모험</option>
-              <option value="sky">하늘 섬</option>
-              <option value="ocean">바다 마을</option>
-            </select>
-            <button id="btn-change-map" class="btn small gold">맵 변경</button>
-          </div>
-          <div class="muted mt8">맵을 변경하면 학생들이 설치한 블록은 초기화되고, 접속 중인 학생 화면은 자동으로 새로고침됩니다.</div>
+          <div class="goal" id="dash-goal"></div>
+          <div id="dash-students" class="student-list"></div>
+          <div class="t-hint mt8">본명 대신 별명을 쓰게 해 주세요. 어울리지 않는 별명은 [이름 바꾸기]로 고칠 수 있어요.</div>
         </div>
+
         <div class="panel">
-          <div class="section-title">
-            <h2>👥 우리 반 학생 <span class="tag" id="dash-count">0명</span></h2>
-            <div class="muted">학급 총 포인트: <b id="dash-total">0</b>P</div>
+          <h2>수업 설정</h2>
+          <div class="set-row">
+            <div class="grow">
+              <label class="t-label" for="map-select">월드 맵</label>
+              <div class="t-hint">지금 맵: <b id="dash-map-label">-</b> · 바꾸면 학생들이 쌓은 블록은 사라져요.</div>
+            </div>
+            <div class="set-ctl">
+              <select id="map-select" class="input compact">
+                <option value="classic">초원 왕국</option>
+                <option value="desert">사막 대탐험</option>
+                <option value="snow">눈의 왕국</option>
+                <option value="volcano">화산 모험</option>
+                <option value="sky">하늘 섬</option>
+                <option value="ocean">바다 마을</option>
+              </select>
+              <button type="button" id="btn-change-map" class="btn small">맵 바꾸기</button>
+            </div>
           </div>
-          <div id="rt-note" class="muted mt8 hidden" style="background:#fff7e0;border:2px solid var(--ink);border-radius:10px;padding:10px">
-            🌐 <b>실시간 모드</b>: 학생들이 위 코드/QR로 접속하면 같은 3D 월드에 함께 모입니다.
-            아래 버튼으로 퀴즈를 시작하면 모두의 월드에 문제 블록이 나타나고, 이 화면에서 실시간 랭킹을 볼 수 있어요.
-            (AI 문제 생성·자료 업로드 등 전체 기능은 서버 실행이 필요합니다.)
+          <div class="set-row">
+            <div class="grow">
+              <div class="t-label" id="rank-label">학생 화면에 순위 보이기</div>
+              <div class="t-hint">꺼 두면 학생은 자기 점수와 우리 반 목표만 봐요. 비교가 부담되는 학생을 위해 처음에는 꺼져 있어요.</div>
+            </div>
+            <div class="set-ctl">
+              <button type="button" id="toggle-ranking" class="switch" role="switch" aria-checked="false" aria-labelledby="rank-label"><span class="knob" aria-hidden="true"></span><span class="switch-text">꺼짐</span></button>
+            </div>
           </div>
-          <button id="btn-rt-quiz" class="btn grass grow mt8 hidden">🎮 실시간 퀴즈 시작 (광합성 데모)</button>
-          <div id="dash-students" class="mt8"></div>
+          <div class="set-row">
+            <div class="grow">
+              <div class="t-label">다른 컴퓨터에서 열기</div>
+              <div class="t-hint" id="move-hint">이 링크를 열면 그 컴퓨터에서도 이 학급을 볼 수 있어요. 학생에게는 보내지 마세요.</div>
+            </div>
+            <div class="set-ctl"><button type="button" id="btn-teacher-link" class="btn small">선생님 링크 복사</button></div>
+          </div>
+          <div class="set-row hidden" id="backup-row">
+            <div class="grow">
+              <div class="t-label">백업</div>
+              <div class="t-hint">퀴즈와 결과는 이 컴퓨터에만 있어요. 파일로 저장해 두면 다른 컴퓨터에서도 불러올 수 있어요.</div>
+            </div>
+            <div class="set-ctl">
+              <button type="button" id="btn-backup-save" class="btn small">백업 저장</button>
+              <button type="button" id="btn-backup-load" class="btn small">백업 불러오기</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="grow">
+              <div class="t-label">이 컴퓨터에서 학급 지우기</div>
+              <div class="t-hint" id="forget-hint">여럿이 쓰는 컴퓨터라면 수업이 끝난 뒤 지워 주세요.</div>
+            </div>
+            <div class="set-ctl"><button type="button" id="btn-forget" class="btn small danger">지우기</button></div>
+          </div>
         </div>
       </section>
 
-      <!-- ===== AI 퀴즈 ===== -->
+      <!-- ===== 퀴즈 ===== -->
       <section id="tab-quiz" class="hidden">
-        <div class="panel">
-          <h2>🤖 수업 자료로 퀴즈 만들기</h2>
-          <p class="muted">PPT(pptx)·PDF·엑셀(xlsx)·워드(docx)·텍스트 파일을 올리거나, 기사/유튜브 링크 또는 내용을 붙여넣으면 AI가 자료를 분석해서 <b>학습목표와 평가 문항</b>을 자동으로 만들어 드립니다.</p>
-          <div class="material-tabs mt8">
-            <button class="btn small on" data-mtab="file">📄 파일 업로드</button>
-            <button class="btn small" data-mtab="url">🔗 URL (기사·유튜브)</button>
-            <button class="btn small" data-mtab="text">📋 붙여넣기</button>
-          </div>
-          <div id="mtab-file">
-            <input type="file" id="material-file" class="input" accept=".pdf,.pptx,.xlsx,.xls,.csv,.docx,.txt,.md" />
-          </div>
-          <div id="mtab-url" class="hidden">
-            <input type="url" id="material-url" class="input" placeholder="https://... (뉴스 기사, 블로그, 유튜브 링크)" />
-          </div>
-          <div id="mtab-text" class="hidden">
-            <textarea id="material-text" class="input" rows="7" placeholder="수업 내용, 교과서 본문, 스크립트 등을 붙여넣으세요"></textarea>
-          </div>
-          <div class="row wrap mt16">
-            <label class="muted">문항 수
-              <select id="num-questions" class="input" style="width:90px;display:inline-block;margin-left:6px">
-                <option>5</option><option selected>8</option><option>10</option><option>12</option><option>15</option><option>18</option><option>20</option>
-              </select>
-            </label>
-            <button id="btn-generate" class="btn grass grow">⚡ AI 퀴즈 생성하기</button>
-          </div>
-          <div id="gen-status" class="muted mt8"></div>
+        <ol class="stepper" aria-label="퀴즈 만드는 순서">
+          <li><button type="button" data-step="1"><span class="num" aria-hidden="true">1</span><span>문제 만들기</span></button></li>
+          <li><button type="button" data-step="2"><span class="num" aria-hidden="true">2</span><span>확인하고 고치기</span></button></li>
+          <li><button type="button" data-step="3"><span class="num" aria-hidden="true">3</span><span>시작하기</span></button></li>
+        </ol>
+        <div id="restore-banner" class="t-banner info hidden" role="status">
+          <div class="grow">저장하지 않은 <b id="restore-title"></b> 내용이 남아 있어요.</div>
+          <button type="button" class="btn small gold" id="btn-restore">이어서 고치기</button>
+          <button type="button" class="btn small" id="btn-restore-drop">버리기</button>
         </div>
 
-        <div class="panel hidden" id="quiz-editor-panel">
+        <!-- ① 문제 만들기 -->
+        <div class="panel" id="step-1">
+          <h2>어떻게 만들까요?</h2>
+          <div class="make-cards" id="make-cards">
+            <button type="button" class="make-card" data-make="write" aria-pressed="false"><b>✏️ 직접 쓰기</b><span>빈 퀴즈에 하나씩 써요</span></button>
+            <button type="button" class="make-card" data-make="paste" aria-pressed="false"><b>📋 붙여넣기</b><span>가진 문제를 한꺼번에 넣어요</span></button>
+            <button type="button" class="make-card" data-make="ask" aria-pressed="false"><b>💬 AI에게 부탁하기</b><span>쓰시던 AI 대화창을 이용해요</span></button>
+            <button type="button" class="make-card" data-make="auto" aria-pressed="false"><b id="auto-card-title">⚙️ 자료에서 자동 만들기</b><span id="auto-card-sub">글을 넣으면 초안을 만들어요</span></button>
+          </div>
+
+          <!-- AI에게 부탁하기 -->
+          <div id="make-ask" class="make-body hidden">
+            <ol class="how">
+              <li>아래에서 고르고 <b>[요청문 복사]</b>를 눌러요.</li>
+              <li>쓰시는 AI 대화창에 <b>수업 자료와 함께</b> 붙여넣어요. PDF·PPT 파일도 그대로 올리면 돼요.</li>
+              <li>AI가 쓴 글을 모두 복사해서 아래 <b>붙여넣기 칸</b>에 넣어요.</li>
+            </ol>
+            <div class="form-row">
+              <label>문항 수
+                <select id="ask-count" class="input compact"><option>5</option><option>8</option><option selected>10</option><option>12</option><option>15</option><option>20</option></select>
+              </label>
+              <label>학년
+                <select id="ask-grade" class="input compact">
+                  <option>초등 1학년</option><option>초등 2학년</option><option>초등 3학년</option><option selected>초등 4학년</option><option>초등 5학년</option><option>초등 6학년</option>
+                </select>
+              </label>
+              <label class="grow">주제 (안 써도 돼요)
+                <input id="ask-topic" class="input compact" maxlength="60" placeholder="예: 물의 상태 변화" />
+              </label>
+              <button type="button" class="btn grass" id="btn-copy-prompt">요청문 복사</button>
+            </div>
+            <details class="mt8"><summary>요청문 미리 보기</summary><pre id="ask-preview" class="pre-box"></pre></details>
+          </div>
+
+          <!-- 붙여넣기 -->
+          <div id="make-paste" class="make-body hidden">
+            <label class="t-label" for="paste-text">붙여넣기 칸</label>
+            <textarea id="paste-text" class="input" rows="8" spellcheck="false" placeholder="문제 | 보기1 | 보기2 | 보기3 | 보기4 | 정답번호 | 해설 | 힌트&#10;O/X 문제 | O | 해설 | 힌트"></textarea>
+            <details class="mt8"><summary>어떤 모양으로 써야 하나요?</summary>
+              <p class="t-hint">표 계산 프로그램(엑셀 등)의 칸을 그대로 복사해도 돼요. 칸 순서: 문제, 보기 4개, 정답 번호, 해설, 힌트, 목표 번호</p>
+              <pre class="pre-box">제목: 물의 상태 변화
+목표1: 물의 세 가지 상태를 말할 수 있다
+물이 얼면 무엇이 되나요? | 얼음 | 수증기 | 구름 | 바람 | 1 | 물이 얼면 얼음이 돼요. | 겨울을 떠올려요.
+물은 끓으면 수증기가 된다. | O | 끓으면 기체로 변해요.
+
+이렇게 여러 줄로 써도 돼요:
+1. 물이 얼면 무엇이 되나요?
+① 얼음  ② 수증기  ③ 구름  ④ 바람
+정답: 1
+해설: 물이 얼면 얼음이 돼요.
+힌트: 겨울을 떠올려요.</pre>
+              <button type="button" class="btn small" id="btn-paste-sample">예시 넣어 보기</button>
+            </details>
+            <div id="paste-preview" class="paste-preview" aria-live="polite"></div>
+            <button type="button" class="btn grass" id="btn-paste-make" disabled>확인하러 가기 →</button>
+          </div>
+
+          <!-- 자료에서 자동 만들기 -->
+          <div id="make-auto" class="make-body hidden">
+            <p class="t-hint" id="auto-note"></p>
+            <div class="material-tabs" id="material-tabs">
+              <button type="button" class="btn small on" data-mtab="file">파일</button>
+              <button type="button" class="btn small" data-mtab="url">인터넷 주소</button>
+              <button type="button" class="btn small" data-mtab="text">글 붙여넣기</button>
+            </div>
+            <div id="mtab-file"><label class="t-label" for="material-file" id="material-file-label">수업 자료 파일</label><input type="file" id="material-file" class="input" accept=".pdf,.pptx,.hwpx,.hwp,.docx,.xlsx,.xls,.csv,.txt,.md" /></div>
+            <div id="mtab-url" class="hidden"><label class="t-label" for="material-url">기사·블로그·유튜브 주소</label><input type="url" id="material-url" class="input" placeholder="https://" /></div>
+            <div id="mtab-text" class="hidden"><label class="t-label" for="material-text">수업 내용</label><textarea id="material-text" class="input" rows="7" placeholder="교과서 본문이나 수업 내용을 붙여넣어 주세요"></textarea></div>
+            <div class="form-row">
+              <label>문항 수
+                <select id="num-questions" class="input compact"><option>5</option><option selected>8</option><option>10</option><option>12</option><option>15</option><option>20</option></select>
+              </label>
+              <button type="button" id="btn-generate" class="btn grass">퀴즈 초안 만들기</button>
+            </div>
+            <div id="gen-status" class="mt8" role="status"></div>
+            <div id="material-preview"></div>
+          </div>
+        </div>
+
+        <!-- ② 확인하고 고치기 -->
+        <div class="panel hidden" id="step-2">
           <div class="section-title">
-            <h2>✏️ 퀴즈 검토·수정</h2>
-            <span class="tag" id="editor-engine"></span>
+            <h2>확인하고 고치기</h2>
+            <span id="edit-state" class="t-hint" role="status"></span>
           </div>
-          <label class="muted">퀴즈 제목</label>
-          <input id="edit-title" class="input mt8" />
-          <h3 class="mt16">🎯 학습목표</h3>
+          <div id="edit-notice"></div>
+          <label class="t-label" for="edit-title">퀴즈 제목</label>
+          <input id="edit-title" class="input" maxlength="80" />
+          <h3 class="mt16">학습목표 <span class="t-hint">(최대 5개)</span></h3>
           <div id="edit-objectives"></div>
-          <h3 class="mt16">📝 문항 <span class="muted" id="edit-qcount"></span></h3>
+          <button type="button" class="btn small" id="btn-add-objective">+ 목표 더하기</button>
+          <h3 class="mt24">문항 <span class="tag" id="edit-qcount"></span></h3>
           <div id="edit-questions"></div>
-          <div class="row mt16">
-            <button id="btn-save-quiz" class="btn gold grow">💾 저장</button>
-            <button id="btn-launch-quiz" class="btn grass grow">🚀 학생들에게 퀴즈 시작!</button>
+          <div class="form-row" id="add-row">
+            <button type="button" class="btn" data-add="mcq">+ 4지선다</button>
+            <button type="button" class="btn" data-add="ox">+ O/X</button>
+          </div>
+          <div class="save-bar">
+            <button type="button" id="btn-save-quiz" class="btn gold">저장</button>
+            <button type="button" id="btn-to-start" class="btn grass grow">저장하고 시작하러 가기 →</button>
           </div>
         </div>
 
-        <div class="panel">
-          <h2>🗂 만든 퀴즈</h2>
+        <!-- ③ 시작하기 -->
+        <div class="panel hidden" id="step-3"></div>
+
+        <div class="panel" id="quiz-list-panel">
+          <h2>만든 퀴즈</h2>
           <div id="quiz-list"></div>
         </div>
       </section>
 
-      <!-- ===== 실시간 현황 ===== -->
+      <!-- ===== 실시간 ===== -->
       <section id="tab-live" class="hidden">
         <div class="panel">
           <div class="section-title">
-            <h2>📡 실시간 풀이 현황</h2>
-            <div class="row">
-              <span class="tag live hidden" id="live-badge">LIVE</span>
-              <button id="btn-close-quiz" class="btn small danger hidden">퀴즈 종료</button>
-            </div>
+            <h2 id="live-title">지금 풀이 현황</h2>
+            <span class="tag live hidden" id="live-badge">진행 중</span>
           </div>
           <div class="stat-row" id="live-stats"></div>
-          <div id="live-matrix" class="chart-box"></div>
-          <div class="muted mt8" id="live-empty"></div>
+          <div id="live-empty"></div>
         </div>
-        <div class="panel">
-          <h2>🏆 실시간 랭킹</h2>
-          <div id="live-board"></div>
+        <div class="panel" id="live-stuck-panel">
+          <h2>지금 살펴볼 학생</h2>
+          <div id="live-stuck"></div>
+        </div>
+        <div class="panel" id="live-matrix-panel">
+          <h2>누가 어디까지 풀었나</h2>
+          <div id="live-matrix"></div>
         </div>
       </section>
 
-      <!-- ===== 인사이트 ===== -->
+      <!-- ===== 결과 ===== -->
       <section id="tab-insight" class="hidden">
         <div class="panel">
           <div class="section-title">
-            <h2>📊 학급 인사이트</h2>
-            <select id="insight-quiz-select" class="input" style="width:auto;min-width:200px"></select>
+            <h2>수업 결과</h2>
+            <label class="t-inline">퀴즈 <select id="insight-quiz-select" class="input compact"></select></label>
           </div>
-          <div class="stat-row mt8" id="insight-stats"></div>
+          <div class="form-row" id="insight-actions">
+            <button type="button" class="btn small gold" id="btn-review-screen">📽 어려운 문제 함께 보기</button>
+            <button type="button" class="btn small grass" id="btn-retry-quiz">이 개념 다시 풀기</button>
+            <button type="button" class="btn small" id="btn-csv">엑셀 파일(CSV) 저장</button>
+            <button type="button" class="btn small" id="btn-print">인쇄</button>
+          </div>
+          <div class="stat-row mt16" id="insight-stats"></div>
           <div id="insight-notes"></div>
         </div>
-        <div class="panel">
-          <h3>문항별 정답률</h3>
-          <div id="chart-questions" class="chart-box"></div>
-        </div>
-        <div class="panel">
-          <h3>학습목표 도달률</h3>
-          <div id="chart-objectives" class="chart-box"></div>
-        </div>
-        <div class="panel">
-          <h3>학생 성취 분포</h3>
-          <div id="chart-mastery" class="chart-box"></div>
-        </div>
-        <div class="panel">
-          <h3>학생별 풀이 결과</h3>
-          <div id="insight-matrix" class="chart-box"></div>
+        <div id="insight-detail">
+          <div class="panel">
+            <h3>도움이 필요한 학생</h3>
+            <div id="insight-help"></div>
+          </div>
+          <div class="panel">
+            <h3>문항별 첫 시도 정답률 <span class="t-hint">누르면 문제와 고른 답이 보여요</span></h3>
+            <div id="chart-questions"></div>
+          </div>
+          <div class="panel">
+            <h3>학습목표별 첫 시도 정답률</h3>
+            <div id="chart-objectives"></div>
+          </div>
+          <div class="panel">
+            <h3>학생마다 목표를 얼마나 이해했나</h3>
+            <div id="insight-objectives"></div>
+          </div>
+          <div class="panel">
+            <h3>이해도 나눠 보기</h3>
+            <div id="chart-mastery"></div>
+          </div>
+          <div class="panel">
+            <h3>학생별 풀이</h3>
+            <div id="insight-matrix"></div>
+          </div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- QR 전체화면 모달 (프로젝터용) -->
-  <div id="qr-modal" class="overlay hidden">
-    <img id="qr-modal-img" alt="접속 QR 코드 (크게)" />
-    <div class="qr-modal-code" id="qr-modal-code">------</div>
-    <div class="qr-modal-hint">태블릿 카메라로 QR을 찍거나, 첫 화면에서 학급 코드를 입력하세요</div>
-    <button id="qr-modal-close" class="btn stone">닫기 ✕</button>
+  <!-- 이 컴퓨터에 학급 정보가 없을 때 -->
+  <div id="t-gate" class="t-gate hidden">
+    <div class="block-panel">
+      <h2 id="gate-title">이 컴퓨터에는 학급 정보가 없어요</h2>
+      <p id="gate-text">학급을 만든 컴퓨터에서 [선생님 링크 복사]로 받은 링크를 열거나, 첫 화면에서 학급을 새로 만들어 주세요.</p>
+      <div class="form-row">
+        <a class="btn gold" href="./">첫 화면으로</a>
+        <button type="button" class="btn hidden" id="gate-retry">다시 시도</button>
+        <button type="button" class="btn hidden" id="gate-import">백업 파일 불러오기</button>
+      </div>
+    </div>
+  </div>
+  <input type="file" id="backup-file" class="hidden" accept=".json,application/json" aria-label="백업 파일" />
+
+  <!-- 교실 화면(프로젝터) — 학생 이름은 나오지 않는다 -->
+  <div id="projector" class="projector hidden" role="dialog" aria-modal="true" aria-label="교실 화면">
+    <div class="pj-top">
+      <b id="pj-class"></b>
+      <span class="grow"></span>
+      <button type="button" class="btn small" id="pj-switch">문제 함께 보기</button>
+      <button type="button" class="btn small danger hidden" id="pj-end">퀴즈 끝내기</button>
+      <button type="button" class="btn small stone" id="pj-close">닫기</button>
+    </div>
+    <div class="pj-body" id="pj-join">
+      <div class="pj-code">
+        <img id="pj-qr" alt="학생 접속 QR 코드" />
+        <div class="pj-codetext" id="pj-codetext">------</div>
+        <div class="pj-hint">카메라로 QR을 찍거나 코드를 입력해요</div>
+      </div>
+      <div class="pj-info" id="pj-info"></div>
+    </div>
+    <div class="pj-review hidden" id="pj-review"></div>
   </div>
 
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <section id="print-report" aria-hidden="true"></section>
+
+  <script src="js/theme.js"></script>
+  <script src="js/bq-core.js"></script>
+  <script src="js/quiz-gen.js"></script>
   <script src="js/net-config.js"></script>
   <script src="vendor/supabase/supabase.min.js"></script>
   <script src="js/net-supabase.js"></script>
   <script src="js/static-shim.js"></script>
-  <script src="socket.io/socket.io.js"></script>
+  <!-- 정적 사이트에는 socket.io 파일이 없으므로 서버에서만 불러온다 -->
+  <script>if (!window.BQ_DEMO) document.write('<script src="socket.io/socket.io.js"><\/script>');</script>
   <script src="vendor/qrcode/qrcode.min.js"></script>
-  <script src="js/theme.js"></script>
   <script src="js/charts.js"></script>
   <script src="js/teacher.js"></script>
 </body>

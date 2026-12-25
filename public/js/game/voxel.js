@@ -180,12 +180,12 @@ export function createBuilder() {
 export const AVATAR_LOOKS = {
   fox: { kind: 'animal', fur: 0xdf7634, shirt: SHIRTS[0], trim: PAL.gold, ears: 'pointed', whiskers: true, tail: PAL.milk },
   pig: { kind: 'animal', fur: 0xf497a8, shirt: SHIRTS[2], trim: PAL.ivory, ears: 'plain', curl: true },
-  creeper: { kind: 'animal', fur: PAL.lime, shirt: SHIRTS[3], trim: PAL.ivory, ears: 'none', crest: PAL.jade, tail: PAL.jade },
-  steve: { kind: 'human', hair: PAL.wood, skin: FACE.skin, shirt: SHIRTS[5], trim: PAL.gold, pack: PAL.red },
+  dino: { kind: 'animal', fur: PAL.lime, shirt: SHIRTS[3], trim: PAL.ivory, ears: 'none', crest: PAL.jade, tail: PAL.jade },
+  explorer: { kind: 'human', hair: PAL.wood, skin: FACE.skin, shirt: SHIRTS[5], trim: PAL.gold, pack: PAL.red },
   zombie: { kind: 'human', hair: PAL.slate, skin: 0x9ccf8a, shirt: SHIRTS[6], trim: PAL.ivory, patch: true },
-  skeleton: { kind: 'human', hair: PAL.milk, skin: PAL.ivory, shirt: PAL.ink, trim: PAL.stone, ribs: true },
+  bones: { kind: 'human', hair: PAL.milk, skin: PAL.ivory, shirt: PAL.ink, trim: PAL.stone, ribs: true },
   robot: { kind: 'human', hair: 0x8b9eb4, skin: PAL.milk, shirt: PAL.slate, trim: TRIM_AQUA, antenna: true, hands: 0x8b9eb4 },
-  ender: { kind: 'animal', fur: 0xa98fdc, shirt: SHIRTS[4], trim: TRIM_AQUA, ears: 'pointed', earTip: PAL.ink, whiskers: true, tail: PAL.ink },
+  cat: { kind: 'animal', fur: 0xa98fdc, shirt: SHIRTS[4], trim: TRIM_AQUA, ears: 'pointed', earTip: PAL.ink, whiskers: true, tail: PAL.ink },
 };
 
 function addFace(b, look) {
@@ -210,7 +210,7 @@ function addFace(b, look) {
 }
 
 export function buildCharacter(avatarKey) {
-  const look = AVATAR_LOOKS[avatarKey] || AVATAR_LOOKS.steve;
+  const look = AVATAR_LOOKS[globalThis.BQCore ? globalThis.BQCore.avatarKey(avatarKey) : avatarKey] || AVATAR_LOOKS.explorer;
   const b = createBuilder();
   const fur = look.kind === 'human' ? look.hair : look.fur;
   const hand = look.hands || (look.kind === 'human' ? look.skin : look.fur);
@@ -348,23 +348,69 @@ export const ZOMBIE_LOOKS = {
   4: { body: PAL.jade, head: PAL.mint, legs: PAL.umber },
   5: { body: PAL.leaf, head: PAL.lime, legs: PAL.ink },
 };
+// 종류마다 윤곽이 다르다 — 색을 몰라도 멀리서 구분된다
+//  1 돌진: 큰 뿔 + 어깨 갑옷 / 2 경비: 투구 + 큰 방패 / 3 가로채기: 뾰족 모자 + 등 깃발
+//  4 옆치기: 옆으로 뻗은 더듬이 + 등 가시 / 5 느림보: 굽은 등 + 앞으로 떨군 머리
 export function buildZombie(level) {
-  const c = ZOMBIE_LOOKS[level] || ZOMBIE_LOOKS[5];
+  const lv = ZOMBIE_LOOKS[level] ? Number(level) : 5;
+  const c = ZOMBIE_LOOKS[lv];
   const b = createBuilder();
+  const hx = lv === 5 ? 0.2 : 0, hy = lv === 5 ? -0.16 : 0; // 머리 위치 (느림보만 앞·아래로 떨군다)
   for (const s of [-1, 1]) b.box(s * 0.15, 0, 0, 0.24, 0.62, 0.26, c.legs);
   b.main().box(0, 0.6, 0, 0.62, 0.66, 0.36, c.body);
   b.box(0, 0.6, 0, 0.64, 0.1, 0.38, 'umber'); // 허리띠
   b.box(0.14, 0.86, 0.185, 0.2, 0.18, 0.02, c.legs); // 찢어진 옷 조각
-  b.box(0, 1.26, 0.02, 0.6, 0.52, 0.56, c.head);
-  b.box(0, 1.7, 0.02, 0.5, 0.08, 0.46, c.head);
-  b.box(0, 1.6, 0.31, 0.5, 0.06, 0.04, c.body); // 눈썹
-  for (const s of [-1, 1]) b.box(s * 0.14, 1.48, 0.3, 0.13, 0.1, 0.04, SETS.temperate.accent); // 빨간 눈 = 위험 표시
-  b.box(0, 1.34, 0.3, 0.26, 0.05, 0.04, 'umber'); // 입
+  b.box(0, 1.26 + hy, 0.02 + hx, 0.6, 0.52, 0.56, c.head);
+  b.box(0, 1.7 + hy, 0.02 + hx, 0.5, 0.08, 0.46, c.head);
+  b.box(0, 1.6 + hy, 0.31 + hx, 0.5, 0.06, 0.04, c.body); // 눈썹
+  for (const s of [-1, 1]) b.box(s * 0.14, 1.48 + hy, 0.3 + hx, 0.13, 0.1, 0.04, SETS.temperate.accent); // 빨간 눈 = 위험 표시
+  b.box(0, 1.34 + hy, 0.3 + hx, 0.26, 0.05, 0.04, 'umber'); // 입
+  if (lv === 1) {
+    // 위로 휘어 오른 뿔 한 쌍 + 넓은 어깨 갑옷 + 코뚜레
+    for (const s of [-1, 1]) {
+      b.box(s * 0.42, 1.58, 0.04, 0.28, 0.16, 0.18, 'ivory');
+      b.box(s * 0.54, 1.68, 0.04, 0.15, 0.3, 0.15, 'ivory');
+      b.box(s * 0.5, 1.94, 0.04, 0.1, 0.16, 0.1, 'stone');
+      b.box(s * 0.43, 1.16, 0, 0.36, 0.2, 0.48, c.legs);
+      b.box(s * 0.43, 1.34, 0, 0.12, 0.1, 0.12, 'gold');
+    }
+    b.box(0, 1.28, 0.33, 0.14, 0.05, 0.04, 'gold');
+  } else if (lv === 2) {
+    // 챙 있는 투구 + 볏 장식
+    b.box(0, 1.66, 0.02, 0.68, 0.2, 0.64, 'slate');
+    b.box(0, 1.6, 0.36, 0.68, 0.08, 0.1, 'slate');
+    b.box(0, 1.84, -0.02, 0.12, 0.2, 0.5, 'red');
+  } else if (lv === 3) {
+    // 뾰족 모자 + 등에 꽂은 깃발 (빠르게 가로채는 종류)
+    b.round(0, 1.72, 0.02, 0.86, 0.07, 'ink');
+    b.round(0, 1.78, 0.02, 0.56, 0.58, 'ink', 'cone');
+    b.round(0, 1.78, 0.02, 0.6, 0.1, 'gold');
+    b.box(0.16, 0.9, -0.24, 0.05, 1.0, 0.05, 'oak');
+    b.box(0.34, 1.6, -0.24, 0.34, 0.26, 0.03, 'gold');
+  } else if (lv === 4) {
+    // 양옆으로 길게 뻗은 더듬이 + 등 가시 3개
+    for (const s of [-1, 1]) {
+      b.beam(s * 0.2, 1.74, 0.02, s * 0.62, 1.98, 0.02, 0.07, 'umber');
+      b.box(s * 0.66, 1.94, 0.02, 0.17, 0.17, 0.17, 'amber');
+    }
+    for (let i = 0; i < 3; i++) b.box(0, 0.7 + i * 0.26, -0.27, 0.14, 0.14, 0.24 + (i === 1 ? 0.1 : 0), 'lime');
+  } else {
+    // 굽은 등 혹 + 등에 붙은 풀잎
+    b.box(0, 1.06, -0.18, 0.56, 0.42, 0.36, c.body);
+    b.box(0, 1.42, -0.16, 0.36, 0.12, 0.24, c.body);
+    b.box(-0.1, 1.52, -0.16, 0.08, 0.14, 0.08, 'lime');
+  }
   // 앞으로 뻗은 팔 (관절 2)
   for (const [s, name] of [[-1, 'armL'], [1, 'armR']]) {
     b.beginJoint(name, s * 0.41, 1.14, 0.06);
     b.box(s * 0.41, 1.04, 0.36, 0.18, 0.2, 0.62, c.body);
     b.box(s * 0.41, 1.03, 0.7, 0.2, 0.22, 0.16, c.head);
+    if (lv === 2 && s < 0) {
+      // 경비의 방패 — 왼팔에 붙어 팔과 함께 움직인다
+      b.box(-0.3, 0.52, 0.82, 0.72, 0.96, 0.08, 'slate');
+      b.box(-0.3, 0.6, 0.87, 0.56, 0.8, 0.04, c.head);
+      b.box(-0.3, 0.9, 0.9, 0.2, 0.2, 0.05, 'gold');
+    }
     b.endJoint();
   }
   b.normalize();
@@ -462,29 +508,107 @@ export function buildChest() {
   return b.finish({ kind: 'chest', shadow: [0.95, 0.76] });
 }
 
-// ---------- 퀴즈 블록 (상태 색 = 의미: 대기 amber/gold, 정답 초록, 오답 회갈색) ----------
+// ---------- 퀴즈 블록 (상태 = 색 + 그림 + 윤곽: 색을 몰라도 구분된다) ----------
+// 대기 '?' / 다시 도전 '!' + 양옆 깃발 / 정답 '✓' + 새싹 / 아쉬움 '✗' / 고침 '✓' + 붕대 띠
 export const QUIZ_LOOKS = {
   pending: { body: PAL.amber, panel: PAL.gold, stud: PAL.oak },
+  trying: { body: PAL.oak, panel: PAL.amber, stud: PAL.umber },
   correct: { body: PAL.mint, panel: 0x9fe0a8, stud: PAL.jade },
   wrong: { body: PAL.shade, panel: PAL.stone, stud: PAL.umber },
+  fixed: { body: PAL.windowBlue, panel: PAL.glass, stud: PAL.slate },
 };
 export function buildQuizBlock(state) {
-  const c = QUIZ_LOOKS[state] || QUIZ_LOOKS.pending;
+  const st = QUIZ_LOOKS[state] ? state : 'pending';
+  const c = QUIZ_LOOKS[st];
   const b = createBuilder();
   b.main().box(0, -0.5, 0, 1.0, 1.0, 1.0, c.body);
-  // 네 옆면·윗면에 얹은 패널 + 물음표를 암시하는 블록 아이콘(글자 대신)
+  // 네 옆면·윗면에 얹은 패널 + 상태를 그린 블록 그림(글자 대신)
   for (let i = 0; i < 4; i++) {
     b.push(0, 0, 0, i * Math.PI / 2);
     b.box(0, -0.34, 0.5, 0.68, 0.68, 0.04, c.panel);
-    b.box(0, -0.02, 0.53, 0.3, 0.1, 0.04, c.stud);
-    b.box(0.1, -0.02, 0.53, 0.1, 0.26, 0.04, c.stud);
-    b.box(0, -0.14, 0.53, 0.1, 0.14, 0.04, c.stud);
-    b.box(0, -0.3, 0.53, 0.1, 0.09, 0.04, c.stud);
+    if (st === 'pending') { // 물음표
+      b.box(0, 0.14, 0.53, 0.3, 0.1, 0.04, c.stud);
+      b.box(0.1, -0.02, 0.53, 0.1, 0.24, 0.04, c.stud);
+      b.box(0, -0.1, 0.53, 0.12, 0.12, 0.04, c.stud);
+      b.box(0, -0.28, 0.53, 0.1, 0.1, 0.04, c.stud);
+    } else if (st === 'trying') { // 느낌표
+      b.box(0, -0.08, 0.53, 0.14, 0.36, 0.04, c.stud);
+      b.box(0, -0.28, 0.53, 0.14, 0.13, 0.04, c.stud);
+    } else if (st === 'wrong') { // 엑스
+      b.box(0, -0.05, 0.53, 0.52, 0.1, 0.04, c.stud, 0, 0, Math.PI / 4);
+      b.box(0, -0.05, 0.53, 0.52, 0.1, 0.045, c.stud, 0, 0, -Math.PI / 4);
+    } else { // 체크
+      b.box(-0.13, -0.13, 0.53, 0.24, 0.1, 0.04, c.stud, 0, 0, -Math.PI / 4);
+      b.box(0.08, -0.04, 0.53, 0.42, 0.1, 0.04, c.stud, 0, 0, Math.PI / 4);
+    }
     b.pop();
   }
   b.box(0, 0.5, 0, 0.68, 0.04, 0.68, c.panel);
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(sx * 0.46, 0.44, sz * 0.46, 0.14, 0.12, 0.14, c.stud);
+  if (st === 'trying') {
+    // 양옆으로 세운 작은 깃발 — '다시 도전' 표시
+    for (const s of [-1, 1]) {
+      b.box(s * 0.56, 0.1, 0, 0.06, 0.8, 0.06, 'umber');
+      b.box(s * 0.72, 0.66, 0, 0.28, 0.22, 0.04, 'gold');
+    }
+  } else if (st === 'correct') {
+    b.box(0, 0.54, 0, 0.08, 0.22, 0.08, 'leaf');
+    b.box(-0.16, 0.7, 0, 0.3, 0.07, 0.18, 'lime', 0, 0, -20 * DEG);
+    b.box(0.16, 0.74, 0, 0.3, 0.07, 0.18, 'leaf', 0, 0, 24 * DEG);
+  } else if (st === 'fixed') {
+    // 비스듬히 감은 붕대 띠 + 윗면 십자 조각
+    for (const s of [-1, 1]) b.box(0, 0.24, s * 0.53, 1.12, 0.14, 0.05, 'milk');
+    for (const s of [-1, 1]) b.box(s * 0.53, 0.24, 0, 0.05, 0.14, 1.12, 'milk');
+    b.box(0, 0.54, 0, 0.42, 0.05, 0.14, 'milk');
+    b.box(0, 0.54, 0, 0.14, 0.06, 0.42, 'milk');
+  }
   return b.finish({ kind: 'quiz', shadow: [0.75, 0.75] });
+}
+
+// ---------- 우리 반 탑 (단계 0~11): 학급 배움 포인트가 쌓일수록 한 층씩 자란다 ----------
+export const MONUMENT_MAX = 11;
+const TIER_COLORS = [PAL.red, PAL.amber, PAL.gold, PAL.lime, PAL.mint, PAL.glass, PAL.windowBlue, 0xa98fdc, 0xf497a8, PAL.ivory];
+export function buildMonument(stage) {
+  const n = Math.max(0, Math.min(MONUMENT_MAX, Math.floor(Number(stage) || 0)));
+  const b = createBuilder();
+  b.main().box(0, 0, 0, 2.0, 0.24, 2.0, 'stone');
+  b.box(0, 0.24, 0, 1.6, 0.16, 1.6, 'ivory');
+  for (let i = 0; i < 4; i++) { b.push(0, 0, 0, i * Math.PI / 2); b.box(0.88, 0.24, 0.88, 0.2, 0.3, 0.2, 'oak'); b.pop(); }
+  // 층: 위로 갈수록 좁아지고 한 칸씩 살짝 돌아간다
+  let y = 0.4;
+  const tiers = Math.min(n, TIER_COLORS.length);
+  for (let i = 0; i < tiers; i++) {
+    const w = 1.2 - i * 0.07;
+    b.box(0, y, 0, w, 0.32, w, TIER_COLORS[i], i % 2 ? 0.4 : 0);
+    y += 0.32;
+  }
+  if (n === 0) b.box(0, 0.4, 0, 0.5, 0.12, 0.5, 'leaf'); // 아직 새싹 자리
+  if (n < 3) {
+    b.box(0, y + (n === 0 ? 0.1 : 0), 0, 0.07, 0.24, 0.07, 'leaf');
+    for (const s of [-1, 1]) b.box(s * 0.13, y + 0.22, 0, 0.24, 0.06, 0.14, 'lime', 0, 0, s * 22 * DEG);
+  } else {
+    // 깃발 → 9단계부터 큰 별
+    b.box(0, y, 0, 0.08, 0.7, 0.08, 'umber');
+    if (n < 9) b.box(0.26, y + 0.4, 0, 0.44, 0.28, 0.05, 'red');
+    else {
+      b.box(0, y + 0.62, 0, 0.72, 0.24, 0.14, 'gold');
+      b.box(0, y + 0.4, 0, 0.24, 0.68, 0.14, 'gold');
+      b.box(0, y + 0.55, 0, 0.36, 0.38, 0.18, 'amber');
+    }
+  }
+  // 6단계부터 계단식 무지개 아치가 한 색씩 늘어난다
+  const RAINBOW = [PAL.red, PAL.amber, PAL.gold, PAL.lime, PAL.windowBlue, 0xa98fdc];
+  const bands = Math.max(0, n - 5);
+  for (let k = 0; k < bands; k++) {
+    const r = 2.5 - k * 0.17;
+    let prev = null;
+    for (let i = 0; i <= 8; i++) {
+      const a = (i / 8) * Math.PI, p = [Math.cos(a) * r, 0.24 + Math.sin(a) * r * 1.35];
+      if (prev) b.beam(prev[0], prev[1], 0, p[0], p[1], 0, 0.18, RAINBOW[k], 0.3);
+      prev = p;
+    }
+  }
+  return b.finish({ kind: 'monument', shadow: null });
 }
 
 // ---------- 계단식 고리 (포털·타임어택 링) — 곡선은 눈에 보이게 계단으로 ----------
@@ -545,9 +669,10 @@ export function allModels() {
   for (const k of ['chicken', 'pig']) list.push({ name: 'animal:' + k, build: () => buildAnimal(k), limit: 130, centered: true, grounded: true });
   for (const k of ['coin', 'boots', 'gun', 'bomb', 'gem', 'jet', 'firework']) list.push({ name: 'item:' + k, build: () => buildItem(k), limit: 130, grounded: true });
   list.push({ name: 'chest', build: () => buildChest(), limit: 130, centered: true, grounded: true });
-  for (const k of ['pending', 'correct', 'wrong']) list.push({ name: 'quiz:' + k, build: () => buildQuizBlock(k), limit: 130, centered: true });
+  for (const k of Object.keys(QUIZ_LOOKS)) list.push({ name: 'quiz:' + k, build: () => buildQuizBlock(k), limit: 130, centered: true });
   list.push({ name: 'ring:portal', build: () => buildRing(0.9, 0.2, 0x9b4fd9, 0x7a3ec0, 'xy'), limit: 130 });
   list.push({ name: 'ring:course', build: () => buildRing(0.7, 0.16, PAL.mint, PAL.jade, 'xz'), limit: 130 });
   list.push({ name: 'bomb', build: () => buildBomb(), limit: 130, centered: true });
+  for (let k = 0; k <= MONUMENT_MAX; k++) list.push({ name: 'monument:' + k, build: () => buildMonument(k), limit: 130, centered: true, grounded: true });
   return list;
 }

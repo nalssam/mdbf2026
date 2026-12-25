@@ -2,6 +2,66 @@
 (function () {
   const BQ = (window.BQ = {});
 
+  // ---------- 화면·소리 설정 (이 기기에 저장, 모든 페이지 공용) ----------
+  // 저장한 항목만 bq_settings에 남긴다 — 움직임 줄이기는 고르기 전까지 기기 설정을 따라간다.
+  const calmQuery = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+  function savedSettings() {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem('bq_settings') || 'null'); } catch { /* 무시 */ }
+    return d && typeof d === 'object' ? d : {};
+  }
+  function readSettings() {
+    const d = savedSettings();
+    let oldMuted = false;
+    try { oldMuted = localStorage.getItem('bq_muted') === '1'; } catch { /* 무시 */ }
+    const sens = Number(d.sensitivity);
+    return {
+      reduceMotion: typeof d.reduceMotion === 'boolean' ? d.reduceMotion : Boolean(calmQuery && calmQuery.matches),
+      bigText: d.bigText === true,
+      sensitivity: sens > 0 ? Math.min(2, Math.max(0.5, sens)) : 1,
+      leftHanded: d.leftHanded === true,
+      sound: typeof d.sound === 'boolean' ? d.sound : !oldMuted,
+    };
+  }
+  let settings = readSettings();
+  function applySettings() {
+    const c = document.documentElement.classList;
+    c.toggle('bq-calm', settings.reduceMotion);
+    c.toggle('bq-big', settings.bigText);
+    c.toggle('bq-left', settings.leftHanded);
+    if (settings.reduceMotion) particles = [];
+    musicApplyMute();
+    window.dispatchEvent(new CustomEvent('bq-settings', { detail: { ...settings } }));
+  }
+  BQ.settings = {
+    get() { return { ...settings }; },
+    set(patch) {
+      const next = savedSettings();
+      for (const k of ['reduceMotion', 'bigText', 'sensitivity', 'leftHanded', 'sound']) {
+        if (patch && patch[k] !== undefined) next[k] = patch[k];
+      }
+      try {
+        localStorage.setItem('bq_settings', JSON.stringify(next));
+        if (typeof next.sound === 'boolean') localStorage.setItem('bq_muted', next.sound ? '0' : '1');
+        settings = readSettings();
+      } catch { settings = { ...settings, ...patch }; } // 저장이 막힌 브라우저에서도 지금 화면에는 적용한다
+      applySettings();
+      return BQ.settings.get();
+    },
+  };
+  if (calmQuery && calmQuery.addEventListener) calmQuery.addEventListener('change', () => { settings = readSettings(); applySettings(); });
+  addEventListener('storage', (e) => { if (e.key === 'bq_settings') { settings = readSettings(); applySettings(); } });
+
+  // 움직임 줄이기: 어느 페이지에서든 CSS 애니메이션을 멈춘다
+  const calmStyle = document.createElement('style');
+  calmStyle.textContent = `
+    html.bq-calm *, html.bq-calm *::before, html.bq-calm *::after {
+      animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+    }
+    html.bq-calm .cloud { left: var(--calm-x, 0); }`;
+  (document.head || document.documentElement).appendChild(calmStyle);
+
   // ---------- 시드 랜덤 (텍스처가 매번 같게 보이도록) ----------
   function mulberry32(seed) {
     return function () {
@@ -51,15 +111,15 @@
   // ---------- 복셀 아바타 (8x8 픽셀 얼굴) ----------
   // 각 아바타: 팔레트 + 8행 문자열 그리드
   const AVATARS = {
-    creeper: {
-      label: '크리퍼',
-      pal: { g: '#57a531', G: '#6fbf44', d: '#3f7d20', b: '#101010' },
-      grid: ['GgGgGGgG', 'gGGgGgGG', 'GbbGGbbG', 'GbbggbbG', 'ggGbbGgg', 'gGbbbbGg', 'GgbbbbgG', 'GgbGGbgG'],
+    dino: { // 초록 공룡 — 3D 캐릭터와 같은 볏·주둥이
+      label: '초록 공룡',
+      pal: { l: '#8fc651', j: '#2f8f6b', i: '#fdf3dc', n: '#5b3a24', e: '#1d1a16', c: '#f2a08c' },
+      grid: ['lljjjjll', 'llljjlll', 'llllllll', 'lellllel', 'lellllel', 'ciiiiiic', 'liinniil', 'lliiiill'],
     },
-    steve: {
-      label: '스티브',
-      pal: { h: '#5a3a22', s: '#e8b08c', S: '#dea27c', w: '#ffffff', b: '#3a4fd6', m: '#8c5a42' },
-      grid: ['hhhhhhhh', 'hhhhhhhh', 'sSssssSs', 'swbssbws', 'sSssssSs', 'ssmmmmss', 'sSmssmSs', 'ssssssss'],
+    explorer: { // 탐험가 — 금색 머리띠
+      label: '탐험가',
+      pal: { s: '#f3c9a1', h: '#7a4b2a', g: '#f2b832', r: '#c8433c', e: '#1d1a16', c: '#f2a08c', m: '#9c5a3c' },
+      grid: ['hhhhhhhh', 'hhhhhhhh', 'gggrrggg', 'ssssssss', 'sesssses', 'cessssec', 'sssmmsss', 'ssssssss'],
     },
     pig: {
       label: '돼지',
@@ -71,31 +131,31 @@
       pal: { g: '#6fae61', G: '#63a055', d: '#4a7d40', b: '#101010' },
       grid: ['dGgggGdg', 'gGgGgGgG', 'gbGggGbg', 'gbggggbg', 'gGgggGgG', 'ggbbbbgg', 'gGgbbgGg', 'ggggGggg'],
     },
-    skeleton: {
-      label: '스켈레톤',
+    bones: {
+      label: '뼈다귀',
       pal: { w: '#d9d9d9', W: '#cccccc', d: '#a8a8a8', b: '#333333' },
       grid: ['wWwwwWww', 'WwwWwwWw', 'wbwwwwbw', 'wbwwwwbw', 'wWwddwWw', 'wbbbbbbw', 'wWwwwwWw', 'wwwWwwww'],
     },
     fox: {
       label: '여우',
       pal: { o: '#e8863a', O: '#de7c30', w: '#ffffff', b: '#101010', n: '#333333' },
-      grid: ['obooooboo', 'oOooooOo', 'oboOOobo', 'oOooooOo', 'owwwwwwo', 'owbwwbwo', 'owwnnwwo', 'oowwwwoo'],
+      grid: ['oboooobo', 'oOooooOo', 'oboOOobo', 'oOooooOo', 'owwwwwwo', 'owbwwbwo', 'owwnnwwo', 'oowwwwoo'],
     },
     robot: {
       label: '로봇',
       pal: { s: '#9aa5b1', S: '#8b96a3', c: '#37e0e0', d: '#5a6470', b: '#101010' },
       grid: ['dssssssd', 'sSssssSs', 'sccccccs', 'sccccccs', 'sSssssSs', 'sdbbbbds', 'sSssssSs', 'dssssssd'],
     },
-    ender: {
-      label: '엔더맨',
-      pal: { k: '#1b1b1b', K: '#242424', p: '#c07de8', P: '#a45fd0' },
-      grid: ['kKkkkKkk', 'KkkKkkKk', 'kkkkkkkk', 'ppPkkPpp', 'kKkkkKkk', 'kkkKkkkk', 'KkkkkkKk', 'kkKkkkKk'],
+    cat: { // 보라 고양이
+      label: '보라 고양이',
+      pal: { v: '#a98fdc', k: '#2b2540', i: '#fdf3dc', n: '#5b3a24', e: '#1d1a16', c: '#f2a08c' },
+      grid: ['kvvvvvvk', 'kkvvvvkk', 'vvvvvvvv', 'vevvvvev', 'vevvvvev', 'cviiiivc', 'vvinnivv', 'vvviivvv'],
     },
   };
   BQ.AVATARS = AVATARS;
 
   BQ.drawAvatar = function (canvas, name, size) {
-    const av = AVATARS[name] || AVATARS.steve;
+    const av = AVATARS[window.BQCore ? window.BQCore.avatarKey(name) : name] || AVATARS.explorer;
     const px = 8;
     size = size || canvas.width || 64;
     canvas.width = canvas.height = size;
@@ -129,6 +189,7 @@
       cl.style.top = 6 + i * 11 + '%';
       cl.style.animationDuration = 40 + i * 17 + 's';
       cl.style.animationDelay = -i * 13 + 's';
+      cl.style.setProperty('--calm-x', 4 + i * 20 + '%'); // 움직임 줄이기에서는 제자리에 둔다
       cl.style.transform = `scale(${0.7 + (i % 3) * 0.3})`;
       bg.appendChild(cl);
     }
@@ -150,22 +211,25 @@
     const resize = () => { fxCanvas.width = innerWidth; fxCanvas.height = innerHeight; };
     addEventListener('resize', resize);
     resize();
-    (function loop() {
-      requestAnimationFrame(loop);
-      if (!particles.length) { fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height); return; }
-      fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
-      particles = particles.filter((p) => p.life > 0);
-      for (const p of particles) {
-        p.x += p.vx; p.y += p.vy; p.vy += p.g; p.life -= 1;
-        fxCtx.globalAlpha = Math.max(p.life / p.maxLife, 0);
-        fxCtx.fillStyle = p.color;
-        fxCtx.fillRect(p.x, p.y, p.size, p.size);
-      }
-      fxCtx.globalAlpha = 1;
-    })();
+  }
+  // 조각이 있을 때만 그린다 (태블릿 배터리)
+  let fxRunning = false;
+  function fxLoop() {
+    fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+    particles = particles.filter((p) => p.life > 0);
+    if (!particles.length) { fxRunning = false; return; }
+    for (const p of particles) {
+      p.x += p.vx; p.y += p.vy; p.vy += p.g; p.life -= 1;
+      fxCtx.globalAlpha = Math.max(p.life / p.maxLife, 0);
+      fxCtx.fillStyle = p.color;
+      fxCtx.fillRect(p.x, p.y, p.size, p.size);
+    }
+    fxCtx.globalAlpha = 1;
+    requestAnimationFrame(fxLoop);
   }
 
   BQ.blockBurst = function (x, y, colors, count) {
+    if (settings.reduceMotion) return;
     ensureFx();
     colors = colors || ['#6fbf44', '#8a5a2b', '#ffcf3f'];
     for (let i = 0; i < (count || 26); i++) {
@@ -182,6 +246,7 @@
         maxLife: 60,
       });
     }
+    if (!fxRunning) { fxRunning = true; requestAnimationFrame(fxLoop); }
   };
 
   BQ.floatText = function (x, y, text, color) {
@@ -191,6 +256,7 @@
     el.style.left = x + 'px';
     el.style.top = y + 'px';
     if (color) el.style.color = color;
+    if (settings.reduceMotion) el.style.setProperty('animation', 'none', 'important'); // 떠오르지 않고 잠깐 보였다 사라진다
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 1300);
   };
@@ -222,6 +288,7 @@
     } catch { /* 사운드는 실패해도 무시 */ }
   }
   BQ.sound = function (name) {
+    if (!settings.sound) return;
     if (name === 'correct') { beep(523, 0.12); beep(659, 0.12, 'square', 0.1); beep(784, 0.2, 'square', 0.2); }
     else if (name === 'wrong') { beep(180, 0.25, 'sawtooth'); beep(140, 0.3, 'sawtooth', 0.12); }
     else if (name === 'click') { beep(700, 0.05, 'square', 0, 0.05); }
@@ -306,8 +373,7 @@
   let musicMaster = null; // 배경음 전체 게인 (음소거용)
   let musicTrack = null;  // 현재 재생 중인 트랙 { def, gain, i, next, timer, stopped }
   let musicZone = null;   // 현재(또는 잠금 해제 대기 중인) 존 키
-  let musicMuted = false;
-  try { musicMuted = localStorage.getItem('bq_muted') === '1'; } catch { /* 무시 */ }
+  let musicMuted = !settings.sound;
 
   function musicReady() {
     return !!(audioCtx && audioCtx.state === 'running');
@@ -392,6 +458,16 @@
     if (musicZone && !musicTrack && musicReady()) musicStartTrack(musicZone);
   }
 
+  function musicApplyMute() {
+    if (musicMuted === !settings.sound) return;
+    musicMuted = !settings.sound;
+    if (!musicMaster) return;
+    const t = audioCtx.currentTime;
+    musicMaster.gain.cancelScheduledValues(t);
+    musicMaster.gain.setValueAtTime(musicMaster.gain.value, t);
+    musicMaster.gain.linearRampToValueAtTime(musicMuted ? 0 : 1, t + 0.2);
+  }
+
   BQ.music = {
     // 존 배경음 시작/전환 — 잠금 해제 전이면 대기했다가 해제 후 자동 시작
     start(zoneKey) {
@@ -409,19 +485,39 @@
       musicFadeOut(musicTrack, 0.4);
       musicTrack = null;
     },
+    // 소리 버튼: 효과음과 배경음을 함께 끄고 켠다 (settings.sound와 항상 같다)
     toggleMute() {
-      musicMuted = !musicMuted;
-      try { localStorage.setItem('bq_muted', musicMuted ? '1' : '0'); } catch { /* 무시 */ }
-      if (musicMaster) {
-        const t = audioCtx.currentTime;
-        musicMaster.gain.cancelScheduledValues(t);
-        musicMaster.gain.setValueAtTime(musicMaster.gain.value, t);
-        musicMaster.gain.linearRampToValueAtTime(musicMuted ? 0 : 1, t + 0.2);
-      }
+      BQ.settings.set({ sound: musicMuted });
       return musicMuted;
     },
     get muted() { return musicMuted; },
   };
+
+  // ---------- 읽어 주기 (기기에 있는 한국어 음성만 쓴다) ----------
+  // 음성 목록은 늦게 오기도 한다 — 준비되면 'bq-voices' 이벤트로 알려 버튼을 보이게 한다.
+  const synth = window.speechSynthesis && window.SpeechSynthesisUtterance ? window.speechSynthesis : null;
+  function koVoice() {
+    if (!synth) return null;
+    const list = synth.getVoices().filter((v) => /^ko([-_]|$)/i.test(v.lang || ''));
+    return list.find((v) => v.localService) || list[0] || null;
+  }
+  if (synth) {
+    koVoice(); // 크롬은 한 번 물어봐야 목록을 채운다
+    if (synth.addEventListener) synth.addEventListener('voiceschanged', () => window.dispatchEvent(new CustomEvent('bq-voices', { detail: { ok: BQ.canSpeak() } })));
+    addEventListener('pagehide', () => synth.cancel());
+  }
+  BQ.canSpeak = function () { return Boolean(koVoice()); };
+  BQ.speak = function (text) {
+    const voice = koVoice();
+    const t = String(text == null ? '' : text).trim();
+    if (!voice || !t) return false;
+    synth.cancel();
+    const u = new SpeechSynthesisUtterance(t);
+    u.lang = 'ko-KR'; u.voice = voice; u.rate = 0.95;
+    synth.speak(u);
+    return true;
+  };
+  BQ.stopSpeak = function () { if (synth) synth.cancel(); };
 
   // ---------- 기타 ----------
   BQ.esc = function (s) {
@@ -435,4 +531,6 @@
     const next = lv ** 2 * 100;
     return { lv, pct: Math.min(100, Math.round(((points - cur) / (next - cur)) * 100)), next };
   };
+
+  applySettings();
 })();

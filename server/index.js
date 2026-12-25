@@ -1,6 +1,7 @@
 // BlockQuest — 게이미피케이션 에듀테크 플랫폼 서버
-// 학생: 코드/QR로 접속해 퀴즈 게임 → 포인트/랭킹
-// 교사: 자료 업로드 → AI 퀴즈 생성 → 실시간 현황 + 학급 인사이트
+// 학생: 코드/QR로 접속해 퀴즈 게임 → 배움 포인트
+// 교사: 자료 업로드 → 퀴즈 초안 생성·검토 → 실시간 현황 + 학급 인사이트
+// 채점·보상·집계 규칙은 public/js/bq-core.js 한곳에만 있다 (정적 사이트와 같은 결과).
 const path = require('path');
 const http = require('http');
 const express = require('express');
@@ -8,17 +9,19 @@ const multer = require('multer');
 const QRCode = require('qrcode');
 const { Server } = require('socket.io');
 
-const { db, save, randomId, newClassCode, findClassByCode, getClass } = require('./store');
+const BQCore = require('../public/js/bq-core.js');
+const { db, has, save, flush, randomId, newClassCode, findClassByCode, getClass } = require('./store');
 const { extractFromFile, extractFromUrl, extractFromText } = require('./extract');
-const { generateQuiz } = require('./ai');
+const { generateQuiz, MODEL } = require('./ai');
 
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: true } });
 
 const PORT = process.env.PORT || 3000;
+const MAX_FILE_MB = 25;
 // defParamCharset: busboy가 한글 파일명을 latin-1로 잘못 해석하지 않도록 UTF-8 지정
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 }, defParamCharset: 'utf8' });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_MB * 1024 * 1024 }, defParamCharset: 'utf8' });
 
 app.use(express.json({ limit: '5mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -30,11 +33,19 @@ app.get('/healthz', (req, res) => res.json({ ok: true }));
 
 // ---------- 공통 헬퍼 ----------
 
-function httpError(status, message) {
+// extra: 응답에 함께 실을 값 (errors, needsReview 등)
+function httpError(status, message, extra) {
   const err = new Error(message);
   err.status = status;
+  err.extra = extra;
   return err;
 }
+// bq-core가 돌려준 {error}를 HTTP 오류로 바꾼다
+function unwrap(result) {
+  if (result.error) throw httpError(result.error.status, result.error.message);
+  return result;
+}
+const errorText = (errors) => errors.slice(0, 3).map((e) => e.message).join(' · ') + (errors.length > 3 ? ` 외 ${errors.length - 3}곳` : '');
 
 function requireTeacher(req) {
   const cls = getClass(req.params.id);
@@ -43,106 +54,76 @@ function requireTeacher(req) {
   if (!key || key !== cls.teacherKey) throw httpError(403, '교사 인증에 실패했습니다.');
   return cls;
 }
-
-// 학생에게 보낼 때는 정답/해설을 제거한다
-function publicQuiz(quiz) {
-  if (!quiz) return null;
-  return {
-    id: quiz.id,
-    title: quiz.title,
-    summary: quiz.summary,
-    objectives: quiz.objectives,
-    status: quiz.status,
-    timeLimitSec: quiz.timeLimitSec,
-    questions: quiz.questions.map((q) => ({
-      type: q.type,
-      prompt: q.prompt,
-      choices: q.choices,
-      difficulty: q.difficulty,
-    })),
-  };
+function requireQuiz(cls, qid) {
+  if (!has(cls.quizzes, qid)) throw httpError(404, '퀴즈를 찾을 수 없습니다.');
+  return cls.quizzes[qid];
+}
+function requireStudent({ classId, studentId, secret }, authStatus = 403) {
+  const cls = getClass(classId);
+  if (!cls) throw httpError(404, '학급을 찾을 수 없습니다.');
+  if (!has(cls.students, studentId)) throw httpError(404, '학생 정보를 찾을 수 없습니다. 다시 접속해 주세요.');
+  const student = cls.students[studentId];
+  if (student.secret && secret !== student.secret) throw httpError(authStatus, '학생 인증에 실패했습니다. 다시 접속해 주세요.');
+  return { cls, student };
 }
 
-function leaderboard(cls) {
-  const rankings = Object.values(cls.students)
-    .map((s) => ({
-      id: s.id, name: s.name, avatar: s.avatar,
-      points: s.points, correct: s.correct, answered: s.answered,
-      bestStreak: s.bestStreak, online: s.online,
-    }))
-    .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name, 'ko'));
-  rankings.forEach((r, i) => { r.rank = i + 1; });
-  const classTotal = rankings.reduce((sum, r) => sum + r.points, 0);
-  return { rankings, classTotal, studentCount: rankings.length };
-}
+const roomClass = (cls) => `c:${cls.id}`;
+const roomTeacher = (cls) => `t:${cls.id}`;
+const roomStudent = (classId, studentId) => `s:${classId}:${studentId}`;
+const leaderboard = (cls) => BQCore.leaderboardFrom(Object.values(cls.students));
 
 function broadcastLeaderboard(cls) {
-  io.to(`c:${cls.id}`).emit('leaderboard:update', leaderboard(cls));
+  const t = lbTimers.get(cls.id);
+  if (t) { clearTimeout(t); lbTimers.delete(cls.id); }
+  io.to(roomClass(cls)).emit('leaderboard:update', leaderboard(cls));
+}
+// 사냥 점수는 자주 바뀌므로 2초에 한 번만 모아 보낸다
+const lbTimers = new Map();
+function broadcastLeaderboardSoon(cls) {
+  if (lbTimers.has(cls.id)) return;
+  lbTimers.set(cls.id, setTimeout(() => { lbTimers.delete(cls.id); broadcastLeaderboard(cls); }, 2000));
 }
 
-function getSubmission(cls, quizId, studentId) {
-  cls.submissions[quizId] ||= {};
-  cls.submissions[quizId][studentId] ||= { answers: {}, score: 0, startedAt: Date.now(), completedAt: null };
-  return cls.submissions[quizId][studentId];
+const activeQuizOf = (cls) => (has(cls.quizzes, cls.activeQuizId) && cls.quizzes[cls.activeQuizId].status === 'live' ? cls.quizzes[cls.activeQuizId] : null);
+const submissionsOf = (cls, quizId) => (has(cls.submissions, quizId) ? cls.submissions[quizId] : {});
+const submissionOf = (cls, quizId, studentId) => { const subs = submissionsOf(cls, quizId); return has(subs, studentId) ? subs[studentId] : null; };
+const hasWork = (sub) => Boolean(sub) && (Object.keys(sub.answers).length > 0 || Object.keys(sub.pending).length > 0);
+
+// 복습 보상 횟수 제한용 날짜 — 서버가 외국에 있어도 한국 날짜로 센다
+const dayFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' });
+const todayStr = () => dayFormat.format(new Date());
+
+// 다른 사람에게 보여도 되는 학생 정보 (secret 제외, 모자/펫은 최상위로)
+function publicStudent(s) {
+  const { id, name, avatar, points, battlePoints, correct, answered, repaired, streak, bestStreak, defense, practiceCount, online, joinedAt } = s;
+  return { id, name, avatar, points, battlePoints, correct, answered, repaired, streak, bestStreak, defense, practiceCount, online: Boolean(online), joinedAt, hat: s.inventory.hat, pet: s.inventory.pet };
 }
+// 본인에게만 주는 정보
+const ownStudent = (s) => ({ ...publicStudent(s), secret: s.secret, inventory: s.inventory });
 
-// ---------- 맵/인벤토리 공통 ----------
-
-// 교사가 선택할 수 있는 맵(테마) 키 — 클라이언트 engine.js MAP_DEFS와 동일
-const MAP_KEYS = ['classic', 'desert', 'snow', 'volcano', 'sky', 'ocean'];
-// 복습 보상으로 얻는 장식 블록 종류 — 설치 시 학생 재고에서 차감된다
-const DECOR_TYPES = ['sand', 'snow', 'ice', 'glass', 'gold', 'tramp', 'fan'];
-const DECOR_SET = new Set(DECOR_TYPES);
-// 코스메틱(모자/펫) — 보유 목록에는 'hat:키'/'pet:키' 형식으로 저장
-const HAT_KEYS = new Set(['cap', 'crown', 'wizard', 'leaf']);
-const PET_KEYS = new Set(['chick', 'slime', 'ghost', 'star']);
-const COSMETIC_POOL = [
-  'hat:cap', 'hat:crown', 'hat:wizard', 'hat:leaf',
-  'pet:chick', 'pet:slime', 'pet:ghost', 'pet:star',
-];
-const PRACTICE_DAILY_LIMIT = 3; // 문항당 하루 복습 보상 횟수 제한
-
-// 기존 학생 데이터에 인벤토리가 없으면 게으르게 초기화한다
-function ensureInventory(student) {
-  if (!student.inventory || typeof student.inventory !== 'object') {
-    student.inventory = { coins: 0, decors: {}, cosmetics: [], hat: null, pet: null };
-  }
-  const inv = student.inventory;
-  if (typeof inv.coins !== 'number') inv.coins = 0;
-  if (!inv.decors || typeof inv.decors !== 'object') inv.decors = {};
-  if (!Array.isArray(inv.cosmetics)) inv.cosmetics = [];
-  if (inv.hat === undefined) inv.hat = null;
-  if (inv.pet === undefined) inv.pet = null;
-  return inv;
-}
-
-// 복습 보상 횟수 제한용 — 서버 로컬 날짜 문자열
-function todayStr() {
-  const d = new Date();
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-}
-
-// 복습 정답 보상 롤: 코인 +3 (55%) / 장식 블록 +2 (30%) / 코스메틱 1종 (15%, 미보유 우선)
-function rollPracticeReward(inv) {
-  const r = Math.random();
-  if (r < 0.55) {
-    inv.coins += 3;
-    return { kind: 'coins', type: null, qty: 3 };
-  }
-  if (r < 0.85) {
-    const type = DECOR_TYPES[Math.floor(Math.random() * DECOR_TYPES.length)];
-    inv.decors[type] = (inv.decors[type] || 0) + 2;
-    return { kind: 'decor', type, qty: 2 };
-  }
-  const unowned = COSMETIC_POOL.filter((c) => !inv.cosmetics.includes(c));
-  if (!unowned.length) {
-    // 코스메틱을 전부 모았다면 코인으로 대체
-    inv.coins += 5;
-    return { kind: 'coins', type: null, qty: 5 };
-  }
-  const type = unowned[Math.floor(Math.random() * unowned.length)];
-  inv.cosmetics.push(type);
-  return { kind: 'cosmetic', type, qty: 1 };
+// join과 student/state가 함께 쓰는 학생 화면 상태
+function studentState(cls, student) {
+  const active = activeQuizOf(cls);
+  const sub = active ? submissionOf(cls, active.id, student.id) : null;
+  // 진행 중인 퀴즈가 없으면 가장 최근에 끝난 퀴즈로 복습할 수 있게 한다
+  const review = active ? null : Object.values(cls.quizzes)
+    .filter((q) => { const s = submissionOf(cls, q.id, student.id); return q.status === 'closed' && s && Object.keys(s.answers).length > 0; })
+    .sort((a, b) => (b.closedAt || b.launchedAt || 0) - (a.closedAt || a.launchedAt || 0))[0] || null;
+  return {
+    classId: cls.id,
+    className: cls.name,
+    teacherName: cls.teacherName,
+    mapKey: cls.mapKey,
+    settings: { showRanking: cls.settings.showRanking },
+    student: ownStudent(student),
+    inventory: student.inventory,
+    activeQuiz: BQCore.publicQuiz(active),
+    myAnswers: BQCore.answersPayload(active, sub),
+    pending: BQCore.pendingPayload(active, sub),
+    reviewQuiz: BQCore.publicQuiz(review),
+    reviewAnswers: review ? BQCore.answersPayload(review, submissionOf(cls, review.id, student.id)) : {},
+    leaderboard: leaderboard(cls),
+  };
 }
 
 // ---------- 교사(관리자) API ----------
@@ -158,7 +139,8 @@ app.post('/api/teacher/classes', (req, res) => {
     teacherName: String(teacherName || '선생님').trim().slice(0, 30),
     teacherKey: randomId('tk'),
     // 맵(테마)은 목록에 있는 키만 허용 — 없거나 잘못되면 기본 'classic'
-    mapKey: MAP_KEYS.includes(mapKey) ? mapKey : 'classic',
+    mapKey: BQCore.MAP_KEYS.includes(mapKey) ? mapKey : 'classic',
+    settings: { showRanking: false },
     createdAt: Date.now(),
     students: {},
     quizzes: {},
@@ -167,14 +149,15 @@ app.post('/api/teacher/classes', (req, res) => {
   };
   db.classes[id] = cls;
   save();
-  res.json({ classId: id, code: cls.code, name: cls.name, teacherName: cls.teacherName, teacherKey: cls.teacherKey, mapKey: cls.mapKey });
+  res.json({ classId: id, code: cls.code, name: cls.name, teacherName: cls.teacherName, teacherKey: cls.teacherKey, mapKey: cls.mapKey, settings: cls.settings });
 });
 
 app.get('/api/teacher/classes/:id', (req, res) => {
   const cls = requireTeacher(req);
   res.json({
     id: cls.id, code: cls.code, name: cls.name, teacherName: cls.teacherName,
-    mapKey: cls.mapKey || 'classic',
+    mapKey: cls.mapKey,
+    settings: cls.settings,
     activeQuizId: cls.activeQuizId,
     students: Object.values(cls.students).map(publicStudent),
     quizzes: Object.values(cls.quizzes).sort((a, b) => b.createdAt - a.createdAt),
@@ -186,7 +169,7 @@ app.get('/api/teacher/classes/:id', (req, res) => {
 app.put('/api/teacher/classes/:id/map', (req, res) => {
   const cls = requireTeacher(req);
   const { mapKey } = req.body || {};
-  if (!MAP_KEYS.includes(mapKey)) throw httpError(400, '맵 종류가 올바르지 않습니다.');
+  if (!BQCore.MAP_KEYS.includes(mapKey)) throw httpError(400, '맵 종류가 올바르지 않습니다.');
   cls.mapKey = mapKey;
   // 이전 맵 기준의 블록 변경분은 새 맵과 맞지 않으므로 초기화
   const world = worlds.get(cls.id);
@@ -195,8 +178,19 @@ app.put('/api/teacher/classes/:id/map', (req, res) => {
     world.diffCount = 0;
   }
   save();
-  io.to(`c:${cls.id}`).emit('world:map', { mapKey });
+  io.to(roomClass(cls)).emit('world:map', { mapKey });
   res.json({ mapKey });
+});
+
+// 학급 설정 — 순위 보이기(기본 꺼짐)
+app.put('/api/teacher/classes/:id/settings', (req, res) => {
+  const cls = requireTeacher(req);
+  const { showRanking } = req.body || {};
+  if (typeof showRanking !== 'boolean') throw httpError(400, '설정 값이 올바르지 않습니다.');
+  cls.settings.showRanking = showRanking;
+  save();
+  io.to(roomClass(cls)).emit('class:settings', { settings: cls.settings });
+  res.json({ settings: cls.settings });
 });
 
 // 자료 업로드/URL/붙여넣기 → 텍스트 추출
@@ -221,122 +215,159 @@ app.post('/api/teacher/classes/:id/material', upload.single('file'), async (req,
   });
 });
 
-// AI 퀴즈 생성 (학습목표 + 문항 자동 셋팅)
+// 퀴즈 만들기: {quiz}면 선생님이 쓴 퀴즈(빈 초안 가능), 아니면 자료 텍스트로 자동 생성
 app.post('/api/teacher/classes/:id/quizzes', async (req, res) => {
   const cls = requireTeacher(req);
-  const { sourceText, sourceTitle, sourceKind, numQuestions } = req.body || {};
-  if (!sourceText || String(sourceText).trim().length < 30) {
-    throw httpError(400, '퀴즈를 생성할 자료 텍스트가 필요합니다.');
+  const { quiz: written, sourceText, sourceTitle, sourceKind, numQuestions } = req.body || {};
+  let made;
+  if (written && typeof written === 'object') {
+    const v = BQCore.validateQuiz(written);
+    made = { quiz: v.quiz, engine: 'teacher', source: 'teacher', reviewedAt: v.ok ? Date.now() : null };
+  } else {
+    if (!sourceText || String(sourceText).trim().length < 30) {
+      throw httpError(400, '퀴즈를 만들 자료 글이 필요해요. 30자 이상 넣어 주세요.');
+    }
+    made = await generateQuiz({ sourceText: String(sourceText), title: String(sourceTitle || '').slice(0, 80), numQuestions });
+    made.reviewedAt = null; // 선생님이 저장(검토)해야 시작할 수 있다
   }
-  const { quiz, engine } = await generateQuiz({
-    sourceText: String(sourceText),
-    title: sourceTitle,
-    numQuestions,
-  });
-  const id = randomId('qz');
   const record = {
-    id,
-    ...quiz,
+    id: randomId('qz'),
+    ...made.quiz,
     status: 'draft',
-    engine,
-    sourceTitle: sourceTitle || '',
-    sourceKind: sourceKind || 'text',
-    timeLimitSec: 20,
+    engine: made.engine,
+    source: made.source,
+    reviewedAt: made.reviewedAt,
+    sourceTitle: String(sourceTitle || '').slice(0, 80),
+    sourceKind: String(sourceKind || (written ? 'teacher' : 'text')).slice(0, 20),
     createdAt: Date.now(),
     launchedAt: null,
+    closedAt: null,
+    round: 1,
   };
-  cls.quizzes[id] = record;
+  cls.quizzes[record.id] = record;
   save();
-  res.json({ quiz: record, engine });
+  const out = { quiz: record, engine: record.engine };
+  for (const k of ['requested', 'made', 'fallbackReason']) if (made[k] !== undefined) out[k] = made[k];
+  res.json(out);
 });
 
-// 퀴즈 편집 (문항/목표 수정)
+// 퀴즈 편집 — 검사를 모두 통과한 뒤에만 바꾼다. 저장하면 검토한 것으로 본다.
 app.put('/api/teacher/classes/:id/quizzes/:qid', (req, res) => {
   const cls = requireTeacher(req);
-  const quiz = cls.quizzes[req.params.qid];
-  if (!quiz) throw httpError(404, '퀴즈를 찾을 수 없습니다.');
-  const { title, objectives, questions, timeLimitSec } = req.body || {};
-  if (title) quiz.title = String(title).trim().slice(0, 80);
-  if (Array.isArray(objectives)) quiz.objectives = objectives.map((o) => String(o).trim()).filter(Boolean).slice(0, 5);
-  if (Array.isArray(questions) && questions.length) {
-    quiz.questions = questions
-      .filter((q) => q && q.prompt && Array.isArray(q.choices) && q.choices.length >= 2)
-      .map((q) => ({
-        type: q.choices.length === 2 ? 'ox' : 'mcq',
-        prompt: String(q.prompt).trim(),
-        choices: q.choices.map((c) => String(c)).slice(0, 4),
-        answerIndex: Math.min(Math.max(Number(q.answerIndex) || 0, 0), q.choices.length - 1),
-        explanation: String(q.explanation || '').trim(),
-        objectiveIndex: Math.min(Math.max(Number(q.objectiveIndex) || 0, 0), (quiz.objectives.length || 1) - 1),
-        difficulty: ['easy', 'medium', 'hard'].includes(q.difficulty) ? q.difficulty : 'medium',
-      }));
-  }
-  if (timeLimitSec) quiz.timeLimitSec = Math.min(Math.max(Number(timeLimitSec), 10), 120);
+  const quiz = requireQuiz(cls, req.params.qid);
+  const body = req.body || {};
+  const pick = (k) => (body[k] === undefined ? quiz[k] : body[k]);
+  const v = BQCore.validateQuiz({
+    title: pick('title'), summary: quiz.summary, objectives: pick('objectives'), questions: pick('questions'), timeLimitSec: pick('timeLimitSec'),
+  });
+  if (!v.ok) throw httpError(400, errorText(v.errors), { errors: v.errors });
+  const subs = submissionsOf(cls, quiz.id);
+  const started = Object.values(subs).some(hasWork);
+  const problem = BQCore.editProblem(quiz, v.quiz, started);
+  if (problem) throw httpError(409, problem);
+  Object.assign(quiz, v.quiz, { reviewedAt: Date.now() });
+  const regraded = started ? BQCore.regrade(quiz, subs, cls.students) : 0;
   save();
-  res.json({ quiz });
+  // 아직 시작하지 않은 초안의 내용은 학생에게 보내지 않는다
+  if (quiz.status !== 'draft') io.to(roomClass(cls)).emit('quiz:updated', { quiz: BQCore.publicQuiz(quiz) });
+  broadcastLeaderboard(cls);
+  res.json({ quiz, regraded });
 });
 
 app.delete('/api/teacher/classes/:id/quizzes/:qid', (req, res) => {
   const cls = requireTeacher(req);
-  if (!cls.quizzes[req.params.qid]) throw httpError(404, '퀴즈를 찾을 수 없습니다.');
-  if (cls.activeQuizId === req.params.qid) cls.activeQuizId = null;
-  delete cls.quizzes[req.params.qid];
-  delete cls.submissions[req.params.qid];
+  const quiz = requireQuiz(cls, req.params.qid);
+  const wasLive = quiz.status === 'live';
+  if (cls.activeQuizId === quiz.id) cls.activeQuizId = null;
+  delete cls.quizzes[quiz.id];
+  delete cls.submissions[quiz.id];
   save();
+  if (wasLive) io.to(roomClass(cls)).emit('quiz:closed', { quizId: quiz.id });
   res.json({ ok: true });
 });
 
-// 퀴즈 시작 → 학생들에게 실시간 알림
+const roundTitle = (title, round) => {
+  const tail = ` (${round}회차)`;
+  return String(title).replace(/\s*\(\d+회차\)$/, '').slice(0, 80 - tail.length) + tail;
+};
+function closeQuiz(quiz) {
+  if (quiz.status !== 'live') return;
+  quiz.status = 'closed';
+  quiz.closedAt = Date.now();
+}
+
+// 퀴즈 시작 → 학생들에게 실시간 알림. fresh면 새 회차로 복제해 처음부터 다시 푼다.
 app.post('/api/teacher/classes/:id/quizzes/:qid/launch', (req, res) => {
   const cls = requireTeacher(req);
-  const quiz = cls.quizzes[req.params.qid];
-  if (!quiz) throw httpError(404, '퀴즈를 찾을 수 없습니다.');
-  if (cls.activeQuizId && cls.activeQuizId !== quiz.id) {
-    const prev = cls.quizzes[cls.activeQuizId];
-    if (prev) prev.status = 'closed';
+  let quiz = requireQuiz(cls, req.params.qid);
+  const v = BQCore.validateQuiz(quiz);
+  if (!v.ok) throw httpError(400, errorText(v.errors), { errors: v.errors });
+  if (BQCore.needsReview(quiz)) throw httpError(409, '아직 확인하지 않은 문제예요. 문제를 읽어 보고 저장한 뒤 시작해 주세요.', { needsReview: true });
+  if ((req.body || {}).fresh === true) {
+    const originId = quiz.originId || quiz.id;
+    const rounds = Object.values(cls.quizzes).filter((q) => q.id === originId || q.originId === originId).map((q) => q.round || 1);
+    const round = Math.max(...rounds, 1) + 1;
+    quiz = { ...structuredClone(quiz), id: randomId('qz'), originId, round, title: roundTitle(quiz.title, round), status: 'draft', createdAt: Date.now(), launchedAt: null, closedAt: null };
+    cls.quizzes[quiz.id] = quiz;
   }
-  quiz.status = 'live';
-  quiz.launchedAt = Date.now();
+  if (cls.activeQuizId !== quiz.id && has(cls.quizzes, cls.activeQuizId)) closeQuiz(cls.quizzes[cls.activeQuizId]);
+  // 이미 진행 중인 퀴즈를 또 시작하면 launchId가 그대로라 학생 화면은 아무 일도 하지 않는다
+  if (quiz.status !== 'live') {
+    quiz.status = 'live';
+    quiz.launchedAt = Date.now();
+    quiz.closedAt = null;
+  }
   cls.activeQuizId = quiz.id;
   save();
-  io.to(`c:${cls.id}`).emit('quiz:launched', { quiz: publicQuiz(quiz) });
+  io.to(roomClass(cls)).emit('quiz:launched', { quiz: BQCore.publicQuiz(quiz), launchId: `${quiz.id}:${quiz.launchedAt}` });
   res.json({ quiz });
 });
 
 app.post('/api/teacher/classes/:id/quizzes/:qid/close', (req, res) => {
   const cls = requireTeacher(req);
-  const quiz = cls.quizzes[req.params.qid];
-  if (!quiz) throw httpError(404, '퀴즈를 찾을 수 없습니다.');
-  quiz.status = 'closed';
+  const quiz = requireQuiz(cls, req.params.qid);
+  const wasLive = quiz.status === 'live';
+  closeQuiz(quiz);
   if (cls.activeQuizId === quiz.id) cls.activeQuizId = null;
   save();
-  io.to(`c:${cls.id}`).emit('quiz:closed', { quizId: quiz.id });
+  if (wasLive) io.to(roomClass(cls)).emit('quiz:closed', { quizId: quiz.id });
   res.json({ quiz });
+});
+
+// 학생 닉네임 고치기 / 내보내기
+app.put('/api/teacher/classes/:id/students/:sid', (req, res) => {
+  const cls = requireTeacher(req);
+  if (!has(cls.students, req.params.sid)) throw httpError(404, '학생을 찾을 수 없습니다.');
+  const student = cls.students[req.params.sid];
+  const name = BQCore.cleanName((req.body || {}).name);
+  if (!name) throw httpError(400, '닉네임을 입력해 주세요.');
+  if (sameName(cls, name, student.id)) throw httpError(409, '이미 다른 학생이 쓰는 닉네임이에요.');
+  student.name = name;
+  save();
+  io.to(roomStudent(cls.id, student.id)).emit('student:renamed', { name });
+  renameInWorld(cls.id, student);
+  broadcastLeaderboard(cls);
+  res.json({ student: publicStudent(student) });
+});
+
+app.delete('/api/teacher/classes/:id/students/:sid', (req, res) => {
+  const cls = requireTeacher(req);
+  const sid = req.params.sid;
+  if (!has(cls.students, sid)) throw httpError(404, '학생을 찾을 수 없습니다.');
+  delete cls.students[sid];
+  for (const subs of Object.values(cls.submissions)) delete subs[sid];
+  save();
+  kickSockets(cls.id, sid);
+  broadcastLeaderboard(cls);
+  res.json({ ok: true });
 });
 
 // 실시간 풀이 현황 (학생 × 문항 매트릭스)
 app.get('/api/teacher/classes/:id/live', (req, res) => {
   const cls = requireTeacher(req);
   const quizId = req.query.quizId || cls.activeQuizId;
-  const quiz = quizId ? cls.quizzes[quizId] : null;
-  if (!quiz) return res.json({ quiz: null, students: [] });
-  const subs = cls.submissions[quiz.id] || {};
-  const students = Object.values(cls.students).map((s) => {
-    const sub = subs[s.id];
-    return {
-      id: s.id, name: s.name, avatar: s.avatar, online: s.online, points: s.points,
-      score: sub ? sub.score : 0,
-      completedAt: sub ? sub.completedAt : null,
-      answers: quiz.questions.map((_, qi) => {
-        const a = sub && sub.answers[qi];
-        return a ? { correct: a.correct, timeMs: a.timeMs, choiceIndex: a.choiceIndex } : null;
-      }),
-    };
-  });
-  res.json({
-    quiz: { id: quiz.id, title: quiz.title, status: quiz.status, questionCount: quiz.questions.length },
-    students,
-  });
+  const quiz = has(cls.quizzes, quizId) ? cls.quizzes[quizId] : null;
+  res.json(BQCore.liveView(quiz, Object.values(cls.students), quiz ? submissionsOf(cls, quiz.id) : {}));
 });
 
 // 학급 인사이트 (시각화용 집계)
@@ -346,366 +377,108 @@ app.get('/api/teacher/classes/:id/insights', (req, res) => {
   const quizId = req.query.quizId
     || cls.activeQuizId
     || quizzes.filter((q) => q.status === 'closed').sort((a, b) => (b.launchedAt || 0) - (a.launchedAt || 0))[0]?.id;
-  const quiz = quizId ? cls.quizzes[quizId] : null;
-  if (!quiz) return res.json({ quiz: null });
-
-  const subs = cls.submissions[quiz.id] || {};
-  const studentList = Object.values(cls.students);
-  const nQ = quiz.questions.length;
-
-  const perQuestion = quiz.questions.map((q, qi) => {
-    let correct = 0, answered = 0, timeSum = 0;
-    const wrongChoiceCounts = q.choices.map(() => 0);
-    for (const sub of Object.values(subs)) {
-      const a = sub.answers[qi];
-      if (!a) continue;
-      answered++;
-      timeSum += a.timeMs || 0;
-      if (a.correct) correct++;
-      else wrongChoiceCounts[a.choiceIndex] = (wrongChoiceCounts[a.choiceIndex] || 0) + 1;
-    }
-    let commonWrong = null;
-    const maxWrong = Math.max(...wrongChoiceCounts);
-    if (maxWrong > 0) commonWrong = { choiceIndex: wrongChoiceCounts.indexOf(maxWrong), count: maxWrong };
-    return {
-      index: qi,
-      prompt: q.prompt,
-      type: q.type,
-      difficulty: q.difficulty,
-      objectiveIndex: q.objectiveIndex,
-      answered,
-      correct,
-      correctRate: answered ? correct / answered : null,
-      avgTimeMs: answered ? Math.round(timeSum / answered) : null,
-      commonWrong,
-      choices: q.choices,
-      answerIndex: q.answerIndex,
-    };
-  });
-
-  const perObjective = quiz.objectives.map((obj, oi) => {
-    let correct = 0, answered = 0;
-    for (const pq of perQuestion) {
-      if (pq.objectiveIndex !== oi) continue;
-      correct += pq.correct;
-      answered += pq.answered;
-    }
-    return { objective: obj, correct, answered, correctRate: answered ? correct / answered : null };
-  });
-
-  const perStudent = studentList.map((s) => {
-    const sub = subs[s.id];
-    const answered = sub ? Object.keys(sub.answers).length : 0;
-    const correct = sub ? Object.values(sub.answers).filter((a) => a.correct).length : 0;
-    const timeSum = sub ? Object.values(sub.answers).reduce((t, a) => t + (a.timeMs || 0), 0) : 0;
-    const accuracy = answered ? correct / answered : null;
-    let mastery = 'none';
-    if (answered > 0) mastery = accuracy >= 0.8 ? 'high' : accuracy >= 0.5 ? 'mid' : 'low';
-    return {
-      id: s.id, name: s.name, avatar: s.avatar, points: s.points,
-      score: sub ? sub.score : 0,
-      answered, correct, accuracy,
-      avgTimeMs: answered ? Math.round(timeSum / answered) : null,
-      completed: Boolean(sub && sub.completedAt),
-      mastery,
-    };
-  });
-
-  const participated = perStudent.filter((s) => s.answered > 0);
-  const totalAnswered = perQuestion.reduce((t, q) => t + q.answered, 0);
-  const totalCorrect = perQuestion.reduce((t, q) => t + q.correct, 0);
-  const avgAccuracy = totalAnswered ? totalCorrect / totalAnswered : null;
-
-  const masteryCounts = { high: 0, mid: 0, low: 0, none: 0 };
-  for (const s of perStudent) masteryCounts[s.mastery]++;
-
-  // 자동 인사이트 문장 (규칙 기반)
-  const notes = [];
-  if (avgAccuracy != null) notes.push(`학급 평균 정답률은 ${Math.round(avgAccuracy * 100)}%입니다.`);
-  const answeredQs = perQuestion.filter((q) => q.answered > 0);
-  if (answeredQs.length) {
-    const hardest = [...answeredQs].sort((a, b) => a.correctRate - b.correctRate)[0];
-    if (hardest.correctRate < 0.6) {
-      let line = `${hardest.index + 1}번 문항의 정답률이 ${Math.round(hardest.correctRate * 100)}%로 가장 낮습니다. 관련 개념의 재지도가 필요합니다.`;
-      if (hardest.commonWrong) {
-        line += ` (가장 많이 고른 오답: "${hardest.choices[hardest.commonWrong.choiceIndex]}")`;
-      }
-      notes.push(line);
-    }
-    const easiest = [...answeredQs].sort((a, b) => b.correctRate - a.correctRate)[0];
-    if (easiest.correctRate >= 0.9) notes.push(`${easiest.index + 1}번 문항은 정답률 ${Math.round(easiest.correctRate * 100)}%로 대부분의 학생이 이해했습니다.`);
-  }
-  const weakObjective = perObjective.filter((o) => o.correctRate != null).sort((a, b) => a.correctRate - b.correctRate)[0];
-  if (weakObjective && weakObjective.correctRate < 0.6) {
-    notes.push(`학습목표 "${weakObjective.objective}" 도달률이 ${Math.round(weakObjective.correctRate * 100)}%로 낮아 보충 지도가 필요합니다.`);
-  }
-  if (masteryCounts.low > 0) {
-    const names = perStudent.filter((s) => s.mastery === 'low').map((s) => s.name).slice(0, 5).join(', ');
-    notes.push(`도움이 필요한 학생: ${names}${masteryCounts.low > 5 ? ` 외 ${masteryCounts.low - 5}명` : ''} — 개별 피드백을 권장합니다.`);
-  }
-  if (participated.length && studentList.length > participated.length) {
-    notes.push(`아직 ${studentList.length - participated.length}명이 퀴즈에 참여하지 않았습니다.`);
-  }
-
-  res.json({
-    quiz: { id: quiz.id, title: quiz.title, status: quiz.status, questionCount: nQ, objectives: quiz.objectives },
-    quizzes: quizzes.map((q) => ({ id: q.id, title: q.title, status: q.status, createdAt: q.createdAt })),
-    participation: {
-      joined: studentList.length,
-      participated: participated.length,
-      completed: perStudent.filter((s) => s.completed).length,
-    },
-    avgAccuracy,
-    totalAnswered,
-    perQuestion,
-    perObjective,
-    perStudent: perStudent.sort((a, b) => b.score - a.score),
-    masteryCounts,
-    notes,
-  });
+  const quiz = has(cls.quizzes, quizId) ? cls.quizzes[quizId] : null;
+  res.json(BQCore.insightsView(quiz, Object.values(cls.students), quiz ? submissionsOf(cls, quiz.id) : {}, quizzes));
 });
 
 // ---------- 학생 API ----------
 
-// 학생 응답에서 개인 비밀키(secret)를 제거한다 — secret은 본인에게만 전달
-// 꾸미기(모자/펫)는 다른 화면에서도 보여야 하므로 최상위로 노출한다
-function publicStudent(s) {
-  if (!s) return s;
-  const { secret, ...rest } = s;
-  const inv = s.inventory || {};
-  return { ...rest, hat: inv.hat || null, pet: inv.pet || null };
+const sameName = (cls, name, exceptId) => Object.values(cls.students).find((s) => s.name === name && s.id !== exceptId) || null;
+
+// 누구의 기록으로 들어오는지 정한다. 새 학생이면 null.
+function findJoining(cls, { name, studentId, secret, rename, other }) {
+  // 이 태블릿에 저장된 기록 (studentId와 secret이 모두 맞을 때만 믿는다)
+  const mine = has(cls.students, studentId) && cls.students[studentId].secret === secret ? cls.students[studentId] : null;
+  if (mine && (mine.name === name || rename === true)) {
+    if (sameName(cls, name, mine.id)) throw httpError(409, '이미 다른 친구가 쓰는 닉네임이에요. 다른 닉네임을 적어 주세요.');
+    return mine;
+  }
+  const byName = sameName(cls, name, null);
+  if (!byName) return null;
+  if (byName.online) throw httpError(409, '이미 접속 중인 닉네임이에요. 다른 닉네임을 적어 주세요.');
+  // 태블릿을 바꾼 학생은 닉네임만으로 이어서 할 수 있다.
+  // 하지만 이 태블릿이 다른 학생 것이거나 본인이 아니라고 했다면 남의 기록을 주지 않는다.
+  if (mine || other === true) throw httpError(409, '이미 있는 닉네임이에요. 이름 뒤에 숫자를 붙이는 것처럼 다른 닉네임을 적어 주세요.');
+  return byName;
 }
 
 app.post('/api/join', (req, res) => {
-  const { code, name, avatar, studentId, secret } = req.body || {};
-  const cls = findClassByCode(code);
+  const body = req.body || {};
+  const cls = findClassByCode(body.code);
   if (!cls) throw httpError(404, '해당 코드의 학급이 없습니다. 코드를 다시 확인해 주세요.');
-  const trimmed = String(name || '').trim().slice(0, 16);
-  if (!trimmed) throw httpError(400, '닉네임을 입력해 주세요.');
-
-  // 재접속: 같은 studentId+secret이면 기존 기록을 이어가고,
-  // secret이 없으면 같은 닉네임의 "오프라인" 학생만 이어받을 수 있다 (접속 중 계정 탈취 방지)
-  let student = (studentId && cls.students[studentId]) || null;
-  if (student && student.secret && secret !== student.secret) student = null;
+  const name = BQCore.cleanName(body.name);
+  if (!name) throw httpError(400, '닉네임을 입력해 주세요.');
+  let student = findJoining(cls, { ...body, name });
   if (!student) {
-    const byName = Object.values(cls.students).find((s) => s.name === trimmed) || null;
-    if (byName && (!byName.secret || secret === byName.secret || !byName.online)) student = byName;
-    else if (byName && byName.online) throw httpError(409, '이미 접속 중인 닉네임입니다. 다른 닉네임을 사용해 주세요.');
-  }
-  if (!student) {
-    student = {
-      id: randomId('st'),
-      secret: randomId('sec'),
-      name: trimmed,
-      avatar: String(avatar || 'steve').slice(0, 20),
-      points: 0, correct: 0, answered: 0,
-      streak: 0, bestStreak: 0, defense: 0,
-      inventory: { coins: 0, decors: {}, cosmetics: [], hat: null, pet: null },
-      joinedAt: Date.now(), online: false,
-    };
+    student = BQCore.newStudent({ id: randomId('st'), secret: randomId('sec'), name, avatar: body.avatar });
     cls.students[student.id] = student;
-    io.to(`t:${cls.id}`).emit('student:joined', { student: publicStudent(student) });
+    io.to(roomTeacher(cls)).emit('student:joined', { student: publicStudent(student) });
   } else {
     if (!student.secret) student.secret = randomId('sec'); // 기존 데이터 마이그레이션
-    student.name = trimmed;
-    if (avatar) student.avatar = String(avatar).slice(0, 20);
+    student.name = name;
+    if (body.avatar) student.avatar = BQCore.avatarKey(body.avatar);
   }
-  const inventory = ensureInventory(student); // 기존 학생 데이터 마이그레이션 포함
   save();
   broadcastLeaderboard(cls);
-  const activeQuiz = cls.activeQuizId ? cls.quizzes[cls.activeQuizId] : null;
-  res.json({
-    classId: cls.id,
-    className: cls.name,
-    teacherName: cls.teacherName,
-    mapKey: cls.mapKey || 'classic',
-    student,
-    inventory,
-    activeQuiz: publicQuiz(activeQuiz),
-    myAnswers: activeQuiz ? answersFor(cls, activeQuiz.id, student.id) : null,
-    leaderboard: leaderboard(cls),
-  });
+  res.json(studentState(cls, student));
 });
-
-function answersFor(cls, quizId, studentId) {
-  const sub = cls.submissions[quizId] && cls.submissions[quizId][studentId];
-  if (!sub) return {};
-  const out = {};
-  const quiz = cls.quizzes[quizId];
-  for (const [qi, a] of Object.entries(sub.answers)) {
-    out[qi] = {
-      choiceIndex: a.choiceIndex,
-      correct: a.correct,
-      points: a.points,
-      answerIndex: quiz.questions[qi] ? quiz.questions[qi].answerIndex : null,
-      explanation: quiz.questions[qi] ? quiz.questions[qi].explanation : '',
-    };
-  }
-  return out;
-}
 
 app.get('/api/student/state', (req, res) => {
-  const cls = getClass(req.query.classId);
-  if (!cls) throw httpError(404, '학급을 찾을 수 없습니다.');
-  const student = cls.students[req.query.studentId];
-  if (!student) throw httpError(404, '학생 정보를 찾을 수 없습니다. 다시 접속해 주세요.');
-  if (student.secret && req.query.secret !== student.secret) throw httpError(404, '학생 인증에 실패했습니다. 다시 접속해 주세요.');
-  const activeQuiz = cls.activeQuizId ? cls.quizzes[cls.activeQuizId] : null;
-  res.json({
-    className: cls.name,
-    mapKey: cls.mapKey || 'classic',
-    student,
-    inventory: ensureInventory(student),
-    activeQuiz: publicQuiz(activeQuiz),
-    myAnswers: activeQuiz ? answersFor(cls, activeQuiz.id, student.id) : null,
-    leaderboard: leaderboard(cls),
-  });
+  const { cls, student } = requireStudent(req.query, 404);
+  res.json(studentState(cls, student));
 });
 
-// 답안 제출 → 서버에서 채점 + 포인트 계산
+// 교사 화면에 풀이 진행을 알린다 (done:false = 힌트를 보고 다시 도전 중)
+function emitProgress(cls, quiz, student, sub, qi, extra) {
+  io.to(roomTeacher(cls)).emit('progress:update', {
+    quizId: quiz.id, studentId: student.id, name: student.name, avatar: student.avatar, questionIndex: qi,
+    score: sub.score, answeredCount: Object.keys(sub.answers).length, completed: Boolean(sub.completedAt), ...extra,
+  });
+}
+
+// 답안 제출 → 채점 (첫 오답이면 힌트를 주고 한 번 더)
 app.post('/api/answer', (req, res) => {
-  const { classId, studentId, secret, quizId, questionIndex, choiceIndex, timeMs } = req.body || {};
-  const cls = getClass(classId);
-  if (!cls) throw httpError(404, '학급을 찾을 수 없습니다.');
-  const student = cls.students[studentId];
-  if (!student) throw httpError(404, '학생 정보를 찾을 수 없습니다.');
-  if (student.secret && secret !== student.secret) throw httpError(403, '학생 인증에 실패했습니다. 다시 접속해 주세요.');
-  const quiz = cls.quizzes[quizId];
-  if (!quiz) throw httpError(404, '퀴즈를 찾을 수 없습니다.');
-  if (quiz.status !== 'live') throw httpError(409, '이미 종료된 퀴즈입니다.');
-  const qi = Number(questionIndex);
-  const question = quiz.questions[qi];
-  if (!question) throw httpError(400, '문항 번호가 올바르지 않습니다.');
-  const ci = Number(choiceIndex);
-  if (!(ci >= 0 && ci < question.choices.length)) throw httpError(400, '보기 번호가 올바르지 않습니다.');
-
-  const sub = getSubmission(cls, quiz.id, student.id);
-  if (sub.answers[qi]) throw httpError(409, '이미 답한 문항입니다.');
-
-  const correct = ci === question.answerIndex;
-  const t = Math.min(Math.max(Number(timeMs) || 0, 0), 10 * 60 * 1000);
-  let points = 0;
-  if (correct) {
-    const limitMs = (quiz.timeLimitSec || 20) * 1000;
-    const speedBonus = Math.max(0, Math.round(50 * (1 - Math.min(t, limitMs) / limitMs)));
-    student.streak += 1;
-    const streakBonus = Math.min(student.streak, 5) * 10;
-    points = 100 + speedBonus + streakBonus;
-    student.correct += 1;
-    student.bestStreak = Math.max(student.bestStreak, student.streak);
-    student.defense = Math.min(24, (student.defense || 0) + 2); // 정답 → 방어력 +2 (최대 24)
-  } else {
-    student.streak = 0;
+  const { quizId, questionIndex, choiceIndex, timeMs } = req.body || {};
+  const { cls, student } = requireStudent(req.body || {});
+  const quiz = has(cls.quizzes, quizId) ? cls.quizzes[quizId] : null;
+  if (!quiz || quiz.status !== 'live') throw httpError(409, '이미 끝난 퀴즈예요.');
+  const stored = submissionOf(cls, quiz.id, student.id);
+  const sub = stored || BQCore.newSubmission();
+  const { response, done } = unwrap(BQCore.applyAnswer({ quiz, sub, student, questionIndex, choiceIndex, timeMs }));
+  if (!stored) {
+    if (!has(cls.submissions, quiz.id)) cls.submissions[quiz.id] = {};
+    cls.submissions[quiz.id][student.id] = sub;
   }
-  student.answered += 1;
-  student.points += points;
-  sub.answers[qi] = { choiceIndex: ci, correct, timeMs: t, points, at: Date.now() };
-  sub.score += points;
-  const answeredCount = Object.keys(sub.answers).length;
-  if (answeredCount >= quiz.questions.length) sub.completedAt = Date.now();
   save();
-
-  io.to(`t:${cls.id}`).emit('progress:update', {
-    quizId: quiz.id,
-    studentId: student.id,
-    name: student.name,
-    avatar: student.avatar,
-    questionIndex: qi,
-    correct,
-    timeMs: t,
-    points,
-    score: sub.score,
-    answeredCount,
-    completed: Boolean(sub.completedAt),
-  });
-  broadcastLeaderboard(cls);
-
-  res.json({
-    correct,
-    points,
-    answerIndex: question.answerIndex,
-    explanation: question.explanation,
-    streak: student.streak,
-    totalPoints: student.points,
-    defense: student.defense || 0,
-    completed: Boolean(sub.completedAt),
-  });
+  emitProgress(cls, quiz, student, sub, Number(questionIndex), { done, correct: response.correct, tries: response.tries, points: response.points, timeMs: Number(timeMs) || 0 });
+  if (done) broadcastLeaderboard(cls);
+  res.json(response);
 });
 
-// 좀비 처치 포인트 — 클라이언트가 보고하되 서버가 검증·상한을 둔다(어뷰징 방지)
-const KILL_POINTS = { 1: 120, 2: 70, 3: 40, 4: 22, 5: 10 };
+// 좀비 처치 — 사냥 점수에만 더한다 (배움 포인트와 별개)
 app.post('/api/kill', (req, res) => {
-  const { classId, studentId, secret, level } = req.body || {};
-  const cls = getClass(classId);
-  if (!cls) throw httpError(404, '학급을 찾을 수 없습니다.');
-  const student = cls.students[studentId];
-  if (!student) throw httpError(404, '학생 정보를 찾을 수 없습니다.');
-  if (student.secret && secret !== student.secret) throw httpError(403, '학생 인증에 실패했습니다.');
-  const lv = Number(level);
-  const base = KILL_POINTS[lv];
-  if (!base) throw httpError(400, '좀비 수준이 올바르지 않습니다.');
-  // 분당 처치 상한 (조작된 클라이언트의 점수 폭주 방지)
-  const now = Date.now();
-  if (!student.killWindow || now - student.killWindow.start > 60000) student.killWindow = { start: now, count: 0 };
-  student.killWindow.count += 1;
-  let points = 0;
-  if (student.killWindow.count <= 60) { // 분당 60마리까지만 점수 인정
-    points = base;
-    student.points += points;
+  const { cls, student } = requireStudent(req.body || {});
+  const { response } = unwrap(BQCore.applyKill({ student, level: (req.body || {}).level }));
+  if (response.points) {
     save();
+    broadcastLeaderboardSoon(cls);
+  }
+  res.json(response);
+});
+
+// 복습 풀이 — 진행 중이거나 끝난 퀴즈에서 이미 푼 문항만. 틀린 문항을 고치면 한 번만 포인트를 준다.
+app.post('/api/practice-answer', (req, res) => {
+  const { quizId, questionIndex, choiceIndex } = req.body || {};
+  const { cls, student } = requireStudent(req.body || {});
+  const quiz = requireQuiz(cls, quizId);
+  const sub = submissionOf(cls, quiz.id, student.id);
+  const { response } = unwrap(BQCore.applyPractice({ quiz, sub, student, questionIndex, choiceIndex, day: todayStr() }));
+  save();
+  if (response.repaired) {
+    emitProgress(cls, quiz, student, sub, Number(questionIndex), { done: true, correct: true, repaired: true, points: response.points, timeMs: 0 });
     broadcastLeaderboard(cls);
   }
-  res.json({ points, totalPoints: student.points });
-});
-
-// 복습 풀이 → 포인트 없이 보상만 지급 (정식 제출한 문항만 허용)
-app.post('/api/practice-answer', (req, res) => {
-  const { classId, studentId, secret, quizId, questionIndex, choiceIndex } = req.body || {};
-  const cls = getClass(classId);
-  if (!cls) throw httpError(404, '학급을 찾을 수 없습니다.');
-  const student = cls.students[studentId];
-  if (!student) throw httpError(404, '학생 정보를 찾을 수 없습니다.');
-  if (student.secret && secret !== student.secret) throw httpError(403, '학생 인증에 실패했습니다. 다시 접속해 주세요.');
-  const quiz = cls.quizzes[quizId];
-  if (!quiz) throw httpError(404, '퀴즈를 찾을 수 없습니다.');
-  const qi = Number(questionIndex);
-  const question = quiz.questions[qi];
-  if (!question) throw httpError(400, '문항 번호가 올바르지 않습니다.');
-  const ci = Number(choiceIndex);
-  if (!(ci >= 0 && ci < question.choices.length)) throw httpError(400, '보기 번호가 올바르지 않습니다.');
-
-  // 정식 퀘스트로 제출한 문항만 복습할 수 있다
-  const sub = cls.submissions[quizId] && cls.submissions[quizId][studentId];
-  if (!sub || !sub.answers[qi]) throw httpError(409, '먼저 퀘스트로 풀어야 해요');
-
-  const correct = ci === question.answerIndex;
-  const inventory = ensureInventory(student);
-  let reward = null;
-  if (correct) {
-    student.defense = Math.min(24, (student.defense || 0) + 1); // 복습 정답 → 방어력 +1
-    // 문항당 하루 3회까지만 보상 — 초과 시 reward:null로 정오답만 알려준다
-    student.practice ||= {};
-    const pk = `${quizId}:${qi}`;
-    const day = todayStr();
-    let rec = student.practice[pk];
-    if (!rec || rec.day !== day) {
-      rec = { count: 0, day };
-      student.practice[pk] = rec;
-    }
-    if (rec.count < PRACTICE_DAILY_LIMIT) {
-      rec.count += 1;
-      reward = rollPracticeReward(inventory);
-    }
-  }
-  save();
-  res.json({
-    correct,
-    answerIndex: question.answerIndex,
-    explanation: question.explanation,
-    reward,
-    inventory,
-    defense: student.defense || 0,
-  });
+  res.json(response);
 });
 
 app.get('/api/leaderboard', (req, res) => {
@@ -722,20 +495,33 @@ app.get('/api/qr', async (req, res) => {
   res.type('png').send(png);
 });
 
+app.use('/api', () => { throw httpError(404, '없는 주소입니다.'); });
+
 // ---------- 에러 핸들러 ----------
 
+// 라이브러리가 낸 영어 오류를 선생님·학생이 읽을 수 있는 말로 바꾼다
+function errorMessage(err, status) {
+  if (err.code === 'LIMIT_FILE_SIZE') return `${MAX_FILE_MB}MB 이하 파일만 올릴 수 있어요. 나누어 올리거나 필요한 글만 붙여넣어 주세요.`;
+  if (err.type === 'entity.too.large') return '보낸 내용이 너무 길어요. 나누어 보내 주세요.';
+  if (/[가-힣]/.test(err.message || '')) return err.message;
+  return status >= 500 ? '서버에 문제가 생겼어요. 잠시 후 다시 해 주세요.' : '요청이 올바르지 않습니다.';
+}
 app.use((err, req, res, next) => {
-  const status = err.status || 500;
+  if (res.headersSent) return next(err);
+  const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : err instanceof multer.MulterError ? 400 : err.status || 500;
   if (status >= 500) console.error('[server]', err);
-  res.status(status).json({ error: err.message || '서버 오류가 발생했습니다.' });
+  return res.status(status).json({ error: errorMessage(err, status), ...err.extra });
 });
 
 // ---------- Socket.IO 실시간 ----------
 
 // 3D 월드 상태(블록 변경분)는 학급별 메모리로만 유지한다 — 서버 재시작 시 지형 리셋.
-const worlds = new Map(); // classId → { diffs, diffCount, players: Map<studentId, {id,name,avatar,hat,pet}> }
+const worlds = new Map(); // classId → { diffs, diffCount, players: Map<studentId, {id,name,avatar,hat,pet,x?,y?,z?}> }
 const MAX_WORLD_DIFFS = 40000; // 땅을 캘 수 있게 되어 변경 칸이 늘었다
-const PLACEABLE_TYPES = new Set(['plank', 'brick', 'wood', 'leaf', 'crate', 'sand', 'snow', 'ice', 'glass', 'gold', 'tramp', 'fan']);
+// 장식 블록 — 복습 보상으로 얻고, 설치하면 학생 재고에서 차감된다
+const DECOR_SET = new Set(BQCore.DECOR_TYPES);
+const PLACEABLE_TYPES = new Set(['plank', 'brick', 'wood', 'leaf', 'crate', ...BQCore.DECOR_TYPES]);
+const COSMETIC_SET = new Set(BQCore.COSMETIC_POOL); // 'hat:키' / 'pet:키'
 const WORLD_R = 72; // 클라이언트 엔진과 동일한 아레나 반경
 
 // 학생별 동시 접속 소켓 수 (탭 2개/재접속 겹침에서 유령 퇴장 방지) — 전체/월드 모드 별도 집계
@@ -795,6 +581,67 @@ function safeOn(socket, evt, handler) {
   });
 }
 
+const studentOf = (classId, studentId) => {
+  const cls = getClass(classId);
+  return cls && has(cls.students, studentId) ? cls.students[studentId] : null;
+};
+function playerOf(student, before) {
+  const { x, y, z } = before || {};
+  const pos = x === undefined ? {} : { x, y, z };
+  return { id: student.id, name: student.name, avatar: student.avatar, hat: student.inventory.hat, pet: student.inventory.pet, ...pos };
+}
+
+// 소켓 하나가 학급에서 나갈 때의 정리 (연결 끊김·내보내기·다시 참가 공용)
+function leaveStudent(socket) {
+  const { classId, role, studentId, world } = socket.data || {};
+  if (role !== 'student' || !classId) return;
+  socket.data = { ...socket.data, role: null, studentId: null, world: false };
+  for (const room of [`c:${classId}`, `w:${classId}`, roomStudent(classId, studentId)]) socket.leave(room);
+  const countKey = `${classId}:${studentId}`;
+  const counts = sockCounts.get(countKey) || { t: 1, w: world ? 1 : 0 };
+  counts.t = Math.max(0, counts.t - 1);
+  if (world) counts.w = Math.max(0, counts.w - 1);
+
+  // 마지막 "월드" 소켓이 끊기면 다른 플레이어 화면에서 아바타 제거
+  if (world && counts.w === 0) {
+    const w = worlds.get(classId);
+    if (w) w.players.delete(studentId);
+    io.to(`w:${classId}`).emit('p:leave', { id: studentId });
+  }
+  if (counts.t > 0) {
+    sockCounts.set(countKey, counts);
+    return;
+  }
+  // 마지막 소켓이 끊기면 오프라인 처리
+  sockCounts.delete(countKey);
+  const student = studentOf(classId, studentId);
+  if (!student) return;
+  student.online = false;
+  io.to(`t:${classId}`).emit('student:presence', { studentId, online: false });
+  save();
+}
+
+// 내보낸 학생의 화면에 알리고 학급 방에서 뺀다
+function kickSockets(classId, studentId) {
+  for (const socket of io.of('/').sockets.values()) {
+    const d = socket.data || {};
+    if (d.role !== 'student' || d.classId !== classId || d.studentId !== studentId) continue;
+    socket.emit('student:kicked', {});
+    leaveStudent(socket);
+  }
+}
+
+// 닉네임이 바뀌면 친구들 화면의 이름표도 바꾼다 (나갔다 들어온 것으로 다시 그린다)
+function renameInWorld(classId, student) {
+  const w = worlds.get(classId);
+  if (!w || !w.players.has(student.id)) return;
+  const player = playerOf(student, w.players.get(student.id));
+  w.players.set(student.id, player);
+  const others = io.to(`w:${classId}`).except(roomStudent(classId, student.id));
+  others.emit('p:leave', { id: student.id });
+  others.emit('p:join', player);
+}
+
 io.on('connection', (socket) => {
   safeOn(socket, 'join', ({ classId, role, studentId, teacherKey, secret, mode }) => {
     const cls = getClass(classId);
@@ -807,11 +654,13 @@ io.on('connection', (socket) => {
       return;
     }
     if (role !== 'student') return;
+    if (!has(cls.students, studentId)) return;
     const student = cls.students[studentId];
-    if (!student) return;
     if (student.secret && secret !== student.secret) return;
 
+    leaveStudent(socket); // 같은 소켓이 두 번 참가해도 접속 수가 부풀지 않게 한다
     socket.join(`c:${classId}`);
+    socket.join(roomStudent(classId, studentId));
     const isWorld = mode === 'world';
     socket.data = { ...socket.data, classId, role: 'student', studentId, world: isWorld };
     const countKey = `${classId}:${studentId}`;
@@ -819,24 +668,24 @@ io.on('connection', (socket) => {
     counts.t += 1;
     if (isWorld) counts.w += 1;
     sockCounts.set(countKey, counts);
-    student.online = true;
+    if (!student.online) {
+      student.online = true;
+      save();
+    }
     io.to(`t:${classId}`).emit('student:presence', { studentId, online: true });
-    save();
 
     // 3D 월드 페이지만 월드 룸/플레이어 목록에 참여한다 (클래식 페이지의 유령 아바타 방지)
     if (isWorld) {
       socket.join(`w:${classId}`);
       const world = getWorld(classId);
-      const already = world.players.has(studentId);
-      const inv = ensureInventory(student);
-      world.players.set(studentId, { id: studentId, name: student.name, avatar: student.avatar, hat: inv.hat, pet: inv.pet });
+      const before = world.players.get(studentId);
+      const player = playerOf(student, before);
+      world.players.set(studentId, player);
       socket.emit('world:state', {
         diffs: world.diffs,
         players: [...world.players.values()].filter((p) => p.id !== studentId),
       });
-      if (!already) {
-        socket.to(`w:${classId}`).emit('p:join', { id: studentId, name: student.name, avatar: student.avatar, hat: inv.hat, pet: inv.pet });
-      }
+      if (!before) socket.to(`w:${classId}`).emit('p:join', player);
     }
   });
 
@@ -844,9 +693,12 @@ io.on('connection', (socket) => {
   safeOn(socket, 'p:move', (pos) => {
     const { classId, role, studentId, world } = socket.data || {};
     if (role !== 'student' || !world) return;
+    const at = { x: Number(pos.x) || 0, y: Number(pos.y) || 0, z: Number(pos.z) || 0 };
+    // 마지막 자리를 기억해 늦게 들어온 친구도 가만히 서 있는 친구를 제자리에서 본다
+    const player = getWorld(classId).players.get(studentId);
+    if (player) Object.assign(player, at);
     socket.volatile.to(`w:${classId}`).emit('p:move', {
-      id: studentId,
-      x: Number(pos.x) || 0, y: Number(pos.y) || 0, z: Number(pos.z) || 0,
+      id: studentId, ...at,
       yaw: Number(pos.yaw) || 0, anim: pos.anim === 'walk' ? 'walk' : 'idle',
     });
   });
@@ -866,9 +718,7 @@ io.on('connection', (socket) => {
     const isDecor = DECOR_SET.has(type);
     let inv = null;
     if (isDecor) {
-      const cls = getClass(classId);
-      const student = cls && cls.students[studentId];
-      inv = student ? ensureInventory(student) : null;
+      inv = studentOf(classId, studentId)?.inventory;
       if (!inv || !(inv.decors[type] > 0)) {
         socket.emit('w:reject', { key });
         return;
@@ -904,14 +754,12 @@ io.on('connection', (socket) => {
   safeOn(socket, 'p:style', ({ hat, pet }) => {
     const { classId, role, studentId, world } = socket.data || {};
     if (role !== 'student' || !world) return;
-    const cls = getClass(classId);
-    const student = cls && cls.students[studentId];
-    if (!student) return;
-    const inv = ensureInventory(student);
+    const inv = studentOf(classId, studentId)?.inventory;
+    if (!inv) return;
     const h = hat == null ? null : String(hat);
     const p = pet == null ? null : String(pet);
-    if (h !== null && !(HAT_KEYS.has(h) && inv.cosmetics.includes(`hat:${h}`))) return;
-    if (p !== null && !(PET_KEYS.has(p) && inv.cosmetics.includes(`pet:${p}`))) return;
+    if (h !== null && !(COSMETIC_SET.has(`hat:${h}`) && inv.cosmetics.includes(`hat:${h}`))) return;
+    if (p !== null && !(COSMETIC_SET.has(`pet:${p}`) && inv.cosmetics.includes(`pet:${p}`))) return;
     inv.hat = h;
     inv.pet = p;
     save();
@@ -946,31 +794,7 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     try {
-      const { classId, role, studentId, world } = socket.data || {};
-      if (role !== 'student' || !classId) return;
-      const countKey = `${classId}:${studentId}`;
-      const counts = sockCounts.get(countKey) || { t: 1, w: world ? 1 : 0 };
-      counts.t = Math.max(0, counts.t - 1);
-      if (world) counts.w = Math.max(0, counts.w - 1);
-
-      // 마지막 "월드" 소켓이 끊기면 다른 플레이어 화면에서 아바타 제거
-      if (world && counts.w === 0) {
-        const w = worlds.get(classId);
-        if (w) w.players.delete(studentId);
-        socket.to(`w:${classId}`).emit('p:leave', { id: studentId });
-      }
-      // 마지막 소켓이 끊기면 오프라인 처리
-      if (counts.t === 0) {
-        sockCounts.delete(countKey);
-        const cls = getClass(classId);
-        if (cls && cls.students[studentId]) {
-          cls.students[studentId].online = false;
-          io.to(`t:${classId}`).emit('student:presence', { studentId, online: false });
-          save();
-        }
-      } else {
-        sockCounts.set(countKey, counts);
-      }
+      leaveStudent(socket);
     } catch (err) {
       console.error('[socket:disconnect]', err.message);
     }
@@ -978,6 +802,14 @@ io.on('connection', (socket) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`BlockQuest 서버 실행 중: http://localhost:${PORT}`);
-  console.log(`AI 퀴즈 엔진: ${process.env.ANTHROPIC_API_KEY ? 'Claude API (' + (process.env.ANTHROPIC_MODEL || 'claude-opus-4-8') + ')' : '규칙 기반 폴백 (ANTHROPIC_API_KEY 설정 시 Claude 사용)'}`);
+  console.log(`BlockQuest 서버 실행 중: http://localhost:${server.address().port}`);
+  console.log(`퀴즈 자동 생성: ${process.env.ANTHROPIC_API_KEY ? `Claude API (${MODEL})` : '자동 규칙 (ANTHROPIC_API_KEY를 넣으면 Claude 사용)'}`);
 });
+
+// 배포·재시작으로 꺼질 때 마지막 0.3초의 기록도 남긴다
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    flush();
+    process.exit(0);
+  });
+}

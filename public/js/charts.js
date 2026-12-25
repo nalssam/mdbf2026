@@ -1,135 +1,126 @@
-// 교사 인사이트용 경량 SVG 차트 (외부 라이브러리 없음)
-// 팔레트는 접근성 검증(색각 이상 대비 포함)을 거친 기본값을 사용한다.
+// 교사 화면용 가벼운 차트 (외부 라이브러리 없음)
+// 상태는 언제나 색 + 기호 + 글로 함께 보여준다. 글자는 14px 이상.
 (function () {
   const C = (window.BQCharts = {});
 
   const PAL = {
-    surface: '#fcfcfb',
-    inkPrimary: '#0b0b0b',
-    inkSecondary: '#52514e',
-    muted: '#898781',
-    grid: '#e1e0d9',
-    baseline: '#c3c2b7',
-    series1: '#2a78d6', // 파랑 (기본 계열색)
-    status: { good: '#0ca30c', warning: '#fab219', serious: '#ec835a', critical: '#d03b3b', none: '#e1e0d9' },
+    series1: '#2a78d6', // 기본 막대 색
+    status: { good: '#0ca30c', warning: '#fab219', serious: '#ec835a', none: '#c3c2b7' },
   };
   C.PAL = PAL;
-
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const pct = (v) => `${Math.round(v * 100)}%`;
+  C.pct = pct;
 
-  // ---------- 가로 막대 차트 (정답률 등 크기 비교) ----------
-  // items: [{label, value(0~1|null), display, title}]
-  C.hBar = function (el, { items, format }) {
-    format = format || ((v) => Math.round(v * 100) + '%');
-    const rowH = 30;
-    const labelW = 150;
-    const valueW = 52;
-    const w = Math.max(el.clientWidth || 560, 360);
-    const chartW = w - labelW - valueW - 8;
-    const h = items.length * rowH + 14;
-    let svg = `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" role="img" style="background:${PAL.surface};font-family:system-ui,sans-serif">`;
-    // 눈금선 25/50/75/100%
-    for (const g of [0.25, 0.5, 0.75, 1]) {
-      const x = labelW + chartW * g;
-      svg += `<line x1="${x}" y1="4" x2="${x}" y2="${h - 10}" stroke="${PAL.grid}" stroke-width="1"/>`;
-    }
-    items.forEach((it, i) => {
-      const y = i * rowH + 8;
-      const val = it.value == null ? 0 : Math.max(0, Math.min(1, it.value));
-      const bw = Math.max(chartW * val, it.value == null ? 0 : 2);
-      svg += `<text x="${labelW - 8}" y="${y + 15}" text-anchor="end" font-size="12" fill="${PAL.inkSecondary}">${esc(it.label)}</text>`;
-      svg += `<line x1="${labelW}" y1="${y}" x2="${labelW}" y2="${y + 22}" stroke="${PAL.baseline}" stroke-width="1"/>`;
-      if (it.value == null) {
-        svg += `<text x="${labelW + 6}" y="${y + 15}" font-size="11" fill="${PAL.muted}">응답 없음</text>`;
-      } else {
-        svg += `<rect x="${labelW}" y="${y + 3}" width="${bw}" height="16" rx="4" fill="${it.color || PAL.series1}"><title>${esc(it.title || it.label)}</title></rect>`;
-        svg += `<text x="${labelW + bw + 6}" y="${y + 15}" font-size="12" fill="${PAL.inkPrimary}">${esc(it.display || format(val))}</text>`;
-      }
-    });
-    svg += '</svg>';
-    el.innerHTML = svg;
+  // 풀이 상태 → 기호·설명 (실시간 표, 결과 표, 범례가 함께 쓴다)
+  C.CELLS = {
+    first: { sym: '○', label: '한 번에 정답' },
+    hint: { sym: '△', label: '힌트 보고 정답' },
+    fixed: { sym: '↺', label: '틀렸지만 복습으로 고침' },
+    wrong: { sym: '✕', label: '오답' },
+    trying: { sym: '…', label: '힌트 보고 다시 푸는 중' },
+    none: { sym: '·', label: '아직 안 풂' },
+  };
+  C.cellState = (a, trying) => (!a ? (trying ? 'trying' : 'none') : a.firstCorrect ? 'first' : a.repaired ? 'fixed' : a.correct ? 'hint' : 'wrong');
+
+  // ---------- 가로 막대 ----------
+  // items: [{label, value(0~1|null), sub}]. detail이 있으면 줄마다 버튼이 되고 아래에 자세한 내용을 편다.
+  C.bars = function (el, { items, detail }) {
+    if (!items.length) { el.innerHTML = '<div class="t-empty">자료가 없어요.</div>'; return; }
+    el.innerHTML = items.map((it, i) => {
+      const body = `
+        <span class="bar-label">${esc(it.label)}</span>
+        <span class="bar-track">${it.value == null ? '' : `<span class="bar-fill" style="width:${Math.max(1, Math.round(it.value * 100))}%"></span>`}</span>
+        <span class="bar-value">${it.value == null ? '응답 없음' : `${pct(it.value)}${C.low(it.value) ? ' <b title="60% 미만">!</b>' : ''}`}</span>
+        ${it.sub ? `<span class="bar-sub">${esc(it.sub)}</span>` : ''}`;
+      return detail
+        ? `<div class="bar-item"><button type="button" class="bar-row" data-i="${i}" aria-expanded="false">${body}</button><div class="bar-detail hidden"></div></div>`
+        : `<div class="bar-item"><div class="bar-row">${body}</div></div>`;
+    }).join('');
+    if (!detail) return;
+    el.querySelectorAll('button.bar-row').forEach((btn) => btn.addEventListener('click', () => {
+      const box = btn.nextElementSibling;
+      const open = box.classList.contains('hidden');
+      if (open && !box.innerHTML) box.innerHTML = detail(Number(btn.dataset.i));
+      box.classList.toggle('hidden', !open);
+      btn.setAttribute('aria-expanded', String(open));
+    }));
   };
 
-  // ---------- 도넛 차트 (구성 비율) ----------
+  // 한 문항에서 처음 고른 답의 분포
+  C.choices = function (q) {
+    const max = Math.max(1, ...q.choiceCounts);
+    return `<p class="q-text">${esc(q.prompt)}</p>
+      <ul class="choice-dist">${q.choices.map((c, i) => `
+        <li class="${i === q.answerIndex ? 'ok' : ''}">
+          <span class="cd-text">${i === q.answerIndex ? '<b>정답 ○</b> ' : ''}${q.choices.length === 2 ? '' : `${i + 1}. `}${esc(c)}</span>
+          <span class="cd-bar"><span style="width:${Math.round((q.choiceCounts[i] / max) * 100)}%"></span></span>
+          <span class="cd-n">${q.choiceCounts[i]}명</span>
+        </li>`).join('')}</ul>
+      ${q.explanation ? `<p><b>해설</b> ${esc(q.explanation)}</p>` : ''}
+      <p class="t-hint">처음 고른 답 기준 · 푼 학생 ${q.answered}명${q.avgTimeMs ? ` · 평균 ${Math.round(q.avgTimeMs / 1000)}초` : ''}${q.repaired ? ` · ${q.repaired}명은 복습으로 고쳤어요` : ''}</p>`;
+  };
+
+  // ---------- 도넛 ----------
   // slices: [{label, value, color, symbol}]
   C.donut = function (el, { slices, centerTop, centerBottom }) {
     const total = slices.reduce((t, s) => t + s.value, 0);
-    const size = 190, cx = size / 2, cy = size / 2, r = 72, thick = 30;
-    let svg = `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" style="font-family:system-ui,sans-serif">`;
-    if (total === 0) {
-      svg += `<circle cx="${cx}" cy="${cy}" r="${r - thick / 2}" fill="none" stroke="${PAL.grid}" stroke-width="${thick}"/>`;
-    } else {
-      let angle = -Math.PI / 2;
-      for (const s of slices) {
-        if (!s.value) continue;
-        const frac = s.value / total;
-        const a2 = angle + frac * Math.PI * 2;
-        const large = frac > 0.5 ? 1 : 0;
-        const rr = r - thick / 2;
-        const x1 = cx + rr * Math.cos(angle), y1 = cy + rr * Math.sin(angle);
-        const x2 = cx + rr * Math.cos(a2 - 0.0001), y2 = cy + rr * Math.sin(a2 - 0.0001);
-        if (frac >= 0.999) {
-          svg += `<circle cx="${cx}" cy="${cy}" r="${rr}" fill="none" stroke="${s.color}" stroke-width="${thick}"><title>${esc(s.label)}: ${s.value}명</title></circle>`;
-        } else {
-          svg += `<path d="M ${x1} ${y1} A ${rr} ${rr} 0 ${large} 1 ${x2} ${y2}" fill="none" stroke="${s.color}" stroke-width="${thick}" stroke-linecap="butt"><title>${esc(s.label)}: ${s.value}명</title></path>`;
-        }
-        // 조각 사이 2px 간격 (표면색 링)
-        svg += `<line x1="${cx}" y1="${cy}" x2="${cx + r * Math.cos(angle)}" y2="${cy + r * Math.sin(angle)}" stroke="${PAL.surface}" stroke-width="2"/>`;
-        angle = a2;
-      }
-    }
-    svg += `<text x="${cx}" y="${cy - 2}" text-anchor="middle" font-size="24" font-weight="700" fill="${PAL.inkPrimary}">${esc(centerTop || total)}</text>`;
-    svg += `<text x="${cx}" y="${cy + 18}" text-anchor="middle" font-size="11" fill="${PAL.inkSecondary}">${esc(centerBottom || '')}</text>`;
-    svg += '</svg>';
-
-    // 범례 (아이콘 + 라벨 + 값 — 색만으로 의미를 전달하지 않는다)
-    let legend = '<div style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:' + PAL.inkSecondary + '">';
-    for (const s of slices) {
-      legend += `<div style="display:flex;align-items:center;gap:8px">
-        <span style="width:12px;height:12px;background:${s.color};border-radius:3px;display:inline-block"></span>
-        <span>${esc(s.symbol || '')} ${esc(s.label)}</span>
-        <strong style="color:${PAL.inkPrimary}">${s.value}명</strong>
-      </div>`;
-    }
-    legend += '</div>';
-    el.innerHTML = `<div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">${svg}${legend}</div>`;
-  };
-
-  // ---------- 히트맵 (학생 × 문항 풀이 현황) ----------
-  // 상태는 색 + 기호(✓/✗/·)로 이중 표기해 색각 이상에도 안전하다.
-  C.heatmap = function (el, { rows, cols, cell }) {
-    const cellStyle = 'width:34px;height:30px;text-align:center;border:1px solid ' + PAL.grid + ';font-size:13px;';
-    let html = `<div style="overflow-x:auto"><table style="border-collapse:collapse;font-family:system-ui,sans-serif;background:${PAL.surface}">`;
-    html += `<thead><tr><th style="text-align:left;padding:4px 10px;font-size:12px;color:${PAL.inkSecondary};min-width:110px">학생</th>`;
-    cols.forEach((c) => {
-      html += `<th style="${cellStyle}color:${PAL.inkSecondary};font-weight:600">${esc(c)}</th>`;
-    });
-    html += `<th style="${cellStyle}color:${PAL.inkSecondary};font-weight:600;min-width:56px">점수</th></tr></thead><tbody>`;
-    rows.forEach((r, ri) => {
-      html += `<tr><td style="padding:4px 10px;font-size:13px;color:${PAL.inkPrimary};white-space:nowrap">${r.online ? '🟢' : '⚪'} ${esc(r.label)}</td>`;
-      cols.forEach((_, ci) => {
-        const info = cell(ri, ci) || { state: 'none' };
-        const map = {
-          correct: { bg: '#d9f2d9', fg: '#0a5d0a', sym: '✓' },
-          wrong: { bg: '#f9dcdc', fg: '#8f2222', sym: '✗' },
-          none: { bg: PAL.surface, fg: PAL.muted, sym: '·' },
-        };
-        const m = map[info.state] || map.none;
-        html += `<td style="${cellStyle}background:${m.bg};color:${m.fg};font-weight:700" title="${esc(info.title || '')}">${m.sym}</td>`;
-      });
-      html += `<td style="${cellStyle}font-weight:700;color:${PAL.inkPrimary}">${esc(r.score ?? '')}</td></tr>`;
-    });
-    html += '</tbody></table></div>';
-    html += `<div style="font-size:12px;color:${PAL.inkSecondary};margin-top:6px">✓ 정답 · ✗ 오답 · <span style="color:${PAL.muted}">·</span> 미응답</div>`;
-    el.innerHTML = html;
-  };
-
-  // ---------- 스탯 타일 ----------
-  C.statTile = function ({ label, value, sub }) {
-    return `<div style="background:${PAL.surface};border:1px solid ${PAL.grid};border-radius:10px;padding:14px 16px;min-width:130px;flex:1">
-      <div style="font-size:12px;color:${PAL.inkSecondary}">${esc(label)}</div>
-      <div style="font-size:28px;font-weight:700;color:${PAL.inkPrimary};margin-top:2px">${esc(value)}</div>
-      ${sub ? `<div style="font-size:12px;color:${PAL.muted};margin-top:2px">${esc(sub)}</div>` : ''}
+    const size = 190, c = size / 2, rr = 68, thick = 30, len = 2 * Math.PI * rr;
+    let at = 0;
+    const arcs = slices.filter((s) => s.value).map((s) => {
+      const part = (s.value / total) * len;
+      const gap = s.value === total ? 0 : 2; // 조각 사이 간격
+      const arc = `<circle cx="${c}" cy="${c}" r="${rr}" fill="none" stroke="${s.color}" stroke-width="${thick}" stroke-dasharray="${Math.max(1, part - gap)} ${len}" stroke-dashoffset="${-at}" transform="rotate(-90 ${c} ${c})"/>`;
+      at += part;
+      return arc;
+    }).join('');
+    el.innerHTML = `<div class="donut">
+      <svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="${esc(slices.map((s) => `${s.label} ${s.value}명`).join(', '))}">
+        ${arcs || `<circle cx="${c}" cy="${c}" r="${rr}" fill="none" stroke="#e1e0d9" stroke-width="${thick}"/>`}
+        <text x="${c}" y="${c}" text-anchor="middle" font-size="26" font-weight="700" fill="#0b0b0b">${esc(centerTop || total)}</text>
+        <text x="${c}" y="${c + 22}" text-anchor="middle" font-size="14" fill="#52514e">${esc(centerBottom || '')}</text>
+      </svg>
+      <ul>${slices.map((s) => `<li><span class="sw" style="background:${s.color}" aria-hidden="true">${esc(s.symbol)}</span> ${esc(s.label)} <b>${s.value}명</b></li>`).join('')}</ul>
     </div>`;
   };
+
+  // ---------- 학생 × 문항 표 ----------
+  // rows: [{label, online, score, cells:[상태]}], foot: [글]
+  C.matrix = function (el, { rows, cols, foot, onCol }) {
+    if (!rows.length) { el.innerHTML = '<div class="t-empty">아직 들어온 학생이 없어요.</div>'; return; }
+    el.innerHTML = `<div class="table-scroll" tabindex="0" role="region" aria-label="학생별 풀이 표"><table class="matrix">
+      <thead><tr><th scope="col" class="stick">학생</th>${cols.map((c, i) => `<th scope="col">${onCol ? `<button type="button" data-c="${i}" aria-label="${esc(c)}번 문제 보기">${esc(c)}</button>` : esc(c)}</th>`).join('')}<th scope="col">점수</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr><th scope="row" class="stick">${r.online == null ? '' : `<span class="dot ${r.online ? 'on' : ''}" title="${r.online ? '접속 중' : '나감'}"></span> `}${esc(r.label)}${r.online === false ? ' <small>(나감)</small>' : ''}</th>${
+        r.cells.map((s, i) => `<td class="c-${s}" title="${esc(`${r.label} · ${cols[i]}번 · ${C.CELLS[s].label}`)}"><span aria-label="${C.CELLS[s].label}" role="img">${C.CELLS[s].sym}</span></td>`).join('')}<td class="pts">${esc(r.score)}</td></tr>`).join('')}</tbody>
+      ${foot ? `<tfoot><tr><th scope="row" class="stick">우리 반 정답률</th>${foot.map((f) => `<td>${esc(f)}</td>`).join('')}<td></td></tr></tfoot>` : ''}
+    </table></div>
+    <ul class="legend">${Object.entries(C.CELLS).map(([k, v]) => `<li><span class="c-${k}" aria-hidden="true">${v.sym}</span> ${v.label}</li>`).join('')}</ul>`;
+    if (onCol) el.querySelectorAll('th button').forEach((b) => b.addEventListener('click', () => onCol(Number(b.dataset.c))));
+  };
+
+  // ---------- 학생 × 목표 표 ----------
+  // 답한 문항이 2개보다 적으면 판단하지 않는다
+  C.MIN_ANSWERS = 2;
+  // 화면에 보이는 반올림한 숫자와 표시가 어긋나지 않게 같은 값으로 가른다
+  C.low = (rate) => Math.round(rate * 100) < 60;
+  C.level = (o) => {
+    if (o.answered < C.MIN_ANSWERS || o.rate == null) return 'few';
+    const p = Math.round(o.rate * 100);
+    return p >= 80 ? 'good' : p >= 50 ? 'mid' : 'low';
+  };
+  C.LEVELS = { good: ['○', '잘 알아요 (80% 이상)'], mid: ['△', '조금 더 (50~79%)'], low: ['!', '도움 필요 (50% 미만)'], few: ['자료 부족', '답한 문항이 2개 미만'] };
+  C.objectiveTable = function (el, { students, objectives, plain }) {
+    if (!students.length) { el.innerHTML = '<div class="t-empty">아직 들어온 학생이 없어요.</div>'; return; }
+    el.innerHTML = `<div class="table-scroll" ${plain ? '' : 'tabindex="0" role="region" aria-label="학생별 학습목표 표"'}><table class="matrix objective">
+      <thead><tr><th scope="col" class="stick">학생</th>${objectives.map((o, i) => `<th scope="col" title="${esc(o)}">목표 ${i + 1}</th>`).join('')}</tr></thead>
+      <tbody>${students.map((s) => `<tr><th scope="row" class="stick">${esc(s.name)}</th>${s.objectives.map((o) => {
+        const lv = C.level(o);
+        return `<td class="l-${lv}" title="${lv === 'few' ? `답한 문항 ${o.answered}개` : pct(o.rate)}">${C.LEVELS[lv][0]}${lv === 'few' ? '' : ` <small>${pct(o.rate)}</small>`}</td>`;
+      }).join('')}</tr>`).join('')}</tbody></table></div>
+      ${plain ? '' : `<ul class="legend">${Object.values(C.LEVELS).slice(0, 3).map(([s, l]) => `<li><b>${s}</b> ${l}</li>`).join('')}<li>한 목표에서 2문항 이상 풀어야 표시돼요</li></ul>
+      <ol class="obj-list">${objectives.map((o) => `<li>${esc(o)}</li>`).join('')}</ol>`}`;
+  };
+
+  // ---------- 숫자 타일 ----------
+  C.statTile = ({ label, value, sub }) => `<div class="stat"><div class="stat-l">${esc(label)}</div><div class="stat-v">${esc(value)}</div>${sub ? `<div class="stat-s">${esc(sub)}</div>` : ''}</div>`;
 })();
