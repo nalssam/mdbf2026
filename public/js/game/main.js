@@ -1,105 +1,135 @@
-// BlockQuest 3D 월드 — 게임 로직 + 서버 연동 (엔진/컨트롤/퀴즈/멀티플레이 통합)
-// 부팅 순서: 로딩 오버레이 → 서버 상태 로드(mapKey/inventory 확보) → 엔진 생성 → 소켓 연결
+// BlockQuest 3D 월드 — 게임 진행 + 서버 연동 (엔진·컨트롤·퀴즈·멀티플레이를 잇는다)
+// 부팅 순서: 로딩 화면 → 서버 상태 로드(맵·인벤토리·퀴즈) → 엔진 생성 → 소켓 연결
+// 화면 요소(겹쳐 뜨는 창·토스트·타이머·목표 칩·첫 안내)는 hud.js, 채점 규칙은 bq-core.js가 맡는다.
 import { createEngine, BLOCK_TYPES, HAT_DEFS, PET_DEFS } from './engine.js';
 import { createControls } from './controls.js';
+import { $, ANSWER_GUARD_MS, answerKeyIndex, createOverlays, createToasts, createTimers, createNotice, createNetChip, createObjective, createHints } from './hud.js';
 
-const session = JSON.parse(localStorage.getItem('bq_student') || 'null');
+const readStore = (key, dflt) => { try { return JSON.parse(localStorage.getItem(key)) || dflt; } catch { return dflt; } };
+const writeStore = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* 저장 공간이 없어도 놀이는 계속된다 */ } };
+
+const session = readStore('bq_student', null);
 if (!session) location.href = './';
 
-const $ = (id) => document.getElementById(id);
 function hashStr(s) {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
   return h >>> 0;
 }
 const hexColor = (c) => '#' + (c >>> 0).toString(16).padStart(6, '0');
+const STATIC = Boolean(window.BQ_DEMO);
 
 // ---------- 상태 ----------
-let me = { points: 0, streak: 0 }; // 서버 응답 전에도 안전한 기본값
-let quiz = null;
-let lastQuiz = null;      // 종료 후 복습용으로 보관하는 마지막 퀴즈
-let practiceOnly = false; // 퀴즈 종료 후 복습만 가능한 상태
-let practiceOpen = false; // 현재 열린 퀴즈 오버레이가 복습 모드인지
-let myAnswers = {};
-let board = { rankings: [], classTotal: 0 };
+let me = { points: 0, battlePoints: 0, streak: 0 }; // 서버 응답 전에도 안전한 기본값
+let quiz = null;          // 지금 진행 중인 퀴즈
+let lastQuiz = null;      // 진행 중이거나 마지막으로 푼 퀴즈 (복습·결과용)
+let myAnswers = {};       // {번호: {choiceIndex, correct, tries, repaired, answerIndex, explanation…}}
+let myPending = {};       // {번호: {firstChoice, eliminated, hint}} 한 번 틀려 다시 고르는 중
+let launchId = null;      // 같은 시작 알림이 여러 번 와도 한 번만 반응한다
+let settings = { showRanking: false };
+let solo = false;
+let mapKey = 'classic';
+let board = { rankings: [], classTotal: 0, classCorrect: 0 };
 const inv = { blocks: 10, ammo: 25, bombs: 1, fireworks: 0 };
 let inventory = { coins: 0, decors: {}, cosmetics: [], hat: null, pet: null }; // 서버 저장 인벤토리
-let localCoins = 0;      // 세션 중 월드에서 주운 코인 (서버 미저장)
-let goldenUntil = 0;     // 황금 시간(코인 2배) 종료 시각
-let courseStartAt = 0;   // 타임어택 시작 시각 (0이면 진행 중 아님)
+let localCoins = 0;      // 월드에서 주운 코인 (이 기기에 저장)
+let goldenUntil = 0;     // 코인 2배가 끝나는 시각
+let courseStartAt = 0;   // 달리기 기록 시작 시각 (0이면 진행 중 아님)
 let selectedSlot = 0;
-let selectedDecor = null; // 핫바 장식 슬롯에서 선택된 블록 타입
-let openQuestion = null;  // 현재 열린 문항 인덱스
+let selectedDecor = null; // 장식 칸에서 고른 블록 종류
 let stateLoaded = false;
+let moveHeld = false;       // 지금 걷기 조작을 하고 있는지
 
 // ---------- 전투(좀비/총/방어력) ----------
 let gunLevel = 1;         // 총 단계 1~5
-let killCount = 0;        // 처치한 좀비 수 (세션)
-let coinsSpent = 0;       // 총 업그레이드로 쓴 코인 (표시값에서 차감)
-const GUN_COSTS = { 2: 20, 3: 45, 4: 80, 5: 140 }; // 다음 단계로 올리는 코인 비용
-const KILL_COINS = { 1: 10, 2: 7, 3: 5, 4: 3, 5: 2 }; // 처치 시 코인 (강한 좀비일수록 많이)
-const combatKey = () => 'bq_combat_' + (session.studentId || 'me');
+let killCount = 0;
+let coinsSpent = 0;       // 총 강화에 쓴 코인 (표시값에서 뺀다)
+let chests = { map: '', day: '', opened: [] }; // 오늘 이 맵에서 연 보물상자 — 새로고침해도 다시 차지 않는다
+let oldCombatRecord = false; // 주운 코인을 저장하지 않던 예전 기록인지
+const GUN_COSTS = { 2: 20, 3: 45, 4: 80, 5: 140 };
+const KILL_COINS = { 1: 10, 2: 7, 3: 5, 4: 3, 5: 2 }; // 강한 좀비일수록 많이
+const combatKey = () => 'bq_combat_' + ((session && session.studentId) || 'me');
+const count = (v, dflt) => (Number.isFinite(v) && v >= 0 ? Math.floor(v) : dflt);
 (function loadCombat() {
-  try {
-    const c = JSON.parse(localStorage.getItem(combatKey()) || 'null');
-    if (c) { gunLevel = Math.min(5, Math.max(1, c.gunLevel || 1)); killCount = c.killCount || 0; coinsSpent = c.coinsSpent || 0; }
-  } catch { /* 무시 */ }
+  const c = readStore(combatKey(), null);
+  if (!c) return;
+  gunLevel = Math.min(5, Math.max(1, count(c.gunLevel, 1)));
+  killCount = count(c.killCount, 0);
+  coinsSpent = count(c.coinsSpent, 0);
+  oldCombatRecord = c.localCoins === undefined;
+  localCoins = count(c.localCoins, 0);
+  if (c.chests && Array.isArray(c.chests.opened)) chests = c.chests;
+  for (const k of Object.keys(inv)) inv[k] = Math.min(9999, count(c.inv && c.inv[k], inv[k]));
 })();
+let persistT = null;
 function persistCombat() {
-  try { localStorage.setItem(combatKey(), JSON.stringify({ gunLevel, killCount, coinsSpent })); } catch { /* 무시 */ }
+  clearTimeout(persistT); persistT = null;
+  writeStore(combatKey(), { gunLevel, killCount, coinsSpent, localCoins, inv, chests });
 }
-// 코인 잔액 = 서버 저장 코인 + 세션 코인 − 업그레이드로 쓴 코인
+function persistSoon() { if (!persistT) persistT = setTimeout(persistCombat, 800); }
+addEventListener('pagehide', () => { if (stateLoaded) persistCombat(); });
+// 코인 = 서버 저장 코인 + 주운 코인 − 강화에 쓴 코인
 function coinBalance() { return Math.max(0, inventory.coins + localCoins - coinsSpent); }
-// 방어력 = 서버가 알려준 defense(문제·복습으로 상승), 없으면 정답 수로 근사 (최대 24)
-function currentArmor() {
-  const d = (me && typeof me.defense === 'number') ? me.defense : Math.floor(((me && me.correct) || 0) * 1.5);
-  return Math.min(24, d);
-}
+function currentArmor() { return Math.min(24, (me && me.defense) || 0); }
 
-// 부팅 완료 후 채워진다 — 참조하는 코드는 모두 boot 이후에만 호출되거나 null 가드가 있다
+// 부팅이 끝난 뒤 채워진다
 let engine = null;
 let controls = null;
 let socket = null;
 
-BQ.drawAvatar($('me-avatar'), session.avatar, 34);
-$('me-name').textContent = session.name;
-
-// ---------- 토스트 ----------
-let toastTimer = null;
-function toast(msg, ms = 2400) {
-  const el = $('toast');
-  el.textContent = msg;
-  el.style.display = 'block';
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.style.display = 'none'; }, ms);
-}
-
-// ---------- 오버레이 관리 ----------
-// 도움말/인트로/퀴즈/결과/가방이 겹칠 수 있으므로, 열려 있는 오버레이가 하나라도 있으면 조작을 잠근다
-const openOverlays = new Set();
+// ---------- 화면 요소 ----------
+const calm = () => BQ.settings.get().reduceMotion;
+const toast = createToasts($('toast'));
+const setTimer = createTimers($('hud-timers'));
+const notice = createNotice({ box: $('notice'), text: $('notice-text'), btns: $('notice-btns'), close: $('notice-close') });
+const setNetChip = createNetChip($('net-status'));
+const renderObjective = createObjective({ btn: $('objective'), arrow: $('obj-arrow'), main: $('obj-main'), sub: $('obj-sub') });
+const FULL_SAFE_MS = 2500; // 문제를 닫은 뒤 주변을 살필 시간
+let graceMs = 0;
+const overlays = createOverlays({
+  onChange(id, opened) {
+    if (!opened && id === 'quiz-overlay') graceMs = FULL_SAFE_MS; // 가방·메뉴를 여닫아 무적이 되지는 않게 퀴즈에만 준다
+    syncControlLock();
+  },
+});
+// 창이 하나라도 열려 있으면 조작을 잠그고 좀비가 물지 못하게 한다
 function syncControlLock() {
-  if (!controls || !engine) return; // 부팅 전 — 컨트롤이 아직 없다
-  const locked = openOverlays.size > 0;
+  if (!controls || !engine) return;
+  const locked = overlays.any();
   controls.setEnabled(!locked);
   if (locked) {
     engine.setMove(0, 0);
     engine.clearJump();
     engine.setJumpHeld(false);
+    engine.setSafe(true);
+  } else {
+    engine.setSafe(false, graceMs);
+    graceMs = 0;
   }
 }
-function showOverlay(id) {
-  openOverlays.add(id);
-  $(id).classList.remove('hidden');
-  syncControlLock();
+// 되묻기 창
+let askOk = null, askCancel = null;
+function ask({ title, text, ok, onOk, cancel = null, onCancel = null }) {
+  $('confirm-title').textContent = title;
+  $('confirm-text').textContent = text;
+  $('confirm-ok').textContent = ok || '';
+  $('confirm-ok').classList.toggle('hidden', !ok);
+  $('confirm-cancel').textContent = cancel || '';
+  $('confirm-cancel').classList.toggle('hidden', !cancel);
+  askOk = onOk || null;
+  askCancel = cancel ? (onCancel || (() => {})) : null;
+  overlays.show('confirm-overlay');
 }
-function hideOverlay(id) {
-  openOverlays.delete(id);
-  $(id).classList.add('hidden');
-  syncControlLock();
-}
+$('confirm-ok').addEventListener('click', () => { const f = askOk; overlays.hide('confirm-overlay'); if (f) f(); });
+function cancelAsk() { if (!askCancel) return; const f = askCancel; overlays.hide('confirm-overlay'); f(); }
+$('confirm-cancel').addEventListener('click', cancelAsk);
+overlays.define('confirm-overlay', { close: cancelAsk });
 
-// ---------- 장식 블록 / 코스메틱 정보 ----------
-const DECOR_TYPES = ['sand', 'snow', 'ice', 'glass', 'gold', 'tramp', 'fan', 'diamond', 'emerald', 'ruby', 'amethyst'];
+BQ.drawAvatar($('me-avatar'), session.avatar, 44);
+$('me-name').textContent = session.name;
+
+// ---------- 장식 블록 / 꾸미기 정보 ----------
+const DECOR_TYPES = BQCore.DECOR_TYPES;
 const DECOR_INFO = {
   sand: { emoji: '🏜️', label: '모래' },
   snow: { emoji: '⛄', label: '눈' },
@@ -118,181 +148,227 @@ function cosmeticLabel(type) {
   const [kind, key] = String(type || '').split(':');
   if (kind === 'hat' && HAT_DEFS[key]) return `🎩 ${HAT_DEFS[key].label}`;
   if (kind === 'pet' && PET_DEFS[key]) return `🐾 ${PET_DEFS[key].label}`;
-  return '🎁 코스메틱';
-}
-function normalizeInventory(raw) {
-  const base = { coins: 0, decors: {}, cosmetics: [], hat: null, pet: null };
-  const v = Object.assign(base, raw || {});
-  v.decors = v.decors || {};
-  v.cosmetics = v.cosmetics || [];
-  return v;
+  return '🎁 꾸미기';
 }
 function ownedDecorTypes() { return DECOR_TYPES.filter((t) => (inventory.decors[t] || 0) > 0); }
+function takeInventory(raw) {
+  if (raw) inventory = BQCore.ensureInventory({ inventory: raw });
+  if (selectedDecor && !(inventory.decors[selectedDecor] > 0)) selectedDecor = ownedDecorTypes()[0] || null;
+}
 
-// ---------- 핫바 / 도구 (6슬롯) ----------
+// ---------- 핫바 / 도구 (6칸) ----------
 const SLOTS = [
   { id: 'pickaxe', icon: '⛏️', name: '곡괭이', count: null },
   { id: 'block', icon: '🧱', name: '블록', count: () => inv.blocks },
-  { id: 'decor', icon: '🎨', name: '장식', count: () => (selectedDecor ? inventory.decors[selectedDecor] || 0 : 0) },
-  { id: 'gun', icon: '🔫', name: '블래스터', count: () => inv.ammo },
+  { id: 'decor', icon: '🎨', name: '장식 블록', count: () => (selectedDecor ? inventory.decors[selectedDecor] || 0 : 0) },
+  { id: 'gun', icon: '🔫', name: '불꽃총', count: () => inv.ammo },
   { id: 'bomb', icon: '💣', name: '폭탄', count: () => inv.bombs },
   { id: 'firework', icon: '🎆', name: '폭죽', count: () => inv.fireworks },
 ];
+const slotEls = SLOTS.map((s, i) => {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = 'slot';
+  el.title = `${s.name} (${i + 1})`;
+  el.innerHTML = '<span class="ic"></span><span class="cnt"></span>';
+  el.addEventListener('pointerdown', (e) => { e.preventDefault(); selectSlot(i); });
+  el.addEventListener('click', (e) => { if (e.detail === 0) selectSlot(i); });
+  $('hotbar').appendChild(el);
+  return el;
+});
 function renderHotbar() {
-  const bar = $('hotbar');
-  bar.innerHTML = '';
   SLOTS.forEach((s, i) => {
-    const el = document.createElement('div');
-    el.className = 'slot' + (i === selectedSlot ? ' sel' : '');
-    let cnt = '';
-    if (s.id === 'decor') {
-      // 장식 슬롯: 선택된 타입의 이모지 + 보유 수 (다시 탭하면 타입 순환)
-      cnt = `<div class="cnt">${selectedDecor ? DECOR_INFO[selectedDecor].emoji : ''}${s.count()}</div>`;
-    } else if (s.count) {
-      cnt = `<div class="cnt">${s.count()}</div>`;
-    }
-    el.innerHTML = `<div>${s.icon}</div>` + cnt;
-    el.title = s.name;
-    el.addEventListener('pointerdown', (e) => { e.preventDefault(); selectSlot(i); });
-    bar.appendChild(el);
+    const el = slotEls[i];
+    const n = s.count ? s.count() : null;
+    el.classList.toggle('sel', i === selectedSlot);
+    el.setAttribute('aria-pressed', String(i === selectedSlot));
+    el.setAttribute('aria-label', s.name + (n === null ? '' : ` ${n}개`));
+    // 장식 칸은 고른 블록의 그림을 보여준다 (다시 누르면 종류가 바뀐다)
+    el.firstChild.textContent = s.id === 'decor' && selectedDecor ? DECOR_INFO[selectedDecor].emoji : s.icon;
+    el.lastChild.textContent = n === null ? '' : n > 999 ? '999+' : n;
   });
   $('btn-act').textContent = SLOTS[selectedSlot].icon;
+  $('btn-act').setAttribute('aria-label', `${SLOTS[selectedSlot].name} 쓰기`);
   $('crosshair').style.display = SLOTS[selectedSlot].id === 'gun' ? 'block' : 'none';
 }
 function cycleDecor() {
   const owned = ownedDecorTypes();
-  if (!owned.length) { toast('🎨 아직 장식 블록이 없어요 — 복습 보상으로 모아보세요!', 1600); return; }
-  const i = owned.indexOf(selectedDecor);
-  selectedDecor = owned[(i + 1) % owned.length];
+  if (!owned.length) { toast('🎨 아직 장식 블록이 없어요. 복습하면 모을 수 있어요', 1800, { key: 'tool' }); return; }
+  selectedDecor = owned[(owned.indexOf(selectedDecor) + 1) % owned.length];
   renderHotbar();
   BQ.sound('click');
-  toast(`🎨 ${DECOR_INFO[selectedDecor].emoji} ${DECOR_INFO[selectedDecor].label} 블록 선택`, 900);
+  toast(`${DECOR_INFO[selectedDecor].emoji} ${DECOR_INFO[selectedDecor].label} 블록`, 900, { key: 'tool' });
 }
 function selectSlot(i) {
   if (SLOTS[i].id === 'decor') {
-    // 이미 선택된 장식 슬롯을 다시 탭하면 보유 타입 순환
     if (selectedSlot === i) { cycleDecor(); return; }
     if (!selectedDecor || !(inventory.decors[selectedDecor] > 0)) selectedDecor = ownedDecorTypes()[0] || null;
   }
   selectedSlot = i;
+  if (engine) engine.setAimMode(SLOTS[i].id === 'gun');
   renderHotbar();
   BQ.sound('click');
-  toast(`${SLOTS[i].icon} ${SLOTS[i].name} 선택`, 900);
+  toast(`${SLOTS[i].icon} ${SLOTS[i].name}`, 900, { key: 'tool' });
 }
 renderHotbar();
 
-// ---------- 코인 HUD ----------
-// 표시값 = 서버 저장 코인(복습 보상) + 세션 중 월드에서 주운 코인 − 업그레이드 소모
-function renderCoins() {
-  $('coin-count').textContent = '⭐' + BQ.fmt(coinBalance());
+// ---------- 상태 띠 (레벨·점수·코인·체력·사냥 점수) ----------
+let shownLevel = 0;
+function storageFull() {
+  toast('💾 이 기기에 저장할 자리가 없어요. 오늘은 이 창을 닫지 말고 선생님께 말해 주세요.', 8000, { key: 'storage', quest: true });
+}
+function renderClassName({ className, teacherName }) {
+  const teacher = teacherName && (/(선생님|쌤)$/.test(teacherName) ? teacherName : `${teacherName} 선생님`);
+  $('me-class').textContent = [className, teacher].filter(Boolean).join(' · ');
+}
+function renderTop() {
+  const lv = BQ.level(me.points);
+  $('me-level').textContent = 'Lv.' + lv;
+  $('me-points').textContent = BQ.fmt(me.points);
+  $('battle-count').textContent = '⚔️' + BQ.fmt(me.battlePoints);
+  if (shownLevel && lv > shownLevel) {
+    toast(`🎉 레벨 ${lv}이 됐어요!`, 2600, { key: 'level', quest: true });
+    BQ.sound('levelup');
+  }
+  shownLevel = lv;
+}
+function renderCoins() { $('coin-count').textContent = '⭐' + BQ.fmt(coinBalance()); }
+function renderCombat() {
+  if (!engine) return;
+  const hp = Math.max(0, Math.ceil(engine.getPlayerHp())), max = engine.getMaxHp();
+  $('hp-fill').style.width = Math.min(100, (hp / max) * 100) + '%';
+  const label = `❤ ${hp}`;
+  if ($('hp-text').textContent !== label) {
+    $('hp-text').textContent = label;
+    $('hp-bar').setAttribute('aria-label', `체력 ${max} 중 ${hp}`);
+  }
+}
+// 점수는 쌓이기만 한다. 응답이 뒤바뀌어 도착해도 화면 점수가 줄지 않는다.
+function takeStudent(data) {
+  if (typeof data.totalPoints === 'number') me.points = Math.max(me.points || 0, data.totalPoints);
+  if (typeof data.battlePoints === 'number') me.battlePoints = Math.max(me.battlePoints || 0, data.battlePoints);
+  if (typeof data.streak === 'number') me.streak = data.streak;
+  if (typeof data.defense === 'number') me.defense = data.defense;
+  if (data.inventory) takeInventory(data.inventory);
+  engine.setArmor(currentArmor());
+  renderTop(); renderCoins(); renderHotbar(); renderCombat();
 }
 
-// ---------- 전투 HUD (체력/방어력/총 단계) ----------
-function renderCombat() {
-  if (engine) {
-    const hp = engine.getPlayerHp(), max = engine.getMaxHp();
-    const pct = Math.max(0, Math.min(100, Math.round((hp / max) * 100)));
-    const fill = $('hp-fill'); if (fill) fill.style.width = pct + '%';
-    const txt = $('hp-text'); if (txt) txt.textContent = Math.ceil(hp) + '/' + max;
-    const ab = $('armor-badge'); if (ab) ab.textContent = '🛡' + engine.getArmor();
-  }
-  const btn = $('btn-gun-up');
-  if (btn) btn.textContent = gunLevel >= 5 ? '🔫 MAX' : `🔫 Lv.${gunLevel} ⬆⭐${GUN_COSTS[gunLevel + 1]}`;
+// ---------- 총 강화 ----------
+function renderGunBtn() {
+  $('btn-gun-up').textContent = gunLevel >= 5 ? '🔫 총 5단계 (최고)' : `🔫 총 ${gunLevel}단계 → ⭐${GUN_COSTS[gunLevel + 1]}`;
 }
 function upgradeGun() {
-  if (gunLevel >= 5) { toast('🔫 이미 최고 단계예요! (5단계)', 1600); return; }
+  if (gunLevel >= 5) { setMenuMsg('🔫 벌써 가장 센 총이에요!'); return; }
   const cost = GUN_COSTS[gunLevel + 1];
-  if (coinBalance() < cost) { toast(`⭐ 코인이 부족해요 (${cost} 필요) — 좀비를 잡거나 복습해서 코인을 모으세요!`, 2800); return; }
+  if (coinBalance() < cost) { setMenuMsg(`⭐ 코인이 ${cost - coinBalance()}개 더 필요해요. 문제를 풀면 모을 수 있어요`); return; }
   coinsSpent += cost;
   gunLevel += 1;
-  if (engine) engine.setGunLevel(gunLevel);
+  engine.setGunLevel(gunLevel);
   persistCombat();
-  renderCoins(); renderCombat();
+  renderCoins(); renderGunBtn();
   BQ.sound('levelup');
-  toast(`🔫 총 업그레이드 성공! ${gunLevel}단계 — 위력이 세졌어요!`, 2400);
+  setMenuMsg(`🔫 총이 ${gunLevel}단계가 됐어요!`);
 }
-// 좀비 처치 포인트 — 서버(또는 정적 심)에 반영해 랭킹에 오르게 한다
-async function awardKill(level) {
+
+// 응답이 12초 안에 오지 않으면 끊긴 것으로 본다 (클래식 화면과 같다)
+async function request(path, options) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 12000);
   try {
-    const res = await fetch('api/kill', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ classId: session.classId, studentId: session.studentId, secret: session.secret, level }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && typeof data.totalPoints === 'number' && me) { me.points = data.totalPoints; renderTop(); }
-  } catch { /* 오프라인 — 로컬 연출만, 점수는 다음 동기화 때 반영 */ }
+    const res = await fetch(path, { ...options, signal: ctl.signal });
+    const data = await res.json().catch((err) => { if (ctl.signal.aborted) throw err; return {}; });
+    return { res, data };
+  } finally { clearTimeout(t); }
 }
-// 피격 시 화면 빨간 플래시
-let dmgFlashEl = null;
-function flashDamage() {
-  if (!dmgFlashEl) {
-    dmgFlashEl = document.createElement('div');
-    dmgFlashEl.style.cssText = 'position:fixed;inset:0;background:radial-gradient(transparent 40%,rgba(200,0,0,0.45));pointer-events:none;z-index:55;opacity:0;transition:opacity .12s';
-    document.body.appendChild(dmgFlashEl);
+const api = async (path, body) => {
+  const { res, data } = await request(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ classId: session.classId, studentId: session.studentId, secret: session.secret, ...body }),
+  });
+  if (!res.ok) throw Object.assign(new Error(data.error || '잠시 뒤 다시 눌러 주세요.'), { status: res.status });
+  return data;
+};
+// 좀비 처치 — 사냥 점수만 오른다 (배움 점수와 따로 센다)
+async function awardKill(level, points) {
+  try {
+    const data = await api('api/kill', { level });
+    if (data.points > 0) BQ.floatText(innerWidth / 2 - 40, innerHeight / 3, `⚔️+${data.points}`, '#ffcf3f');
+    takeStudent({ battlePoints: data.battlePoints });
+  } catch {
+    // 서버에 닿지 않으면 화면 연출만 한다
+    BQ.floatText(innerWidth / 2 - 40, innerHeight / 3, `⚔️+${points}`, '#ffcf3f');
   }
-  dmgFlashEl.style.opacity = '1';
-  setTimeout(() => { if (dmgFlashEl) dmgFlashEl.style.opacity = '0'; }, 130);
+}
+let hurtT = null;
+function flashDamage() {
+  $('hurt').classList.add('on');
+  clearTimeout(hurtT);
+  hurtT = setTimeout(() => $('hurt').classList.remove('on'), calm() ? 500 : 130);
 }
 
 function grantLoot() {
   const roll = Math.random();
-  if (roll < 0.3) { inv.blocks += 4; toast('🧱 블록 +4 획득!'); }
-  else if (roll < 0.55) { inv.ammo += 6; toast('🔫 탄약 +6 획득!'); }
-  else if (roll < 0.8) { inv.bombs += 1; toast('💣 폭탄 +1 획득!'); }
-  else { engine.setSpeedBoost(10000); toast('👢 스피드 부스트! (10초)'); }
+  if (roll < 0.3) { inv.blocks += 4; toast('🧱 블록 +4', 1600, { key: 'loot' }); }
+  else if (roll < 0.55) { inv.ammo += 6; toast('🔫 탄약 +6', 1600, { key: 'loot' }); }
+  else if (roll < 0.8) { inv.bombs += 1; toast('💣 폭탄 +1', 1600, { key: 'loot' }); }
+  else { engine.setSpeedBoost(10000); toast('👢 10초 동안 빨라져요!', 1800, { key: 'loot' }); }
   renderHotbar();
+  persistSoon();
 }
 
 // 폭발로 부서진 칸을 알린다 — 연쇄 폭발은 칸 수가 많으므로 200칸씩 나눠 보낸다(서버의 1회 한도와 같다).
 // 두 번째 묶음부터는 more 표시를 붙여, 받는 쪽이 폭발 연출을 한 번만 하게 한다.
 const BOMB_CHUNK = 200;
+// 정적 사이트의 소켓은 끊긴 동안의 변화를 모아 두었다가 보내고 꾸미기도 직접 저장하므로 늘 넘겨준다
+function emitWorld(evt, msg) { if (STATIC || socket.connected) socket.emit(evt, msg); }
 function emitBomb(pos, destroyed) {
-  if (!socket.connected || !destroyed.length) return;
+  if (!destroyed.length) return;
   const keys = destroyed.map((d) => d.key);
   for (let i = 0; i < keys.length; i += BOMB_CHUNK) {
     const msg = { x: pos.x, y: pos.y, z: pos.z, keys: keys.slice(i, i + BOMB_CHUNK) };
     if (i > 0) msg.more = true;
-    socket.emit('w:bomb', msg);
+    emitWorld('w:bomb', msg);
   }
 }
 
 function doBreak(hit) {
   if (!hit || hit.kind !== 'block') return;
   if (!BLOCK_TYPES[hit.type] || !BLOCK_TYPES[hit.type].breakable) {
-    toast(hit.type === 'bedrock' ? '🪨 기반암은 캘 수 없어요 — 세계의 바닥이에요' : '이 블록은 부술 수 없어요', 1400);
+    toast(hit.type === 'bedrock' ? '🪨 여기가 세상의 맨 아래예요. 더는 캘 수 없어요' : '이 블록은 부술 수 없어요', 1400, { key: 'tool' });
     return;
   }
   const type = engine.removeBlock(hit.key);
   if (!type) return;
   BQ.sound('break');
-  if (socket.connected) socket.emit('w:break', { key: hit.key });
+  emitWorld('w:break', { key: hit.key });
   if (type === 'tnt') {
-    // TNT를 곡괭이로 부수면 즉시 폭발 (인접 파괴 + 연쇄) — 폭탄과 동일하게 동기화
+    // TNT를 곡괭이로 부수면 바로 폭발 (인접 파괴 + 연쇄) — 폭탄과 똑같이 동기화
     const [bx, by, bz] = engine.parseKey(hit.key);
     const center = new engine.THREE.Vector3(bx, by, bz);
     const destroyed = engine.explodeAt(center, { radius: 4.6 });
     emitBomb(center, destroyed);
     destroyed.filter((d) => d.type === 'crate').slice(0, 2).forEach(() => grantLoot());
-    toast('💥 TNT 폭발!', 1200);
+    toast('💥 TNT가 터졌어요!', 1200, { key: 'tool' });
     return;
   }
   if (type === 'crate') grantLoot();
-  else { inv.blocks += 1; renderHotbar(); } // 캔 블록은 가방에 들어온다 — 캐고, 모으고, 쌓기
+  else { inv.blocks += 1; renderHotbar(); persistSoon(); } // 캔 블록은 가방에 들어온다 — 캐고, 모으고, 쌓기
 }
 
 function doPlace(hit) {
-  // 설치할 타입 결정: 블록 슬롯 = 판자(무제한 로컬 재고), 장식 슬롯 = 선택된 장식(서버 인벤토리 차감)
+  // 블록 칸 = 판자(이 기기 재고), 장식 칸 = 고른 장식(서버 인벤토리)
   const slot = SLOTS[selectedSlot].id;
   let type = 'plank';
   if (slot === 'decor') {
     if (!selectedDecor || (inventory.decors[selectedDecor] || 0) <= 0) {
-      toast('🎨 장식 블록이 없어요! 복습 보상으로 모아보세요', 1600);
+      toast('🎨 장식 블록이 없어요. 복습하면 모을 수 있어요', 1800, { key: 'tool' });
       return;
     }
     type = selectedDecor;
   } else if (inv.blocks <= 0) {
-    toast('블록이 없어요! 상자를 부수거나 💎을 찾아보세요', 1600);
+    toast('🧱 블록이 없어요. ⛏️로 땅을 캐면 모여요', 1800, { key: 'tool' });
     return;
   }
   let x, y, z;
@@ -300,15 +376,15 @@ function doPlace(hit) {
     const [fx, fy, fz] = hit.face;
     x = hit.pos.x + fx; y = hit.pos.y + fy; z = hit.pos.z + fz;
   } else {
-    // 정면 설치: 탭 지점이 없으면(허공 탭·액션 버튼) 캐릭터 정면의 빈 칸에 설치한다
+    // 허공을 눌렀거나 버튼으로 놓을 때는 캐릭터 앞의 빈 칸에 놓는다
     const fc = engine.frontCell();
-    if (!fc) { toast('설치할 곳이 없어요', 1000); return; }
+    if (!fc) { toast('놓을 곳이 없어요', 1000, { key: 'tool' }); return; }
     x = fc.x; y = fc.y; z = fc.z;
   }
-  // 플레이어와 겹치는 위치에는 설치 불가
+  // 플레이어와 겹치는 자리에는 놓을 수 없다
   const p = engine.player.pos;
   if (Math.abs(x - p.x) < 0.85 && Math.abs(z - p.z) < 0.85 && y > p.y - 1 && y < p.y + 2.3) {
-    toast('너무 가까워요!', 1000);
+    toast('너무 가까워요!', 1000, { key: 'tool' });
     return;
   }
   const key = engine.keyOf(x, y, z);
@@ -316,32 +392,37 @@ function doPlace(hit) {
     if (slot === 'decor') inventory.decors[type] = (inventory.decors[type] || 0) - 1;
     else inv.blocks -= 1;
     renderHotbar();
-    if (socket.connected) socket.emit('w:place', { key, type });
+    persistSoon();
+    emitWorld('w:place', { key, type });
   }
 }
 
-function doShoot() {
-  if (inv.ammo <= 0) { toast('탄약이 없어요! 🔫 아이템이나 상자를 찾아보세요', 1600); return; }
+// 화면을 눌러 쏘면 그 자리로, 버튼·F 키로 쏘면 십자선(자동 조준 보조)으로 날아간다
+function doShoot(x, y) {
+  if (inv.ammo <= 0) { toast('🔫 탄약을 채우는 중이에요. 문제를 풀면 바로 받아요', 1800, { key: 'tool' }); return; }
   inv.ammo -= 1;
   renderHotbar();
-  const { origin, dir } = engine.shoot();
+  persistSoon();
+  const { origin, dir } = engine.shoot(x, y);
   if (socket.connected) {
     socket.emit('p:shoot', { x: origin.x, y: origin.y, z: origin.z, dx: dir.x, dy: dir.y, dz: dir.z });
   }
 }
 
 function doBomb() {
-  if (inv.bombs <= 0) { toast('폭탄이 없어요! 💣 아이템이나 상자를 찾아보세요', 1600); return; }
+  if (inv.bombs <= 0) { toast('💣 폭탄이 없어요. 상자에서 찾아봐요', 1600, { key: 'tool' }); return; }
   inv.bombs -= 1;
   renderHotbar();
+  persistSoon();
   engine.dropBomb(engine.player.pos);
-  toast('💣 2초 후 폭발!', 1500);
+  toast('💣 2초 뒤에 터져요! 물러나요', 1500, { key: 'tool' });
 }
 
 function doFirework() {
-  if (inv.fireworks <= 0) { toast('폭죽이 없어요! 🎆 보물상자나 복습 보상을 찾아보세요', 1600); return; }
+  if (inv.fireworks <= 0) { toast('🎆 폭죽이 없어요. 보물상자에서 찾아봐요', 1600, { key: 'tool' }); return; }
   inv.fireworks -= 1;
   renderHotbar();
+  persistSoon();
   engine.launchFirework();
   BQ.sound('firework');
 }
@@ -352,436 +433,920 @@ function useToolAt(x, y) {
   const slot = SLOTS[selectedSlot].id;
   if (slot === 'pickaxe') doBreak(hit);
   else if (slot === 'block' || slot === 'decor') doPlace(hit);
-  else if (slot === 'gun') doShoot();
+  else if (slot === 'gun') doShoot(x, y);
   else if (slot === 'bomb') doBomb();
   else if (slot === 'firework') doFirework();
 }
 
-// ---------- HUD ----------
-function renderTop() {
-  if (!me) return;
-  $('me-points').textContent = BQ.fmt(me.points);
-  $('streak').textContent = '🔥' + (me.streak || 0);
+// ---------- 퀴즈 상태 ----------
+const understood = (a) => Boolean(a && (a.correct || a.repaired));
+const answeredCount = () => Object.keys(myAnswers).length;
+const allAnswered = () => Boolean(quiz && answeredCount() >= quiz.questions.length);
+const canReview = () => Boolean(lastQuiz && answeredCount() > 0);
+function stateOf(i) {
+  const a = myAnswers[i];
+  if (a) return a.correct ? 'correct' : a.repaired ? 'fixed' : 'wrong';
+  if (!quiz) return 'hidden'; // 끝난 퀴즈의 안 푼 문제는 복습할 수 없으므로 감춘다
+  return myPending[i] ? 'trying' : 'pending';
 }
-function renderHearts() {
-  const el = $('hud-hearts');
-  if (!quiz) { el.innerHTML = ''; return; }
-  el.innerHTML = quiz.questions.map((_, i) => {
-    const a = myAnswers[i];
-    return `<div class="h ${a ? (a.correct ? 'ok' : 'bad') : 'pending'}"></div>`;
-  }).join('');
+let blocksDrawn = '';
+function drawQuizBlocks() {
+  const q = quiz || lastQuiz;
+  const states = q ? q.questions.map((_, i) => stateOf(i)) : [];
+  const sig = (q ? q.id : 'none') + ':' + states.join();
+  if (sig === blocksDrawn) return; // 같은 상태를 다시 받아도 블록을 새로 만들지 않는다
+  blocksDrawn = sig;
+  if (q) engine.setQuizBlocks(q.id, states.length, states);
+  else engine.setQuizBlocks('none', 0, []);
+}
+function updateBlock(i) {
+  engine.updateQuizBlockState(i, stateOf(i));
+  const q = quiz || lastQuiz;
+  blocksDrawn = q.id + ':' + q.questions.map((_, k) => stateOf(k)).join();
+}
+function adoptQuiz(q, answers, pending) {
+  quiz = q;
+  lastQuiz = q;
+  myAnswers = answers || {};
+  myPending = pending || {};
+  drawQuizBlocks();
+}
+function adoptReview(q, answers) {
+  quiz = null;
+  lastQuiz = q;
+  myAnswers = answers || {};
+  myPending = {};
+  drawQuizBlocks();
+}
+// 퀴즈 종료 — 푼 문제는 남겨 복습할 수 있게 한다
+let resultAfterClose = false;
+let settled = Promise.resolve(); // 끝난 퀴즈의 마지막 기록을 받는 일
+const showFinalResult = () => settled.then(() => { if (!quiz) showResult(); });
+function endQuiz() {
+  if (!quiz) return;
+  // 한 번 틀리고 다시 고르던 문제는 푼 문제로 정리된다 — 그 기록을 받은 뒤에 결과를 보여준다
+  const retrying = Object.keys(myPending).length > 0;
+  quiz = null;
+  if (retrying) settled = resync();
+  drawQuizBlocks();
+  if (overlays.isOpen('intro-overlay')) overlays.hide('intro-overlay');
+  if (openQ) {
+    // 해설을 읽거나 복습하는 중이면 다 읽고 닫은 뒤에 결과를 보여준다
+    if (openQ.practice || openQ.done) { resultAfterClose = true; return; }
+    if (myPending[openQ.index]) { showAnswerAtEnd(openQ); return; }
+    closeQuizOverlay({ silent: true });
+    toast('선생님이 퀴즈를 마쳤어요', 2600, { key: 'quiz', quest: true });
+  }
+  showFinalResult();
+}
+// 힌트를 읽던 중에 퀴즈가 끝나면 화면을 닫지 않고 정답과 해설을 보여 준다. 다 읽으면 결과로 간다.
+async function showAnswerAtEnd(o) {
+  resultAfterClose = true;
+  lockChoices(true);
+  showQuizNote('🏁 퀴즈가 끝났어요. 정답을 가져오는 중이에요…');
+  await settled;
+  if (!stillOpen(o) || o.done) return;
+  if (myAnswers[o.index]) showRecorded(o, '🏁 퀴즈가 끝났어요. 정답을 같이 볼까요?', '결과 보기 🏁');
+  else closeQuizOverlay();
 }
 
-// ---------- 퀴즈 ----------
-function quizStates() {
-  if (!quiz) return [];
-  return quiz.questions.map((_, i) => {
-    const a = myAnswers[i];
-    return a ? (a.correct ? 'correct' : 'wrong') : 'pending';
-  });
-}
-function adoptQuiz(q, answers) {
-  quiz = q;
-  myAnswers = answers || {};
-  if (q) { lastQuiz = q; practiceOnly = false; }
-  renderHearts();
-  if (quiz) engine.setQuizBlocks(quiz.id, quiz.questions.length, quizStates());
-  else engine.setQuizBlocks('none', 0);
-}
-// 퀴즈 종료 — 블록·답안은 남겨 복습(practice) 모드로 전환한다 (새 퀴즈 시작 시 교체)
-function retireQuiz() {
-  lastQuiz = quiz || lastQuiz;
-  quiz = null;
-  practiceOnly = true;
-  renderHearts();
-}
-function answeredCount() { return Object.keys(myAnswers).length; }
+// ---------- 퀴즈 화면 ----------
+// openQ = {quiz, index, practice, done, back, shownAt, gone, hint}
+// back이면 닫은 뒤 결과 화면으로 돌아간다. gone·hint는 복습에서 한 번 틀렸을 때의 지운 보기와 도움말
+let openQ = null;
+let sending = false;
+const firstShownAt = {}; // 처음 연 시각. 닫았다 다시 열어도 읽은 시간이 이어진다 (교사 통계용)
+const isOX = (q) => q.choices.length === 2 && q.choices[0] === 'O' && q.choices[1] === 'X';
+const choiceKeys = (q) => (isOX(q) ? ['O', 'X'] : ['1', '2', '3', '4']);
+const choiceText = (q, i) => (isOX(q) ? (i === 0 ? '맞아요' : '아니에요') : q.choices[i]);
+const choiceName = (q, i) => (isOX(q) ? q.choices[i] : `"${q.choices[i]}"`);
+const objectiveOf = (qz, i) => (qz.objectives || [])[qz.questions[i].objectiveIndex || 0] || '';
 
 function tryOpenQuiz(index) {
-  const q = quiz || (practiceOnly ? lastQuiz : null);
-  if (!q) return;
-  const a = myAnswers[index];
-  if (a) { openQuizOverlay(index, { practice: true }); return; } // 이미 푼 문제 → 복습 모드
-  if (!quiz) { toast('종료된 퀴즈예요 — 이미 푼 문제만 복습할 수 있어요', 1600); return; }
+  if (!lastQuiz || !lastQuiz.questions[index]) return;
+  if (myAnswers[index]) { openQuizOverlay(index, { practice: true }); return; } // 이미 푼 문제 → 복습
+  if (!quiz) { toast('이 퀴즈는 끝났어요. 푼 문제는 복습할 수 있어요', 2000); return; }
   openQuizOverlay(index);
 }
-
-let questionShownAt = 0;
-function openQuizOverlay(index, { practice } = {}) {
-  const q = quiz || lastQuiz;
-  if (!q) return;
-  practiceOpen = !!practice;
-  openQuestion = index;
-  showOverlay('quiz-overlay');
-  const qq = q.questions[index];
+function openQuizOverlay(index, { practice = false, back = false } = {}) {
+  openQ = { quiz: lastQuiz, index, practice, done: false, back, shownAt: Date.now(), gone: null, hint: '' };
+  hints.did('quiz');
+  if (!practice) {
+    const k = lastQuiz.id + ':' + index;
+    if (!firstShownAt[k]) firstShownAt[k] = Date.now();
+  }
+  renderQuestion();
+  overlays.show('quiz-overlay');
+}
+// 한 번 틀려 다시 고르는 중이면 {firstChoice, eliminated, hint}
+function retryOf(o) {
+  if (!o.practice) return myPending[o.index] || null;
+  return o.gone ? { firstChoice: o.gone[0], eliminated: o.gone, hint: o.hint } : null;
+}
+const choiceBtns = () => [...document.querySelectorAll('#qz-choices .choice')];
+function renderQuestion() {
+  clearQuizError();
+  const { quiz: qz, index, practice } = openQ;
+  const q = qz.questions[index];
+  const pend = retryOf(openQ);
   $('qz-no').textContent = `${index + 1}번`;
-  $('qz-diff').textContent = { easy: '쉬움', medium: '보통', hard: '어려움' }[qq.difficulty] || '보통';
+  $('qz-diff').textContent = { easy: '쉬움', medium: '보통', hard: '어려움' }[q.difficulty] || '보통';
   $('qz-practice-tag').classList.toggle('hidden', !practice);
-  $('qz-text').textContent = qq.prompt;
-  $('qz-feedback').classList.add('hidden');
+  const obj = objectiveOf(qz, index);
+  $('qz-obj').textContent = obj ? `🎯 ${obj}` : '';
+  $('qz-text').textContent = q.prompt;
   $('qz-done').classList.add('hidden');
-  $('qz-close').classList.remove('hidden');
+  $('qz-safe').classList.remove('hidden');
+  renderSpeakBtn();
   const grid = $('qz-choices');
-  grid.className = 'choice-grid' + (qq.type === 'ox' ? ' ox' : '');
+  grid.className = 'choice-grid mt16' + (q.choices.length === 2 ? ' ox' : '');
   grid.innerHTML = '';
-  const keys = qq.type === 'ox' ? ['O', 'X'] : ['A', 'B', 'C', 'D'];
-  qq.choices.forEach((choice, ci) => {
+  const keys = choiceKeys(q);
+  q.choices.forEach((_, ci) => {
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = `choice c${ci}`;
-    btn.innerHTML = `<span class="key">${keys[ci]}</span>${BQ.esc(choice)}`;
-    btn.addEventListener('click', () => (practice ? submitPractice(index, ci) : submitAnswer(index, ci)));
+    const gone = pend && pend.eliminated.includes(ci);
+    if (gone) {
+      btn.classList.add('gone');
+      btn.disabled = true;
+    }
+    btn.innerHTML = (gone ? `<span class="mark">✕ ${ci === pend.firstChoice ? '내가 골랐던 답' : '답이 아니에요'}</span>` : '')
+      + `<span class="key">${keys[ci]}</span><span class="txt">${BQ.esc(choiceText(q, ci))}</span>`;
+    btn.addEventListener('click', () => pickChoice(ci));
     grid.appendChild(btn);
   });
-  questionShownAt = Date.now();
-}
-
-async function submitAnswer(index, choiceIndex) {
-  if (myAnswers[index]) return;
-  // 제출 중 quiz가 교체/종료될 수 있으므로 시점의 퀴즈를 캡처한다
-  const submittedQuiz = quiz;
-  if (!submittedQuiz) return;
-  document.querySelectorAll('#qz-choices .choice').forEach((b) => (b.disabled = true));
-  try {
-    const res = await fetch('api/answer', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        classId: session.classId, studentId: session.studentId, secret: session.secret,
-        quizId: submittedQuiz.id,
-        questionIndex: index, choiceIndex, timeMs: Date.now() - questionShownAt,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '제출에 실패했습니다.');
-    // 응답 도착 시점에 다른 퀴즈로 바뀌었으면 조용히 무시 (결과/새 퀴즈 화면이 이미 떠 있다)
-    if (quiz !== submittedQuiz) return;
-    myAnswers[index] = { choiceIndex, ...data };
-    me.points = data.totalPoints;
-    me.streak = data.streak;
-    if (typeof data.defense === 'number') me.defense = data.defense;
-    if (data.correct && me.correct != null) me.correct += 1; // 방어력 근사치 즉시 반영
-    if (engine) engine.setArmor(currentArmor()); // 문제를 풀면 방어력 상승
-    renderTop(); renderHearts(); renderCombat();
-
-    document.querySelectorAll('#qz-choices .choice').forEach((b, i) => {
-      if (i === data.answerIndex) b.classList.add('reveal-correct');
-      else if (i === choiceIndex) b.classList.add('picked-wrong');
-      else b.classList.add('reveal-wrong');
-    });
-    const fb = $('qz-feedback');
-    fb.classList.remove('hidden', 'good', 'bad');
-    if (data.correct) {
-      fb.classList.add('good');
-      fb.innerHTML = `<b>💎 정답! +${data.points}P</b>${data.streak >= 3 ? ` · 🔥${data.streak}연속 콤보!` : ''}<br/>${BQ.esc(data.explanation || '')}`;
-      BQ.sound('correct');
-      engine.updateQuizBlockState(index, 'correct');
-      engine.celebrateQuizBlock(index);
-      BQ.floatText(innerWidth / 2 - 50, innerHeight / 3, `+${data.points}P`);
-    } else {
-      fb.classList.add('bad');
-      fb.innerHTML = `<b>💥 아쉬워요!</b> 정답은 "${BQ.esc(submittedQuiz.questions[index].choices[data.answerIndex])}"<br/>${BQ.esc(data.explanation || '')}`;
-      BQ.sound('wrong');
-      engine.updateQuizBlockState(index, 'wrong');
-    }
-    $('qz-close').classList.add('hidden');
-    $('qz-done').classList.remove('hidden');
-    $('qz-done').textContent = answeredCount() >= submittedQuiz.questions.length ? '결과 보기 🏁' : '확인 ▶';
-  } catch (err) {
-    if (quiz !== submittedQuiz) return;
-    toast('⚠️ ' + err.message);
-    document.querySelectorAll('#qz-choices .choice').forEach((b) => (b.disabled = false));
+  const fb = $('qz-feedback');
+  fb.className = 'fb-inline hidden';
+  fb.innerHTML = '';
+  if (pend) {
+    fb.className = 'fb-inline hint';
+    fb.innerHTML = `<b>💡 힌트</b><br/>${BQ.esc(pend.hint || '문제를 천천히 다시 읽어 봐요.')}<br/><b>다시 골라 봐요!</b>`;
   }
 }
-
-// ---------- 복습 모드 (이미 푼 문제 다시 풀기 — 포인트 없음, 하루 3회 보상) ----------
-function applyPracticeReward(reward, newInv) {
-  if (newInv) inventory = normalizeInventory(newInv);
-  let msg = '🎁 복습 보상!';
-  if (reward.kind === 'coins') msg = `🎁 복습 보상! ⭐ 코인 +${reward.qty}`;
-  else if (reward.kind === 'decor') {
-    const info = DECOR_INFO[reward.type] || { emoji: '🎨', label: '장식' };
-    msg = `🎁 복습 보상! ${info.emoji} ${info.label} 블록 +${reward.qty}`;
-  } else if (reward.kind === 'cosmetic') msg = `🎁 복습 보상! ${cosmeticLabel(reward.type)} 획득!`;
-  toast(msg, 2600);
-  BQ.sound('reward');
-  renderCoins();
+// 답을 보낸 문제가 아직 화면에 떠 있는지
+const stillOpen = (o) => openQ === o;
+function pickChoice(ci) {
+  if (!openQ || openQ.done || sending) return;
+  if (Date.now() - openQ.shownAt < ANSWER_GUARD_MS) return;
+  const btn = choiceBtns()[ci];
+  if (!btn || btn.disabled) return;
+  if (openQ.practice) submitPractice(ci); else submitAnswer(ci);
+}
+let waitT = null;
+function lockChoices(on) {
+  sending = on;
+  clearQuizError();
+  if (on) waitT = setTimeout(() => showQuizNote('📨 답을 보내는 중이에요…'), 1000);
+  choiceBtns().forEach((b) => { b.disabled = on || b.classList.contains('gone'); });
+}
+// 정답 공개: 색과 함께 글자로도 알린다
+function revealChoices(answerIndex, picked) {
+  choiceBtns().forEach((b, i) => {
+    b.disabled = true;
+    const old = b.querySelector('.mark');
+    if (old && (i === answerIndex || i === picked)) old.remove(); // 처음 골랐던 답 표시는 남긴다
+    let mark = '';
+    if (i === answerIndex) { b.classList.add('reveal-correct'); b.classList.remove('gone'); mark = i !== picked ? '✅ 정답' : choiceBtns().length === 2 ? '✅ 내 답이 정답' : '✅ 정답 · 내가 고른 답'; }
+    else if (i === picked) { b.classList.add('picked-wrong'); mark = '❌ 내가 고른 답'; }
+    else b.classList.add('reveal-wrong');
+    if (mark) b.insertAdjacentHTML('afterbegin', `<span class="mark">${mark}</span>`);
+  });
+}
+function showFeedback(kind, html, doneLabel) {
+  clearQuizError();
+  const fb = $('qz-feedback');
+  fb.className = 'fb-inline ' + kind;
+  fb.innerHTML = html;
+  $('qz-safe').classList.add('hidden');
+  if (doneLabel) {
+    $('qz-done').textContent = doneLabel;
+    $('qz-done').classList.remove('hidden');
+    $('qz-done').focus({ preventScroll: true });
+  } else fb.focus({ preventScroll: true });
+  // 해설이 화면 아래로 숨지 않게 가운데로 옮긴다 (확인 버튼은 아래에 붙어 있다)
+  fb.scrollIntoView({ block: 'center' });
+}
+// 문제 화면이 열려 있으면 토스트가 뒤에 가려지므로 화면 안에서 알린다
+function showQuizNote(msg, bad = false) {
+  clearQuizError();
+  const el = document.createElement('div');
+  el.id = 'qz-error';
+  el.className = 'fb-inline' + (bad ? ' bad' : '');
+  el.setAttribute('role', bad ? 'alert' : 'status');
+  el.textContent = msg;
+  $('qz-feedback').before(el);
+  el.scrollIntoView({ block: 'nearest' });
+}
+const showQuizError = (msg) => showQuizNote(msg, true);
+function clearQuizError() { clearTimeout(waitT); const el = $('qz-error'); if (el) el.remove(); }
+// 힌트를 그린다. 같은 자리를 두 번 눌렀을 때 두 번째 기회까지 쓰지 않게 잠깐 답을 받지 않는다
+function showRetry() {
+  BQ.sound('click');
+  openQ.shownAt = Date.now();
+  renderQuestion();
+  const fb = $('qz-feedback');
+  fb.focus({ preventScroll: true });
+  fb.scrollIntoView({ block: 'nearest' });
+}
+// 이미 기록된 답을 보여준다 (퀴즈가 먼저 끝났거나, 답은 닿았는데 응답을 받지 못했을 때)
+function showRecorded(o, head, doneLabel) {
+  const a = myAnswers[o.index];
+  sending = false;
+  o.done = true;
+  renderQuestion();
+  revealChoices(a.answerIndex, a.choiceIndex);
+  const line = a.correct ? '✅ 정답이에요!' : `정답은 ${BQ.esc(choiceName(o.quiz.questions[o.index], a.answerIndex))}`;
+  showFeedback(a.correct ? 'good' : 'bad', `<b>${head}</b><br/><b>${line}</b>${a.explanation ? `<br/>${BQ.esc(a.explanation)}` : ''}`, doneLabel);
+}
+// 답을 보냈는데 응답을 못 받으면 서버에는 남았을 수 있다 — 기록을 다시 받아 힌트나 정답을 이어서 보여준다
+async function recheckAnswer(o) {
+  const had = Boolean(myPending[o.index]);
+  await resync();
+  if (!stillOpen(o) || o.done || sending) return;
+  if (myAnswers[o.index]) showRecorded(o, '📡 아까 고른 답이 잘 전해졌어요.', allAnswered() ? '결과 보기 🏁' : '확인 ▶');
+  else if (!had && myPending[o.index]) showRetry();
+}
+function rewardText(r) {
+  if (!r) return '';
+  // \u2060: 숫자와 그림이 다른 줄로 갈라지지 않게 붙인다
+  return [r.coins && `+${r.coins}\u2060⭐`, r.blocks && `+${r.blocks}\u2060🧱`, r.ammo && `+${r.ammo}\u2060🔫`].filter(Boolean).join(' ');
+}
+function grantReward(r) {
+  if (!r) return;
+  inv.blocks += r.blocks || 0;
+  inv.ammo += r.ammo || 0;
+  if (r.boostSec) engine.setBulletBoost(r.boostSec);
   renderHotbar();
-  if (openOverlays.has('bag-overlay')) renderBag();
+  persistSoon();
 }
 
-async function submitPractice(index, choiceIndex) {
-  const q = quiz || lastQuiz;
-  if (!q) return;
-  document.querySelectorAll('#qz-choices .choice').forEach((b) => (b.disabled = true));
+async function submitAnswer(choiceIndex) {
+  const o = openQ;
+  const { quiz: qz, index } = o;
+  if (myAnswers[index]) return;
+  lockChoices(true);
   try {
-    const res = await fetch('api/practice-answer', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        classId: session.classId, studentId: session.studentId, secret: session.secret,
-        quizId: q.id, questionIndex: index, choiceIndex,
-      }),
+    const data = await api('api/answer', {
+      quizId: qz.id, questionIndex: index, choiceIndex, timeMs: Date.now() - firstShownAt[qz.id + ':' + index],
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '복습 제출에 실패했습니다.');
-    document.querySelectorAll('#qz-choices .choice').forEach((b, i) => {
-      if (i === data.answerIndex) b.classList.add('reveal-correct');
-      else if (i === choiceIndex) b.classList.add('picked-wrong');
-      else b.classList.add('reveal-wrong');
-    });
-    const fb = $('qz-feedback');
-    fb.classList.remove('hidden', 'good', 'bad');
-    if (data.correct) {
-      fb.classList.add('good');
-      fb.innerHTML = `<b>📚 복습 정답!</b> (포인트는 변하지 않아요)<br/>${BQ.esc(data.explanation || '')}`;
-      BQ.sound('correct');
-      if (typeof data.defense === 'number') { me.defense = data.defense; if (engine) engine.setArmor(currentArmor()); renderCombat(); }
-      if (data.reward) applyPracticeReward(data.reward, data.inventory);
-      else fb.innerHTML += `<br/><span class="muted">오늘 이 문제의 보상 3번을 모두 받았어요 — 내일 다시 도전! (복습은 방어력을 올려줘요 🛡)</span>`;
-    } else {
-      fb.classList.add('bad');
-      fb.innerHTML = `<b>💥 아쉬워요!</b> 정답은 "${BQ.esc(q.questions[index].choices[data.answerIndex])}"<br/>${BQ.esc(data.explanation || '')}`;
-      BQ.sound('wrong');
+    sending = false;
+    const same = lastQuiz && lastQuiz.id === qz.id; // 기다리는 사이 다른 퀴즈로 바뀌었을 수 있다
+    takeStudent(data);
+    if (data.retry) {
+      if (!same) return;
+      myPending[index] = { firstChoice: choiceIndex, eliminated: data.eliminated || [choiceIndex], hint: data.hint };
+      if (quiz) updateBlock(index);
+      if (stillOpen(o)) showRetry();
+      return;
     }
-    $('qz-close').classList.add('hidden');
-    $('qz-done').classList.remove('hidden');
-    $('qz-done').textContent = '확인 ▶';
+    grantReward(data.reward);
+    if (same) {
+      delete myPending[index];
+      myAnswers[index] = {
+        choiceIndex, correct: data.correct, points: data.points, tries: data.tries, repaired: false,
+        firstCorrect: data.correct && data.tries === 1, answerIndex: data.answerIndex, explanation: data.explanation,
+      };
+      updateBlock(index);
+    }
+    BQ.sound(data.correct ? 'correct' : 'wrong');
+    if (data.correct && same) engine.celebrateQuizBlock(index);
+    if (!stillOpen(o)) { toast(data.correct ? `✅ ${index + 1}번 정답! +${data.points}점` : `${index + 1}번 해설은 복습에서 볼 수 있어요`, 2400, { quest: true }); return; }
+    o.done = true;
+    const q = qz.questions[index];
+    revealChoices(data.answerIndex, choiceIndex);
+    const got = rewardText(data.reward);
+    const why = data.explanation ? `<br/>${BQ.esc(data.explanation)}` : '';
+    const label = allAnswered() ? '결과 보기 🏁' : '확인 ▶';
+    if (data.correct) {
+      const head = data.tries === 1 ? `✅ 정답! +${data.points}점` : `✅ 힌트를 보고 해냈어요! +${data.points}점`;
+      const combo = data.streak >= 3 ? ` · 🔥 ${data.streak}문제 연속` : '';
+      showFeedback('good', `<b>${head}</b>${combo}${why}${got ? `<br/><span class="rw">받은 것 ${got}</span>` : ''}`, label);
+    } else {
+      showFeedback('bad', `<b>괜찮아요! 정답은 ${BQ.esc(choiceName(q, data.answerIndex))}</b>${why}<br/>복습에서 다시 풀면 점수를 받을 수 있어요.${got ? `<br/><span class="rw">끝까지 읽은 선물 ${got}</span>` : ''}`, label);
+    }
   } catch (err) {
-    toast('⚠️ ' + err.message);
-    document.querySelectorAll('#qz-choices .choice').forEach((b) => (b.disabled = false));
+    sending = false;
+    if (err.status === 409) { await resyncAfterConflict(o); return; }
+    if (!stillOpen(o)) return;
+    lockChoices(false);
+    showQuizError(err.status ? err.message : '📡 인터넷이 잠깐 끊겼어요. 한 번 더 눌러 주세요.');
+    recheckAnswer(o);
+  }
+}
+// 이미 풀었거나 퀴즈가 바뀐 경우 — 서버 기록을 다시 받아 화면을 맞춘다 (같은 자리에 갇히지 않게)
+async function resyncAfterConflict(o) {
+  try { await refreshState({ silent: true }); } catch { /* 다음 연결 때 다시 맞춘다 */ }
+  if (!stillOpen(o) || resultAfterClose) return; // 퀴즈가 끝나 정답을 보여주는 중
+  closeQuizOverlay();
+  toast(myAnswers[o.index] ? '이미 푼 문제예요. 기록을 다시 불러왔어요' : '문제가 바뀌어서 다시 불러왔어요', 2600, { quest: true });
+}
+
+// ---------- 복습 (이미 푼 문제 다시 풀기) ----------
+function practiceRewardText(data) {
+  const out = [];
+  if (data.points) out.push(`+${data.points}점`);
+  if (data.reward) out.push(`+${data.reward.qty}⭐`);
+  const b = data.bonus;
+  if (b && b.kind === 'coins') out.push(`보너스 +${b.qty}⭐`);
+  if (b && b.kind === 'decor') { const d = DECOR_INFO[b.type] || { emoji: '🎨', label: '장식' }; out.push(`보너스 ${d.emoji} ${d.label} 블록 +${b.qty}`); }
+  if (b && b.kind === 'cosmetic') out.push(`보너스 ${cosmeticLabel(b.type)}`);
+  return out.join(' · ');
+}
+async function submitPractice(choiceIndex) {
+  const o = openQ;
+  const { quiz: qz, index } = o;
+  lockChoices(true);
+  try {
+    const data = await api('api/practice-answer', { quizId: qz.id, questionIndex: index, choiceIndex });
+    sending = false;
+    const same = lastQuiz && lastQuiz.id === qz.id;
+    takeStudent(data);
+    // 복습도 첫 오답에는 정답을 보여 주지 않고 한 번 더 고르게 한다 (클래식 화면과 같다)
+    if (!data.correct && !o.gone && qz.questions[index].choices.length >= 3) {
+      const goal = objectiveOf(qz, index);
+      o.gone = [choiceIndex];
+      o.hint = goal ? `이 목표를 떠올려 봐요: ${goal}` : '문제를 천천히 다시 읽어 봐요.';
+      if (stillOpen(o)) showRetry();
+      return;
+    }
+    if (data.repaired && same && myAnswers[index]) {
+      myAnswers[index].repaired = true;
+      updateBlock(index);
+    }
+    BQ.sound(data.correct ? (data.reward ? 'reward' : 'correct') : 'wrong');
+    if (!stillOpen(o)) return;
+    o.done = true;
+    revealChoices(data.answerIndex, choiceIndex);
+    const why = data.explanation ? `<br/>${BQ.esc(data.explanation)}` : '';
+    if (data.correct) {
+      const got = practiceRewardText(data);
+      const more = got
+        ? `<br/><span class="rw">받은 것 ${BQ.esc(got)}</span>${data.bonus && data.bonus.kind === 'cosmetic' ? '' : `<br/>${data.nextCosmeticIn}번 더 복습하면 꾸미기 선물이 나와요.`}`
+        : '<br/>오늘 이 문제의 선물은 다 받았어요. 내일 또 받을 수 있어요.';
+      showFeedback('good', `<b>${data.repaired ? '🔧 고쳤어요! 이제 알게 됐네요' : '✅ 잘 기억하고 있어요!'}</b>${why}${more}`, '확인 ▶');
+      if (data.repaired && !calm()) engine.launchFirework();
+    } else {
+      showFeedback('bad', `<b>정답은 ${BQ.esc(choiceName(qz.questions[index], data.answerIndex))}</b>${why}<br/>읽어 보고 한 번 더 풀어 봐요.`, '확인 ▶');
+    }
+  } catch (err) {
+    sending = false;
+    if (!stillOpen(o)) return;
+    lockChoices(false);
+    showQuizError(err.status ? err.message : '📡 인터넷이 잠깐 끊겼어요. 한 번 더 눌러 주세요.');
   }
 }
 
-function closeQuizOverlay() {
-  hideOverlay('quiz-overlay');
-  openQuestion = null;
-  const wasPractice = practiceOpen;
-  practiceOpen = false;
-  if (!wasPractice && quiz && answeredCount() >= quiz.questions.length) showResult();
+function closeQuizOverlay({ silent = false } = {}) {
+  const o = openQ;
+  openQ = null;
+  sending = false;
+  clearQuizError();
+  BQ.stopSpeak();
+  overlays.hide('quiz-overlay');
+  if (silent || !o) return;
+  if (resultAfterClose) { resultAfterClose = false; showFinalResult(); }
+  else if (o.back || (o.done && !o.practice && allAnswered())) showResult();
 }
-$('qz-close').addEventListener('click', closeQuizOverlay);
-$('qz-done').addEventListener('click', closeQuizOverlay);
-
-// 퀴즈 블록 근접 프롬프트
-setInterval(() => {
-  if (!engine || !quiz || openQuestion != null) { $('quiz-prompt').style.display = 'none'; return; }
-  const near = engine.nearestQuizBlock();
-  const show = near && near.state === 'pending';
-  $('quiz-prompt').style.display = show ? 'block' : 'none';
-  if (show) {
-    $('quiz-prompt').querySelector('button').textContent = `❓ ${near.index + 1}번 문제 풀기!`;
-    $('quiz-prompt').dataset.index = near.index;
-  }
-}, 200);
-$('quiz-prompt').addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  tryOpenQuiz(Number($('quiz-prompt').dataset.index));
+$('qz-close').addEventListener('click', () => closeQuizOverlay());
+$('qz-done').addEventListener('click', () => closeQuizOverlay());
+overlays.define('quiz-overlay', {
+  close: () => closeQuizOverlay(),
+  key(e) {
+    const doneShown = !$('qz-done').classList.contains('hidden');
+    const onOther = e.target.closest && e.target.closest('#qz-speak, #qz-close');
+    if (e.code === 'Enter' && doneShown && !onOther) { $('qz-done').click(); return true; }
+    if (!openQ || openQ.done) return false;
+    const q = openQ.quiz.questions[openQ.index];
+    const ci = answerKeyIndex(e.code, { choices: q.choices.length, ox: isOX(q) });
+    if (ci < 0) return false;
+    pickChoice(ci);
+    return true;
+  },
 });
 
-// ---------- 결과 ----------
+// ---------- 읽어 주기 ----------
+let speaking = false, speakT = null;
+function renderSpeakBtn() {
+  $('qz-speak').classList.toggle('hidden', !BQ.canSpeak());
+  $('qz-speak').textContent = speaking ? '⏹ 그만' : '🔊 읽어 줘';
+  $('qz-speak').setAttribute('aria-pressed', String(speaking));
+}
+function setSpeaking(on) {
+  speaking = on;
+  clearInterval(speakT);
+  if (on) {
+    const t0 = Date.now();
+    speakT = setInterval(() => { if (Date.now() - t0 > 700 && !(window.speechSynthesis && speechSynthesis.speaking)) setSpeaking(false); }, 300);
+  }
+  renderSpeakBtn();
+}
+$('qz-speak').addEventListener('click', () => {
+  if (speaking) { BQ.stopSpeak(); setSpeaking(false); return; }
+  if (!openQ) return;
+  const q = openQ.quiz.questions[openQ.index];
+  const pend = retryOf(openQ);
+  const parts = [q.prompt];
+  q.choices.forEach((_, i) => { if (!(pend && pend.eliminated.includes(i))) parts.push(isOX(q) ? '' : `${i + 1}번, ${q.choices[i]}.`); });
+  if (pend) parts.push(`힌트. ${pend.hint || ''}`);
+  BQ.speak(parts.filter(Boolean).join(' '));
+  setSpeaking(true);
+});
+addEventListener('bq-voices', renderSpeakBtn);
+
+// ---------- 결과 · 다시 볼 개념 ----------
+const bestKey = () => 'bq_best_' + session.studentId;
+// 지난 퀴즈보다 맞힌 비율이 얼마나 올랐는지 — 자기 기록하고만 비교한다 (클래식 화면과 같은 기록을 쓴다)
+function growthSince(qz, ok) {
+  const rec = readStore(bestKey(), {});
+  const rounds = Array.isArray(rec.rounds) ? rec.rounds.filter((x) => x && x.id && Number.isFinite(x.pct)) : [];
+  const pct = Math.round((ok / qz.questions.length) * 100);
+  const i = rounds.findIndex((x) => x.id === qz.id);
+  const prev = rounds[(i < 0 ? rounds.length : i) - 1];
+  if (i >= 0) rounds[i] = { id: qz.id, pct: Math.max(rounds[i].pct, pct) };
+  else rounds.push({ id: qz.id, pct });
+  writeStore(bestKey(), { ...rec, rounds: rounds.slice(-20) });
+  return prev ? pct - prev.pct : 0;
+}
+let celebratedMaster = '';
 function showResult() {
-  const answers = Object.values(myAnswers);
-  if (!answers.length) { toast('퀴즈가 종료되었어요', 2200); return; } // 한 문제도 안 푼 학생에게 축하 화면은 어색하다
-  const myScore = answers.reduce((t, a) => t + (a.points || 0), 0);
-  const correctCount = answers.filter((a) => a.correct).length;
-  $('result-score').textContent = BQ.fmt(myScore);
-  const myRank = board.rankings.find((r) => r.id === session.studentId);
-  $('result-detail').textContent =
-    `${quiz ? quiz.questions.length : answers.length}문제 중 ${correctCount}개 정답` + (myRank ? ` · 현재 ${myRank.rank}위` : '');
-  const top3 = board.rankings.slice(0, 3);
-  $('result-podium').innerHTML = [1, 0, 2].filter((i) => top3[i]).map((i) => {
-    const r = top3[i];
-    return `<div class="col">
-      <img src="${BQ.avatarDataURL(r.avatar, 40)}" width="40" height="40" style="border:3px solid var(--ink)" alt="" />
-      <div class="pillar p${r.rank}">${r.rank}</div>
-      <div class="nm">${BQ.esc(r.name)}<br/><b>${BQ.fmt(r.points)}P</b></div>
-    </div>`;
-  }).join('');
-  $('result-board').innerHTML = board.rankings.slice(0, 8).map((r) => `
+  const qz = lastQuiz;
+  if (!qz) return;
+  if (!answeredCount()) { toast('퀴즈가 끝났어요. 다음에는 같이 풀어 봐요!', 2600, { key: 'quiz', quest: true }); return; }
+  const total = qz.questions.length;
+  const ok = Object.values(myAnswers).filter(understood).length;
+  const fixed = Object.values(myAnswers).filter((a) => a.repaired).length;
+  const left = qz.questions.map((_, i) => i).filter((i) => !myAnswers[i]);
+  const finished = !quiz || !left.length;
+  const master = ok === total;
+  $('result-title').textContent = master ? '🏆 완전 학습!' : !left.length ? '🎉 끝까지 해냈어요!' : quiz ? '📋 지금까지의 결과' : '🏁 퀴즈가 끝났어요!';
+  $('result-score').textContent = ok;
+  $('result-total').textContent = ` / ${total}`;
+  const grow = finished ? growthSince(qz, ok) : 0;
+  const lines = [];
+  if (grow > 0) lines.push(`지난번보다 +${grow}% 📈`);
+  if (fixed) lines.push(`복습으로 고친 문제 ${fixed}개 🔧`);
+  if (master) lines.push('모든 문제를 알게 됐어요!');
+  $('result-detail').textContent = lines.join(' · ');
+  renderGoal();
+
+  // 학습 목표별로 묶어서, 아직 어려운 문제에는 해설과 다시 풀기 버튼을 붙인다
+  let html = '';
+  const objectives = qz.objectives && qz.objectives.length ? qz.objectives : ['오늘 배운 내용'];
+  const groups = objectives.map((o, oi) => ({
+    o,
+    items: qz.questions.map((_, i) => i).filter((i) => (qz.questions[i].objectiveIndex || 0) === oi && myAnswers[i]),
+  }));
+  const weak = groups.map((g) => ({ o: g.o, items: g.items.filter((i) => !myAnswers[i].correct) })).filter((g) => g.items.length);
+  if (weak.length) {
+    html += `<div class="menu-sec"><h3>${weak.some((g) => g.items.some((i) => !myAnswers[i].repaired)) ? '📚 다시 볼 개념' : '🔧 스스로 고친 개념'}</h3>`;
+    for (const g of weak) {
+      html += `<div class="review-obj">🎯 ${BQ.esc(g.o)}</div>`;
+      for (const i of g.items) {
+        const a = myAnswers[i], q = qz.questions[i];
+        html += `<div class="review-item${a.repaired ? ' fixed' : ''}"><div class="q">${i + 1}번. ${BQ.esc(q.prompt)}</div>`
+          + `<div>✅ 정답: ${BQ.esc(q.choices[a.answerIndex])}</div>${a.explanation ? `<div>${BQ.esc(a.explanation)}</div>` : ''}`
+          + (a.repaired ? '<b>고쳤어요 🔧</b>' : `<button class="btn small gold" type="button" data-redo="${i}">다시 풀기</button>`) + '</div>';
+      }
+    }
+    html += '</div>';
+  }
+  const known = groups.filter((g) => g.items.length && g.items.every((i) => myAnswers[i].correct));
+  if (known.length) html += `<div class="menu-sec"><h3>✅ 잘 알고 있어요</h3>${known.map((g) => `<div class="review-obj" style="font-weight:600">🎯 ${BQ.esc(g.o)}</div>`).join('')}</div>`;
+  if (left.length) {
+    html += `<div class="menu-sec"><h3>⬜ 아직 안 푼 문제</h3><div class="review-obj" style="font-weight:600">${left.map((i) => `${i + 1}번`).join(', ')} — ${quiz ? '월드에서 화살표를 따라가면 있어요.' : '다음에 같이 풀어 봐요.'}</div></div>`;
+  }
+  $('result-review').innerHTML = html;
+  renderRanking();
+  if (!overlays.isOpen('result-overlay')) {
+    overlays.show('result-overlay');
+    BQ.sound('levelup');
+  }
+  if (master && celebratedMaster !== qz.id) {
+    celebratedMaster = qz.id;
+    if (!calm()) { engine.launchFirework(); BQ.blockBurst(innerWidth / 2, innerHeight / 3, null, 40); }
+  }
+}
+// 이름이 나오는 순위는 선생님이 켰을 때만 (끄면 아예 그리지 않는다). 내 등수를 따로 말하지 않는다.
+function renderRanking() {
+  const el = $('result-board');
+  const on = settings.showRanking && board.rankings.length > 1;
+  el.classList.toggle('hidden', !on);
+  el.innerHTML = !on ? '' : '<h3>🏅 우리 반 배움 점수</h3>' + board.rankings.slice(0, 8).map((r) => `
     <div class="lb-row r${r.rank} ${r.id === session.studentId ? 'me' : ''}">
       <span class="rank">${r.rank <= 3 ? ['🥇', '🥈', '🥉'][r.rank - 1] : r.rank}</span>
       <span class="nm">${BQ.esc(r.name)}</span>
-      <span class="pts">${BQ.fmt(r.points)}P</span>
+      <span class="pts">${BQ.fmt(r.points)}점</span>
     </div>`).join('');
-  showOverlay('result-overlay');
-  BQ.sound('levelup');
 }
-$('result-close').addEventListener('click', () => hideOverlay('result-overlay'));
+$('result-review').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-redo]');
+  if (!b) return;
+  overlays.hide('result-overlay');
+  openQuizOverlay(Number(b.dataset.redo), { practice: true, back: true });
+});
+const closeResult = () => overlays.hide('result-overlay');
+$('result-close').addEventListener('click', closeResult);
+overlays.define('result-overlay', { close: closeResult });
 
-// ---------- 인트로 ----------
+// ---------- 우리 반 공동 목표 ----------
+// 접속 직후에는 친구들 기록이 하나씩 들어오며 합계가 늘어난다. 그동안은 축하하지 않고 기준만 잡는다.
+let goalStage = -1, goalSettled = false;
+function renderGoal() {
+  const g = BQCore.classGoal(board.classCorrect);
+  document.querySelectorAll('.goal-text').forEach((el) => { el.textContent = `🏰 우리 반 정답 ${BQ.fmt(g.total)}`; });
+  document.querySelectorAll('.goal-next').forEach((el) => { el.textContent = g.next === null ? '모두 이뤘어요!' : `다음 선물 ${BQ.fmt(g.next)}`; });
+  document.querySelectorAll('.goal-fill').forEach((el) => { el.style.width = g.pct + '%'; });
+  return g;
+}
+function takeBoard(b) {
+  if (!b) return;
+  board = b;
+  const g = renderGoal();
+  if (overlays.isOpen('result-overlay')) renderRanking();
+  if (g.stage > goalStage) {
+    goalStage = g.stage;
+    if (goalSettled) {
+      engine.setClassStage(g.stage);
+      toast(`🏰 우리 반이 함께 ${BQ.fmt(g.prev)}개를 맞혔어요! 기념탑이 자랐어요`, 4000, { key: 'goal', quest: true });
+      BQ.sound('levelup');
+      if (!calm()) engine.launchFirework();
+    }
+  }
+}
+
+// ---------- 퀘스트 안내 ----------
 function showIntro() {
   $('intro-title').textContent = quiz.title;
   $('intro-summary').textContent = quiz.summary || '';
   $('intro-objectives').innerHTML = (quiz.objectives || []).map((o) => `<li>${BQ.esc(o)}</li>`).join('');
-  $('intro-desc').textContent = `넓은 월드 곳곳에 흩어진 황금 퀴즈 블록 ${quiz.questions.length}개(빛기둥으로 표시)를 찾아 문제를 풀어보세요! 한 번 푼 문항은 다른 장소로 옮겨가요. 빨리·연속으로 맞힐수록 보너스!`;
-  showOverlay('intro-overlay');
+  $('intro-desc').innerHTML = `월드에 숨은 황금 블록 <b>${quiz.questions.length}개</b>를 찾아 문제를 풀어요. 위쪽 화살표가 길을 알려 줘요.<br/><b>천천히 읽고 정확하게!</b> 틀리면 힌트를 줘요.`;
+  overlays.show('intro-overlay');
 }
-$('intro-go').addEventListener('click', () => {
-  hideOverlay('intro-overlay');
+function closeIntro() {
+  overlays.hide('intro-overlay');
   BQ.sound('start');
+  startHintsIfFirst();
+}
+$('intro-go').addEventListener('click', closeIntro);
+overlays.define('intro-overlay', { close: closeIntro, key: (e) => { if (e.code !== 'Enter') return false; closeIntro(); return true; } });
+
+// ---------- 첫 안내 (처음 한 번만) ----------
+let inputKind = matchMedia('(pointer: coarse)').matches ? 'touch' : 'mouse';
+const byTouch = () => inputKind === 'touch';
+function noteInput(kind) {
+  inputKind = kind;
+  document.documentElement.classList.toggle('in-key', kind !== 'touch');
+  if (kind === 'touch') document.documentElement.classList.remove('keys-move');
+  if (hints.active()) hints.refresh();
+}
+const helpSeenKey = () => 'bq_help_seen_' + session.studentId; // 태블릿을 같이 써도 학생마다 처음 한 번
+const hints = createHints({
+  box: $('hint'), text: $('hint-text'), skip: $('hint-skip'),
+  onDone: () => { try { localStorage.setItem(helpSeenKey(), '1'); } catch { /* 무시 */ } },
+  nudge: (key) => $('joy').classList.toggle('nudge', key === 'move'),
 });
+function startHintsIfFirst() {
+  if (hints.active() || localStorage.getItem(helpSeenKey())) return;
+  hints.start([
+    { key: 'move', text: () => (byTouch() ? '🕹️ 왼쪽 아래 동그라미를 밀어 걸어 보세요' : '⌨️ W A S D 키로 걸어 보세요') },
+    { key: 'look', text: () => (byTouch() ? '👀 화면 빈 곳을 밀어 둘러보세요' : '👀 마우스를 누른 채 움직여 둘러보세요') },
+    { key: 'quiz', text: () => (quiz ? '❓ 위쪽 화살표를 따라가 황금 블록을 찾아요' : '❓ 퀴즈가 시작되면 위쪽 화살표를 따라가요') },
+  ]);
+}
+noteInput(inputKind);
+
+// ---------- 메뉴 서랍 ----------
+function setMenuMsg(text) { $('menu-msg').textContent = text; }
+function openMenu() {
+  if (!stateLoaded || overlays.any()) return;
+  setMenuMsg('');
+  renderGunBtn();
+  renderGoal();
+  renderSettings();
+  $('me-armor').textContent = `🛡 방어력 ${currentArmor()} — 문제를 풀고 복습할수록 튼튼해져요.`;
+  $('btn-review').classList.toggle('hidden', !canReview());
+  overlays.show('menu-overlay');
+  BQ.sound('click');
+}
+const closeMenu = () => overlays.hide('menu-overlay');
+$('btn-menu').addEventListener('click', openMenu);
+$('menu-close').addEventListener('click', closeMenu);
+$('menu-overlay').addEventListener('click', (e) => { if (e.target === $('menu-overlay')) closeMenu(); }); // 바깥을 눌러도 닫힌다
+overlays.define('menu-overlay', { close: closeMenu, key: (e) => { if (e.code !== 'KeyM') return false; closeMenu(); return true; } });
+$('btn-review').addEventListener('click', () => { closeMenu(); showResult(); });
+$('btn-gun-up').addEventListener('click', upgradeGun);
+
+// 표정
+document.querySelectorAll('#emote-picker .em').forEach((b) => {
+  b.addEventListener('click', () => {
+    closeMenu();
+    engine.showEmote('me', b.dataset.e);
+    if (socket.connected) socket.emit('p:emote', { e: b.dataset.e });
+  });
+});
+
+// 처음 자리로 — 싸우다 도망치는 데 쓰지 않도록 3초 세고, 30초에 한 번만
+const HOME_WAIT_MS = 3000, HOME_COOL_MS = 30000;
+let homeAt = 0, homeReadyAt = 0;
+$('btn-home').addEventListener('click', () => {
+  const wait = Math.ceil((homeReadyAt - Date.now()) / 1000);
+  if (homeAt || wait > 0) { setMenuMsg(homeAt ? '🏠 곧 처음 자리로 가요' : `🏠 ${wait}초 뒤에 다시 쓸 수 있어요`); return; }
+  homeAt = Date.now() + HOME_WAIT_MS;
+  closeMenu();
+});
+function tickHome(now) {
+  if (!homeAt) return;
+  if (now < homeAt) { setTimer('home', `🏠 ${Math.ceil((homeAt - now) / 1000)}초 뒤 처음 자리로 가요`); return; }
+  homeAt = 0;
+  homeReadyAt = now + HOME_COOL_MS;
+  setTimer('home', null);
+  engine.respawn();
+}
+
+// 설정
+function renderSettings() {
+  const s = BQ.settings.get();
+  document.querySelectorAll('[data-set]').forEach((b) => {
+    b.setAttribute('aria-checked', String(s[b.dataset.set]));
+    b.querySelector('.sw').textContent = s[b.dataset.set] ? '켜짐' : '꺼짐';
+  });
+  $('set-speed').value = s.sensitivity;
+}
+document.querySelectorAll('[data-set]').forEach((b) => {
+  b.addEventListener('click', () => {
+    BQ.settings.set({ [b.dataset.set]: !BQ.settings.get()[b.dataset.set] });
+    BQ.sound('click');
+  });
+});
+$('set-speed').addEventListener('input', () => BQ.settings.set({ sensitivity: Number($('set-speed').value) }));
+function applySettings() {
+  renderSettings();
+  if (!engine) return;
+  const s = BQ.settings.get();
+  engine.setReducedMotion(s.reduceMotion);
+  engine.setSensitivity(s.sensitivity);
+}
+addEventListener('bq-settings', applySettings);
+
+// 도움말 · 클래식 화면
+const closeHelp = () => overlays.hide('help-overlay');
+$('btn-help').addEventListener('click', () => { closeMenu(); overlays.show('help-overlay'); });
+$('help-close').addEventListener('click', closeHelp);
+$('help-x').addEventListener('click', closeHelp);
+overlays.define('help-overlay', { close: closeHelp });
+$('btn-classic').addEventListener('click', () => ask({
+  title: '📄 클래식 화면으로 갈까요?',
+  text: '3D 없이 글자로 문제를 푸는 화면이에요. 점수와 푼 문제는 그대로예요.',
+  ok: '클래식 화면으로', cancel: '여기 있을래요',
+  onOk: () => { location.href = 'play.html'; },
+}));
 
 // ---------- 접속 QR (튕겼을 때 재접속·친구 초대) ----------
 function joinUrl() {
-  // 현재 페이지 기준 랜딩(index)으로 ?code= 를 붙인 접속 주소
-  return new URL('./?code=' + encodeURIComponent(session.code || ''), location.href).href;
+  // 현재 페이지 기준 랜딩(index)으로 ?code= 를 붙인 접속 주소. 정적 사이트는 맵도 링크로 알려야 한다.
+  const map = STATIC && mapKey !== 'classic' ? '&map=' + encodeURIComponent(mapKey) : '';
+  return new URL('./?code=' + encodeURIComponent(session.code || '') + map, location.href).href;
 }
+const closeQr = () => overlays.hide('qr-overlay');
 $('btn-qr').addEventListener('click', () => {
+  if (overlays.any()) return;
   $('qr-code').textContent = session.code || '------';
-  const ok = BQ.makeQR($('qr-canvas'), joinUrl(), { scale: 6 });
-  if (!ok) toast('QR을 표시할 수 없어요. 학급 코드로 접속해 주세요: ' + (session.code || ''), 3000);
-  showOverlay('qr-overlay');
+  $('qr-canvas').classList.toggle('hidden', !BQ.makeQR($('qr-canvas'), joinUrl(), { scale: 6 })); // 못 그리면 코드만 보여준다
+  overlays.show('qr-overlay');
   BQ.sound('click');
 });
-$('qr-close').addEventListener('click', () => hideOverlay('qr-overlay'));
-
-// ---------- 도움말 / 이동 ----------
-$('btn-help').addEventListener('click', () => showOverlay('help-overlay'));
-$('help-close').addEventListener('click', () => {
-  hideOverlay('help-overlay');
-  localStorage.setItem('bq_help_seen', '1');
-});
-$('btn-classic').addEventListener('click', () => { location.href = 'play.html'; });
-if (!localStorage.getItem('bq_help_seen')) showOverlay('help-overlay');
-
-// ---------- 배경음 토글 ----------
-function renderMusicBtn() { $('btn-music').textContent = BQ.music.muted ? '🔇' : '🔊'; }
-$('btn-music').addEventListener('click', () => {
-  BQ.music.toggleMute();
-  renderMusicBtn();
-  BQ.sound('click');
-});
-renderMusicBtn();
-
-// ---------- 이모지 픽커 ----------
-$('btn-emote').addEventListener('click', () => {
-  $('emote-picker').classList.toggle('hidden');
-});
-document.querySelectorAll('#emote-picker .em').forEach((b) => {
-  b.addEventListener('click', () => {
-    const e = b.dataset.e;
-    $('emote-picker').classList.add('hidden');
-    if (engine) engine.showEmote('me', e);
-    if (socket && socket.connected) socket.emit('p:emote', { e });
-  });
-});
+$('qr-close').addEventListener('click', closeQr);
+overlays.define('qr-overlay', { close: closeQr });
 
 // ---------- 가방 (코인 / 장식 블록 / 모자·펫 장착) ----------
+function wearables(kind, defs, worn) {
+  const keys = inventory.cosmetics.filter((c) => c.startsWith(kind + ':')).map((c) => c.slice(kind.length + 1)).filter((k) => defs[k]);
+  if (!keys.length) return `<div class="muted" style="grid-column:1/-1">복습 선물로 ${kind === 'hat' ? '모자를' : '펫을'} 모아 봐요!</div>`;
+  return keys.map((k) => `<button class="bag-item ${worn === k ? 'sel' : ''}" type="button" data-wear="${k}" aria-pressed="${worn === k}">
+      <span class="bag-chip" style="background:${hexColor(defs[k].color)}"></span>
+      <div class="bag-nm">${BQ.esc(defs[k].label)}${worn === k ? ' ✓' : ''}</div>
+    </button>`).join('');
+}
 function renderBag() {
-  $('bag-coins').textContent = `⭐ ${BQ.fmt(coinBalance())} 코인`;
+  $('bag-coins').textContent = `⭐ 코인 ${BQ.fmt(coinBalance())}개`;
   $('bag-decors').innerHTML = DECOR_TYPES.map((t) => {
     const n = inventory.decors[t] || 0;
-    return `<div class="bag-item ${n ? '' : 'none'}">${DECOR_INFO[t].emoji}<div class="bag-cnt">×${n}</div><div class="bag-nm">${DECOR_INFO[t].label}</div></div>`;
+    return `<div class="bag-item ${n ? '' : 'none'}">${DECOR_INFO[t].emoji}<div class="bag-cnt">${n}개</div><div class="bag-nm">${DECOR_INFO[t].label}</div></div>`;
   }).join('');
-  const hats = inventory.cosmetics.filter((c) => c.startsWith('hat:')).map((c) => c.slice(4)).filter((k) => HAT_DEFS[k]);
-  const pets = inventory.cosmetics.filter((c) => c.startsWith('pet:')).map((c) => c.slice(4)).filter((k) => PET_DEFS[k]);
-  $('bag-hats').innerHTML = hats.length
-    ? hats.map((k) => `<button class="bag-item ${inventory.hat === k ? 'sel' : ''}" data-hat="${k}">
-        <span class="bag-chip" style="background:${hexColor(HAT_DEFS[k].color)}"></span>
-        <div class="bag-nm">${HAT_DEFS[k].label}${inventory.hat === k ? ' ✓' : ''}</div>
-      </button>`).join('')
-    : '<div class="muted" style="font-size:13px">복습 보상으로 모자를 모아보세요!</div>';
-  $('bag-pets').innerHTML = pets.length
-    ? pets.map((k) => `<button class="bag-item ${inventory.pet === k ? 'sel' : ''}" data-pet="${k}">
-        <span class="bag-chip" style="background:${hexColor(PET_DEFS[k].color)}"></span>
-        <div class="bag-nm">${PET_DEFS[k].label}${inventory.pet === k ? ' ✓' : ''}</div>
-      </button>`).join('')
-    : '<div class="muted" style="font-size:13px">복습 보상으로 펫을 모아보세요!</div>';
+  $('bag-hats').innerHTML = wearables('hat', HAT_DEFS, inventory.hat);
+  $('bag-pets').innerHTML = wearables('pet', PET_DEFS, inventory.pet);
 }
-// 장착/해제 → 엔진 반영 + 서버 브로드캐스트
-function syncMyStyle() {
-  if (engine) engine.setStyle('me', { hat: inventory.hat, pet: inventory.pet });
-  if (socket && socket.connected) socket.emit('p:style', { hat: inventory.hat, pet: inventory.pet });
+// 쓰기/벗기 → 엔진 반영 + 친구들에게 알림
+function wear(kind, ev) {
+  const b = ev.target.closest('[data-wear]');
+  if (!b) return;
+  inventory[kind] = inventory[kind] === b.dataset.wear ? null : b.dataset.wear;
+  engine.setStyle('me', { hat: inventory.hat, pet: inventory.pet });
+  emitWorld('p:style', { hat: inventory.hat, pet: inventory.pet });
   BQ.sound('click');
   renderBag();
+  const again = $(kind === 'hat' ? 'bag-hats' : 'bag-pets').querySelector(`[data-wear="${b.dataset.wear}"]`);
+  if (again) again.focus({ preventScroll: true });
 }
-$('bag-hats').addEventListener('click', (ev) => {
-  const b = ev.target.closest('[data-hat]');
-  if (!b) return;
-  inventory.hat = inventory.hat === b.dataset.hat ? null : b.dataset.hat;
-  syncMyStyle();
-});
-$('bag-pets').addEventListener('click', (ev) => {
-  const b = ev.target.closest('[data-pet]');
-  if (!b) return;
-  inventory.pet = inventory.pet === b.dataset.pet ? null : b.dataset.pet;
-  syncMyStyle();
-});
-$('btn-bag').addEventListener('click', () => { renderBag(); showOverlay('bag-overlay'); });
-$('bag-close').addEventListener('click', () => hideOverlay('bag-overlay'));
+$('bag-hats').addEventListener('click', (ev) => wear('hat', ev));
+$('bag-pets').addEventListener('click', (ev) => wear('pet', ev));
+const closeBag = () => overlays.hide('bag-overlay');
+$('btn-bag').addEventListener('click', () => { closeMenu(); renderBag(); overlays.show('bag-overlay'); });
+$('bag-close').addEventListener('click', closeBag);
+overlays.define('bag-overlay', { close: closeBag });
 
 // iOS/크롬 오디오 잠금 해제 (첫 사용자 제스처)
-addEventListener('pointerdown', function unlockOnce() {
+function unlockOnce() {
   BQ.unlockAudio();
   removeEventListener('pointerdown', unlockOnce);
-}, { once: true });
+  removeEventListener('keydown', unlockOnce);
+}
+addEventListener('pointerdown', unlockOnce);
+addEventListener('keydown', unlockOnce);
+
+// 걸으면서 다른 손가락으로 누르면 click이 오지 않는 기기가 있어 누르는 순간에 반응한다
+function onPress(el, fn) {
+  el.addEventListener('pointerdown', (e) => { e.preventDefault(); fn(); });
+  el.addEventListener('click', (e) => { if (e.detail === 0) fn(); });
+}
+
+// ---------- 목표 칩 · 문제 열기 버튼 ----------
+function tickObjective() {
+  if (quiz && !allAnswered()) {
+    const total = quiz.questions.length, done = answeredCount();
+    const t = engine.nextQuiz();
+    const height = t && t.dy > 3 ? ' · 위쪽 ⬆' : t && t.dy < -3 ? ' · 아래쪽 ⬇' : '';
+    renderObjective({
+      bearing: t ? t.bearing : null, emoji: '❓',
+      title: t ? `${t.index + 1}번 문제 · ${Math.round(t.dist)}칸` : '문제 블록을 찾아요',
+      detail: `${total}개 중 ${done}개${height}`,
+      label: total - done > 1 ? '누르면 다른 문제를 가리켜요' : '',
+    });
+  } else if (quiz) {
+    renderObjective({ emoji: '🏁', title: '모두 풀었어요!', detail: '복습하러 가기 ▶', label: '누르면 결과와 다시 볼 개념을 보여줘요' });
+  } else if (canReview()) {
+    renderObjective({ emoji: '📚', title: '선생님을 기다리는 중', detail: '자유 놀이 · 눌러서 복습하기', label: '누르면 다시 볼 개념을 보여줘요' });
+  } else {
+    renderObjective({ emoji: '⏳', title: '선생님을 기다리는 중', detail: '자유 놀이' });
+  }
+}
+onPress($('objective'), () => {
+  if (!stateLoaded || overlays.any()) return;
+  if (quiz && !allAnswered()) { engine.cycleQuizTarget(); BQ.sound('click'); tickObjective(); }
+  else if (canReview()) showResult();
+});
+let nearQuiz = null;
+const promptBtn = document.querySelector('#quiz-prompt button');
+function tickPrompt() {
+  const near = overlays.any() ? null : engine.nearestQuizBlock();
+  nearQuiz = near && lastQuiz && lastQuiz.questions[near.index] && stateOf(near.index) !== 'hidden' ? near.index : null;
+  $('quiz-prompt').style.display = nearQuiz === null ? 'none' : 'block';
+  if (nearQuiz === null) return;
+  const n = nearQuiz + 1;
+  const text = (myAnswers[nearQuiz] ? `📚 ${n}번 복습하기` : myPending[nearQuiz] ? `💡 ${n}번 다시 풀기` : `❓ ${n}번 문제 풀기`) + (byTouch() ? '' : ' (E)');
+  if (promptBtn.textContent !== text) promptBtn.textContent = text;
+}
+function openNear() { if (nearQuiz !== null && !overlays.any()) tryOpenQuiz(nearQuiz); }
+onPress(promptBtn, openNear);
+
+// ---------- 연결 안내 ----------
+let netStatus = '';
+let peers = null;          // 정적 사이트에서만: {teacher, students}
+let emptyT = null, emptyDismissed = false, offlineT = null;
+async function startSolo() {
+  // 정적 사이트의 혼자 체험 — 새 자리로 들어가고, 원래 자리는 첫 화면의 '이어서 하기'에 남는다
+  try {
+    const code = window.BQShim.SOLO_CODE;
+    const res = await fetch('api/join', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, name: session.name, avatar: session.avatar }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    const seat = { classId: data.classId, studentId: data.student.id, secret: data.student.secret, code, name: data.student.name || session.name, avatar: session.avatar };
+    persistCombat();
+    const seats = readStore('bq_seats', []);
+    const rest = (Array.isArray(seats) ? seats : []).filter((s) => s && s.studentId !== seat.studentId && s.studentId !== session.studentId);
+    writeStore('bq_seats', [seat, session, ...rest].slice(0, 30));
+    writeStore('bq_student', seat);
+    location.reload();
+  } catch { toast('혼자 체험을 열지 못했어요. 첫 화면에서 다시 해 봐요', 2800); }
+}
+const soloButton = () => (STATIC && !solo ? [{ label: '🌱 혼자 체험하기', run: startSolo }] : []);
+function checkEmptyRoom() {
+  clearTimeout(emptyT);
+  if (!STATIC || solo) return;
+  const empty = netStatus === 'connected' && peers && !peers.teacher && peers.students === 0 && !quiz;
+  if (!empty) { notice.hide('empty'); return; }
+  if (emptyDismissed || notice.isOpen('empty')) return;
+  // 선생님 기기가 잠깐 끊긴 것일 수 있어 조금 기다렸다가 알린다
+  emptyT = setTimeout(() => {
+    notice.show('empty', `이 코드(${session.code})에 아직 아무도 없어요. 코드를 다시 확인해 볼까요?`,
+      [{ label: '⌨️ 코드 다시 입력', main: true, run: () => { location.href = './?code='; } }, ...soloButton()],
+      () => { emptyDismissed = true; });
+  }, 7000);
+}
+function onNetStatus(status) {
+  netStatus = status;
+  setNetChip(status);
+  clearTimeout(offlineT);
+  if (status === 'connected') notice.hide('offline');
+  if (status === 'offline') {
+    notice.show('offline', '우리 반에 연결하지 못했어요. 지금은 혼자 놀 수 있고, 연결되면 바로 이어져요.',
+      [{ label: '🔄 다시 연결', main: true, run: () => location.reload() }, ...soloButton()]);
+  }
+  checkEmptyRoom();
+}
 
 // ---------- 상태 로드 / 재동기화 ----------
+function dropSession() {
+  try { localStorage.removeItem('bq_student'); } catch { /* 무시 */ }
+  const seats = readStore('bq_seats', []);
+  if (Array.isArray(seats)) writeStore('bq_seats', seats.filter((s) => s && s.studentId !== session.studentId));
+}
 async function fetchState() {
-  const qs = new URLSearchParams({
-    classId: session.classId, studentId: session.studentId, secret: session.secret || '',
-  });
-  const res = await fetch(`api/student/state?${qs}`);
+  const qs = new URLSearchParams({ classId: session.classId, studentId: session.studentId, secret: session.secret || '' });
+  const { res, data } = await request(`api/student/state?${qs}`);
   if (res.status === 404) {
-    // 세션이 무효(학급/학생 삭제 또는 인증 실패)일 때만 세션을 버린다
-    localStorage.removeItem('bq_student');
-    location.href = './';
+    // 학급이나 학생 기록이 없어졌을 때만 저장된 자리를 버린다
+    dropSession();
+    location.href = `./?code=${encodeURIComponent(session.code || '')}&why=seat`; // 첫 화면이 까닭을 알려 준다
     return null;
   }
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || '상태를 불러오지 못했습니다.');
+  if (!res.ok || !data.student) throw new Error(data.error || '상태를 불러오지 못했어요.');
   return data;
 }
 
 function applyState(data, { silent } = {}) {
   me = data.student;
-  board = data.leaderboard;
-  if (data.inventory) inventory = normalizeInventory(data.inventory);
-  if (selectedDecor && !(inventory.decors[selectedDecor] > 0)) selectedDecor = ownedDecorTypes()[0] || null;
-  renderTop();
-  renderCoins();
-  renderHotbar();
-  if (engine) { engine.setStyle('me', { hat: inventory.hat, pet: inventory.pet }); engine.setArmor(currentArmor()); renderCombat(); }
+  settings = { ...settings, ...data.settings };
+  solo = Boolean(data.solo);
+  takeInventory(data.inventory);
+  if (oldCombatRecord) {
+    // 주운 코인을 저장하지 않던 예전 기록: 쓴 코인이 가진 코인보다 많으면 영영 0개가 되므로 한 번만 맞춘다
+    coinsSpent = Math.min(coinsSpent, inventory.coins + localCoins);
+    oldCombatRecord = false;
+    persistCombat();
+  }
+  engine.setStyle('me', { hat: inventory.hat, pet: inventory.pet });
+  engine.setArmor(currentArmor());
+  renderTop(); renderCoins(); renderHotbar(); renderCombat();
+  renderClassName(data);
+  takeBoard(data.leaderboard);
 
   const active = data.activeQuiz;
-  if (active) {
-    const sameQuiz = quiz && quiz.id === active.id;
-    if (!sameQuiz || openQuestion == null) {
-      adoptQuiz(active, data.myAnswers);
-    } else {
-      // 문항을 푸는 중이면 화면은 유지하고 답안만 병합
-      quiz = active;
-      myAnswers = Object.assign(data.myAnswers || {}, myAnswers);
-      renderHearts();
-    }
-    if (silent) return;
-    const remain = active.questions.length - answeredCount();
-    if (remain <= 0) showResult();
-    else {
-      if (answeredCount() === 0 && localStorage.getItem('bq_help_seen')) showIntro();
-      toast(`❓ 퀘스트 진행 중: 황금 블록 ${remain}개 남음`, 3000);
-    }
-  } else {
-    if (quiz && silent) {
-      // 끊긴 사이 퀴즈가 종료됨 — 블록은 남겨 복습 모드로 전환
-      if (openQuestion != null) { hideOverlay('quiz-overlay'); openQuestion = null; practiceOpen = false; }
-      showResult();
-      retireQuiz();
-    } else if (!silent) {
-      toast('⛏️ 자유 시간! 선생님이 퀴즈를 시작하면 황금 블록이 나타나요', 3200);
-    }
-  }
+  if (active && lastQuiz && lastQuiz.id === active.id) {
+    // 같은 퀴즈 — 풀고 있는 화면은 건드리지 않고 기록만 맞춘다
+    quiz = active;
+    lastQuiz = active;
+    myAnswers = { ...myAnswers, ...data.myAnswers };
+    myPending = { ...myPending, ...data.pending };
+    for (const i of Object.keys(myAnswers)) delete myPending[i];
+    if (openQ && openQ.quiz.id === active.id) openQ.quiz = active;
+    drawQuizBlocks();
+  } else if (active) {
+    startNewQuiz(active, data.myAnswers, data.pending, { intro: silent });
+  } else if (quiz) {
+    // 끊긴 사이 퀴즈가 끝났다
+    if (data.reviewQuiz && data.reviewQuiz.id === quiz.id) myAnswers = { ...myAnswers, ...data.reviewAnswers };
+    endQuiz();
+  } else if (data.reviewQuiz) {
+    const same = lastQuiz && lastQuiz.id === data.reviewQuiz.id;
+    adoptReview(data.reviewQuiz, same ? { ...myAnswers, ...data.reviewAnswers } : data.reviewAnswers);
+  } else drawQuizBlocks();
+  checkEmptyRoom();
+  if (silent) return;
+
+  // 처음 들어왔을 때
+  if (!quiz) { startHintsIfFirst(); return; }
+  if (!answeredCount() && !Object.keys(myPending).length) { showIntro(); return; }
+  const remain = quiz.questions.length - answeredCount();
+  if (remain > 0) toast(`❓ 문제가 ${remain}개 남았어요. 이어서 풀어 봐요!`, 3000, { key: 'quiz', quest: true });
+  startHintsIfFirst();
+}
+// 새 퀴즈를 받는다. 이전 퀴즈 화면은 정리한다.
+function startNewQuiz(q, answers, pending, { intro }) {
+  if (openQ) closeQuizOverlay({ silent: true });
+  resultAfterClose = false;
+  if (overlays.isOpen('result-overlay')) overlays.hide('result-overlay');
+  adoptQuiz(q, answers, pending);
+  checkEmptyRoom();
+  if (intro && !answeredCount()) { BQ.sound('start'); showIntro(); }
 }
 
+// 상태를 받아 오는 사이 퀴즈가 시작·종료되면 낡은 응답이므로 다시 받는다
+let quizSeq = 0;
 async function refreshState({ silent } = {}) {
+  const at = quizSeq;
   const data = await fetchState();
-  if (!data) return; // 세션 무효 — 리다이렉트 중
+  if (!data) return; // 자리가 없어짐 — 첫 화면으로 이동 중
+  if (at !== quizSeq) { await refreshState({ silent }); return; }
   applyState(data, { silent });
 }
+const resync = () => refreshState({ silent: true }).catch(() => { /* 다음 연결 때 다시 맞춘다 */ });
 
 // ---------- 게임 시작 (엔진 생성 + 소켓 연결 + 이벤트 배선) ----------
 function startGame(data) {
   // 엔진: 서버가 알려준 맵으로 생성한다
+  mapKey = data.mapKey || 'classic';
   engine = createEngine({
     canvas: $('game-canvas'),
     classSeed: hashStr(session.classId),
@@ -789,8 +1354,10 @@ function startGame(data) {
     playerName: session.name,
     mapKey: data.mapKey || 'classic',
   });
+  applySettings();
 
   // ---------- 컨트롤 ----------
+  let looked = 0;
   controls = createControls({
     canvas: $('game-canvas'),
     joystickEl: $('joy'),
@@ -798,23 +1365,31 @@ function startGame(data) {
     jumpBtn: $('btn-jump'),
     actionBtn: $('btn-act'),
     callbacks: {
-      move: (x, y) => engine.setMove(x, y),
+      move: (x, y) => { engine.setMove(x, y); moveHeld = Boolean(x || y); },
       jump: () => engine.jump(),
       jumpHold: (v) => engine.setJumpHeld(v), // 꾹 누르면 제트팩 (연료 있을 때)
-      drag: (dx, dy) => engine.rotateCamera(dx, dy),
+      drag: (dx, dy) => {
+        engine.rotateCamera(dx, dy);
+        looked += Math.abs(dx) + Math.abs(dy);
+        if (looked > 80) hints.did('look');
+      },
       tap: (x, y) => useToolAt(x, y),
       action: () => {
         const slot = SLOTS[selectedSlot].id;
         if (slot === 'gun') doShoot();
         else if (slot === 'bomb') doBomb();
         else if (slot === 'firework') doFirework();
-        else if (slot === 'block' || slot === 'decor') doPlace(null); // 액션 버튼 = 정면 설치
+        else if (slot === 'block' || slot === 'decor') doPlace(null); // 버튼 = 정면에 놓기
         else useToolAt(innerWidth / 2, innerHeight / 2);
       },
       slot: (i) => selectSlot(i),
+      interact: openNear,
+      menu: openMenu,
+      inputKind: noteInput,
+      // 키보드로 걷기 시작하면 화면 조이스틱을 치운다 (마우스만 쓰는 전자칠판에는 남겨 둔다)
+      keyMove: () => document.documentElement.classList.add('keys-move'),
     },
   });
-  syncControlLock(); // 부팅 전 열린 오버레이(도움말 등)의 잠금 상태를 반영
 
   // ---------- 엔진 콜백 ----------
   engine.setOnBombExploded((pos, destroyed) => {
@@ -825,38 +1400,42 @@ function startGame(data) {
   engine.setOnProjectileHit((hit) => {
     const type = engine.removeBlock(hit.key);
     if (type) {
-      if (socket.connected) socket.emit('w:break', { key: hit.key });
+      emitWorld('w:break', { key: hit.key });
       if (type === 'crate') grantLoot();
     }
   });
 
-  // ---------- 아이템 픽업 ----------
+  // ---------- 아이템 줍기 ----------
+  const gotItem = (msg) => toast(msg, 1800, { key: 'loot' });
   engine.on('itemPickup', (type, def) => {
-    if (type === 'boots') { engine.setSpeedBoost(10000); toast(`${def.emoji} ${def.label}! 10초간 빠르게!`); }
-    else if (type === 'gun') { inv.ammo += 8; toast(`${def.emoji} ${def.label} 탄약 +8!`); }
-    else if (type === 'bomb') { inv.bombs += 2; toast(`${def.emoji} ${def.label} +2!`); }
-    else if (type === 'gem') { inv.blocks += 6; toast(`${def.emoji} 블록 +6!`); }
-    else if (type === 'jet') { engine.addJetFuel(6); toast(`${def.emoji} ${def.label}! 연료 +6초 — 점프를 꾹!`); }
-    else if (type === 'firework') { inv.fireworks += 2; toast(`${def.emoji} ${def.label} +2!`); }
+    if (type === 'boots') { engine.setSpeedBoost(10000); gotItem(`${def.emoji} 10초 동안 빨라져요!`); }
+    else if (type === 'gun') { inv.ammo += 8; gotItem(`${def.emoji} 탄약 +8`); }
+    else if (type === 'bomb') { inv.bombs += 2; gotItem(`${def.emoji} 폭탄 +2`); }
+    else if (type === 'gem') { inv.blocks += 6; gotItem(`${def.emoji} 블록 +6`); }
+    else if (type === 'jet') { engine.addJetFuel(6); gotItem(`${def.emoji} 제트팩 연료 +6초! 점프를 꾹 눌러요`); }
+    else if (type === 'firework') { inv.fireworks += 2; gotItem(`${def.emoji} 폭죽 +2`); }
     else if (type === 'coin') {
-      // 황금 시간엔 코인 2배 (토스트는 생략 — 자주 발생)
-      const gain = Date.now() < goldenUntil ? 2 : 1;
-      localCoins += gain;
+      localCoins += Date.now() < goldenUntil ? 2 : 1; // 코인 2배 시간
       BQ.sound('coin');
       renderCoins();
     }
     renderHotbar();
+    persistSoon();
   });
 
   // ---------- 월드 이벤트 ----------
-  engine.on('treasureOpen', () => {
-    // 보물상자 보상: 코인 +15(로컬 표시) + 폭죽 +2
+  const today = new Date().toDateString();
+  if (chests.map !== mapKey || chests.day !== today) chests = { map: mapKey, day: today, opened: [] };
+  engine.markTreasuresOpened(chests.opened);
+  engine.on('treasureOpen', (index) => {
+    chests.opened.push(index);
     localCoins += 15;
     inv.fireworks += 2;
     renderCoins();
     renderHotbar();
+    persistCombat(); // 바로 새로고침해도 또 열리지 않게 곧장 저장한다
     BQ.sound('reward');
-    toast('🎁 보물상자 발견! ⭐ 코인 +15 · 🎆 폭죽 +2', 2600);
+    toast('🎁 보물상자를 찾았어요! 코인 +15, 폭죽 +2', 2600, { key: 'loot' });
   });
   engine.on('animalTouch', (kind) => {
     BQ.sound(kind); // 'chicken' | 'pig'
@@ -870,49 +1449,67 @@ function startGame(data) {
   engine.setArmor(currentArmor());
   engine.on('zombieKilled', ({ level, points, name }) => {
     killCount += 1;
-    // 처치 시 코인도 지급 (강한 좀비일수록 많이) → 코인으로 총 업그레이드
+    // 물리치면 코인도 준다 (강한 좀비일수록 많이) → 코인으로 총을 강화한다
     const coinGain = KILL_COINS[level] || 2;
     localCoins += coinGain;
-    persistCombat();
+    persistSoon();
     renderCoins();
-    BQ.floatText(innerWidth / 2 - 40, innerHeight / 3, `+${points}P`, '#9acd32');
-    if (level <= 2) toast(`💀 ${name} 처치! +${points}P · ⭐+${coinGain}`, 1800); // 강한 좀비만 알림
-    awardKill(level);
+    if (level <= 2) toast(`⚔️ ${name} 물리치기 성공! 코인 +${coinGain}`, 1800, { key: 'fight' }); // 강한 좀비만 알림
+    awardKill(level, points);
+  });
+  let warnedAt = 0;
+  engine.on('zombieWarning', () => {
+    if (Date.now() - warnedAt < 8000) return;
+    warnedAt = Date.now();
+    toast('⚠️ 좀비가 달려들어요! 옆으로 피해요', 1600, { key: 'fight' });
   });
   engine.on('playerHurt', () => { renderCombat(); flashDamage(); });
-  engine.on('playerDown', () => { toast('💀 쓰러졌어요! 안전한 곳에서 다시 시작합니다', 2400); BQ.sound('wrong'); renderCombat(); });
-
-  $('btn-gun-up').addEventListener('click', upgradeGun);
+  engine.on('playerDown', () => {
+    toast('💫 쓰러졌어요. 안전한 곳에서 다시 시작해요', 2400, { key: 'fight' });
+    BQ.sound('wrong');
+    renderCombat();
+  });
   renderCombat();
-  // 체력/방어력 HUD 주기적 갱신 (물림·회복 반영)
-  setInterval(renderCombat, 200);
-  // 탄약 서서히 재충전 (좀비와 계속 싸울 수 있도록, 최대 50) — 아이템 픽업은 즉시 보충
+  // 탄약은 조금씩 다시 찬다 (최대 50) — 아이템과 문제 보상은 바로 채워진다
   setInterval(() => {
-    if (inv.ammo < 50) { inv.ammo += 1; if (SLOTS[selectedSlot].id === 'gun') renderHotbar(); }
+    if (inv.ammo < 50) { inv.ammo += 1; renderHotbar(); }
   }, 1500);
+
+  // ---------- 달리기 기록 ----------
   engine.on('courseStart', () => {
     courseStartAt = Date.now();
-    $('course-timer').style.display = 'block';
-    toast('🏁 타임어택 시작! 꼭대기 골 링까지 달려요!', 2200);
+    toast('🏁 달리기 시작! 꼭대기 금빛 고리까지 달려요', 2200, { key: 'course' });
     BQ.sound('start');
   });
+  engine.on('courseCancel', () => { courseStartAt = 0; setTimer('course', null); });
   engine.on('courseEnd', (sec) => {
     courseStartAt = 0;
-    $('course-timer').style.display = 'none';
-    const best = Number(localStorage.getItem('bq_course_best') || 0);
+    setTimer('course', null);
+    const recordKey = `bq_course_best_${session.studentId}_${mapKey}`;
+    const best = Number(readStore(recordKey, 0));
     if (!best || sec < best) {
-      localStorage.setItem('bq_course_best', String(sec));
-      toast(`🏁 완주! ${sec.toFixed(1)}초 — ✨ 신기록!`, 2800);
+      writeStore(recordKey, sec);
+      toast(`🏁 ${sec.toFixed(1)}초! ✨ 내 최고 기록이에요`, 2800, { key: 'course' });
       BQ.sound('levelup');
     } else {
-      toast(`🏁 완주! ${sec.toFixed(1)}초 (최고 기록 ${best.toFixed(1)}초)`, 2600);
+      toast(`🏁 ${sec.toFixed(1)}초 (내 최고 기록 ${best.toFixed(1)}초)`, 2600, { key: 'course' });
       BQ.sound('correct');
     }
   });
   engine.on('crowned', () => {
-    toast('👑 왕관 정복!', 2400);
+    toast('👑 왕관을 찾았어요!', 2400, { key: 'course' });
     BQ.sound('crown');
   });
+
+  // ---------- 3D 화면이 끊겼을 때 ----------
+  let lostT = null;
+  engine.on('contextLost', () => {
+    const show = (ok) => ask({ title: '🖼️ 화면을 다시 그리는 중이에요', text: ok ? '오래 걸리면 아래 버튼을 눌러 주세요. 점수는 그대로예요.' : '잠깐만 기다려 주세요. 점수는 그대로예요.', ok, onOk: () => location.reload() });
+    show(null);
+    clearTimeout(lostT);
+    lostT = setTimeout(() => show('다시 열기'), 5000);
+  });
+  engine.on('contextRestored', () => { clearTimeout(lostT); overlays.hide('confirm-overlay'); });
 
   // ---------- 존 배경음 ----------
   engine.onZoneChange((zoneKey) => BQ.music.start(zoneKey));
@@ -920,27 +1517,37 @@ function startGame(data) {
 
   // ---------- 서버 연동 ----------
   socket = io();
+  if (!STATIC) onNetStatus('connecting');
+  socket.on('net:status', ({ status }) => onNetStatus(status)); // 정적 사이트가 보내 준다
+  socket.on('room:peers', (p) => { peers = p; checkEmptyRoom(); });
+  socket.on('disconnect', () => {
+    if (STATIC) return;
+    onNetStatus('reconnecting');
+    offlineT = setTimeout(() => onNetStatus('offline'), 15000);
+  });
   socket.on('connect', () => {
+    if (!STATIC) onNetStatus('connected');
+    const p = engine.player;
     socket.emit('join', {
       classId: session.classId, role: 'student',
       studentId: session.studentId, secret: session.secret, mode: 'world',
+      x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw,
     });
     // 재접속이라면 끊긴 사이 놓친 퀴즈 시작/종료/답안 상태를 다시 맞춘다
-    if (stateLoaded) refreshState({ silent: true }).catch(() => { /* 다음 재접속에서 재시도 */ });
+    if (stateLoaded) resync();
   });
+  const addFriend = (p) => {
+    engine.addRemote(p.id, p);
+    if (p.hat || p.pet) engine.setStyle(p.id, { hat: p.hat || null, pet: p.pet || null });
+  };
   socket.on('world:state', ({ diffs, players }) => {
     engine.applyDiffs(diffs);
-    for (const p of players || []) {
-      engine.addRemote(p.id, p);
-      if (p.hat || p.pet) engine.setStyle(p.id, { hat: p.hat || null, pet: p.pet || null });
-    }
+    for (const p of players || []) if (p.id !== session.studentId) addFriend(p);
   });
   socket.on('p:join', (p) => {
-    if (p.id !== session.studentId) {
-      engine.addRemote(p.id, p);
-      if (p.hat || p.pet) engine.setStyle(p.id, { hat: p.hat || null, pet: p.pet || null });
-      toast(`👋 ${p.name} 님이 입장했어요`, 1500);
-    }
+    if (p.id === session.studentId) return;
+    addFriend(p);
+    toast(`👋 ${p.name} 친구가 들어왔어요`, 1500, { key: 'join' });
   });
   socket.on('p:leave', ({ id }) => engine.removeRemote(id));
   socket.on('p:move', (m) => {
@@ -973,8 +1580,9 @@ function startGame(data) {
       if (DECOR_TYPES.includes(t)) inventory.decors[t] = (inventory.decors[t] || 0) + 1;
       else inv.blocks += 1;
       renderHotbar();
+      persistSoon();
     }
-    toast('🧱 지금은 설치할 수 없어요!', 1800);
+    toast('🧱 지금은 여기에 놓을 수 없어요', 1800, { key: 'tool' });
   });
   socket.on('w:bomb', ({ x, y, z, keys, by, more }) => {
     if (by === session.studentId) return;
@@ -991,78 +1599,151 @@ function startGame(data) {
     if (s.id === session.studentId) return;
     engine.shootFrom(new engine.THREE.Vector3(s.x, s.y, s.z), new engine.THREE.Vector3(s.dx, s.dy, s.dz), { remote: true });
   });
-  socket.on('quiz:launched', ({ quiz: q }) => {
-    const sameQuiz = quiz && quiz.id === q.id;
-    // 열려 있던 문항/결과 화면 정리
-    if (openQuestion != null) { hideOverlay('quiz-overlay'); openQuestion = null; practiceOpen = false; }
-    if (openOverlays.has('result-overlay')) hideOverlay('result-overlay');
-    if (sameQuiz) {
-      // 같은 퀴즈 재시작: 내 답안 기록은 유지한다
-      adoptQuiz(q, myAnswers);
-      toast('❓ 퀴즈가 다시 시작되었어요!', 2000);
-      return;
+
+  // ---------- 퀴즈 알림 ----------
+  socket.on('quiz:launched', ({ quiz: q, launchId: id }) => {
+    // 다시 연결될 때마다 같은 퀴즈가 또 올 수 있다 — 풀던 화면을 그대로 둔다
+    if (quiz && quiz.id === q.id) { launchId = id || launchId; return; }
+    if (id && id === launchId) return;
+    launchId = id || null;
+    quizSeq += 1;
+    if (lastQuiz && lastQuiz.id === q.id) {
+      startNewQuiz(q, myAnswers, myPending, { intro: false }); // 끝낸 퀴즈를 이어서 다시 연 경우: 내 기록은 그대로
+      toast('❓ 퀴즈를 이어서 풀 수 있어요!', 2600, { key: 'quiz', quest: true });
+    } else startNewQuiz(q, {}, {}, { intro: true });
+    resync(); // 다른 화면에서 이미 푼 답이 있으면 받아 온다
+  });
+  socket.on('quiz:updated', ({ quiz: q }) => {
+    if (!lastQuiz || lastQuiz.id !== q.id) return;
+    lastQuiz = q;
+    if (quiz) quiz = q;
+    if (openQ && openQ.quiz.id === q.id) {
+      if (!q.questions[openQ.index]) closeQuizOverlay({ silent: true });
+      else {
+        openQ.quiz = q;
+        if (!openQ.done && !sending) renderQuestion();
+      }
     }
-    adoptQuiz(q, {});
-    BQ.sound('start');
-    showIntro();
+    drawQuizBlocks();
+    resync(); // 선생님이 정답을 고쳤다면 다시 채점된 기록을 받는다
   });
   socket.on('quiz:closed', ({ quizId }) => {
-    if (quiz && quiz.id === quizId) {
-      if (openQuestion != null) { hideOverlay('quiz-overlay'); openQuestion = null; practiceOpen = false; }
-      showResult();
-      retireQuiz(); // 블록은 남겨 복습 모드로 전환
+    if (!quiz || quiz.id !== quizId) return;
+    quizSeq += 1;
+    launchId = null;
+    endQuiz();
+  });
+  socket.on('leaderboard:update', (b) => {
+    const mine = b.rankings.find((r) => r.id === session.studentId);
+    if (mine) {
+      // 정적 사이트의 순위표는 친구들 기기의 옛 기록일 수 있어 내 점수를 내리지 않는다
+      me.points = STATIC ? Math.max(me.points, mine.points) : mine.points;
+      me.battlePoints = Math.max(me.battlePoints || 0, mine.battlePoints || 0);
+      renderTop();
     }
-  });
-  socket.on('leaderboard:update', (data2) => {
-    board = data2;
-    const mine = board.rankings.find((r) => r.id === session.studentId);
-    if (mine && me) { me.points = mine.points; renderTop(); }
-  });
-  socket.on('world:map', () => {
-    // 교사가 맵을 변경 — 새 맵으로 다시 접속한다 (state의 mapKey로 재부팅)
-    toast('🗺️ 선생님이 맵을 바꿨어요! 새 월드로 이동합니다...', 1500);
-    setTimeout(() => location.reload(), 1500);
+    takeBoard(b);
   });
 
-  // 내 위치 브로드캐스트 (10Hz)
-  let lastSent = { x: 0, y: 0, z: 0, yaw: 0, anim: '' };
+  // ---------- 학급 관리 알림 ----------
+  // 저장 공간이 없으면 정적 사이트의 기록이 이 창에만 남는다 — 모르고 닫지 않게 한 번 알려 준다
+  addEventListener('bq-storage', storageFull);
+  if (window.bqStorageFull) storageFull();
+  socket.on('class:settings', (d) => {
+    settings = { ...settings, ...d.settings };
+    renderRanking();
+    if (d.className) renderClassName(d);
+  });
+  socket.on('student:renamed', ({ name }) => {
+    if (!name || name === session.name) return;
+    session.name = name;
+    writeStore('bq_student', session);
+    const seats = readStore('bq_seats', []);
+    if (Array.isArray(seats)) writeStore('bq_seats', seats.map((s) => (s && s.studentId === session.studentId ? { ...s, name } : s)));
+    $('me-name').textContent = name;
+    toast(`✏️ 선생님이 닉네임을 바꿨어요: ${name}`, 3200, { quest: true });
+  });
+  socket.on('student:kicked', () => {
+    dropSession();
+    ask({ title: '교실에서 나왔어요', text: '선생님이 이 자리를 정리했어요. 코드를 다시 넣으면 들어올 수 있어요.', ok: '첫 화면으로', onOk: () => { location.href = './'; } });
+  });
+  let nextMap = null, mapGoAt = 0, mapLimit = 0;
+  // 문제나 결과를 읽는 중이면 닫을 때까지(길어도 1분) 기다렸다가 옮겨 간다
+  function tickMap(now) {
+    if (!nextMap) return;
+    if (overlays.any() && now < mapLimit) { mapGoAt = 0; return; }
+    if (!mapGoAt) {
+      mapGoAt = now + 1500;
+      toast('🗺️ 선생님이 맵을 바꿨어요! 새 월드로 이동해요', 1500, { quest: true });
+    } else if (now >= mapGoAt) {
+      try { sessionStorage.setItem('bq_map_reload', nextMap); } catch { /* 무시 */ }
+      nextMap = null;
+      location.reload();
+    }
+  }
+  socket.on('world:map', ({ mapKey: next } = {}) => {
+    // 선생님이 맵을 바꿈 — 새 맵으로 다시 연다. 같은 맵 때문에 두 번 열지는 않는다.
+    if (!next || next === nextMap) return;
+    nextMap = null;
+    if (next === mapKey) return; // 지금 맵으로 되돌렸다
+    try { if (sessionStorage.getItem('bq_map_reload') === next) return; } catch { /* 무시 */ }
+    nextMap = next;
+    mapGoAt = 0;
+    mapLimit = Date.now() + 60000;
+  });
+  try { if (sessionStorage.getItem('bq_map_reload') === mapKey) sessionStorage.removeItem('bq_map_reload'); } catch { /* 무시 */ }
+
+  // ---------- 내 위치 보내기 ----------
+  // 걷기 시작·멈춤은 바로, 걷는 동안에는 소켓이 정한 간격(없으면 0.1초)으로 보낸다
+  let last = { x: 0, y: 0, z: 0, yaw: 0, anim: '' }, lastAt = 0;
   setInterval(() => {
     if (!socket.connected) return;
-    const p = engine.player;
+    const p = engine.player, now = Date.now();
     const anim = p.moving ? 'walk' : 'idle';
-    if (
-      Math.abs(p.pos.x - lastSent.x) > 0.02 || Math.abs(p.pos.y - lastSent.y) > 0.02 ||
-      Math.abs(p.pos.z - lastSent.z) > 0.02 || Math.abs(p.yaw - lastSent.yaw) > 0.05 ||
-      anim !== lastSent.anim
-    ) {
-      lastSent = { x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, anim };
-      socket.emit('p:move', lastSent);
+    const moved = Math.abs(p.pos.x - last.x) > 0.02 || Math.abs(p.pos.y - last.y) > 0.02
+      || Math.abs(p.pos.z - last.z) > 0.02 || Math.abs(p.yaw - last.yaw) > 0.05;
+    if (anim === last.anim && (!moved || now - lastAt < (socket.sendInterval || 100) - 10)) return;
+    last = { x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, anim };
+    lastAt = now;
+    socket.emit('p:move', last);
+  }, 50);
+
+  // ---------- 화면 갱신 (체력·목표 화살표·문제 버튼·타이머) ----------
+  let walkFrom = null;
+  setInterval(() => {
+    const now = Date.now();
+    renderCombat();
+    tickObjective();
+    tickPrompt();
+    tickHome(now);
+    tickMap(now);
+    // 첫 안내의 '걸어 보기'는 실제로 두 칸쯤 움직여야 끝난다
+    if (moveHeld && hints.active()) {
+      const p = engine.player.pos;
+      if (!walkFrom) walkFrom = { x: p.x, z: p.z };
+      else if (Math.hypot(p.x - walkFrom.x, p.z - walkFrom.z) > 1.8) hints.did('move');
     }
+    const fuel = engine.getJetFuel();
+    $('fuel-bar').classList.toggle('hidden', fuel <= 0.05);
+    $('fuel-fill').style.width = `${Math.min(100, (fuel / 12) * 100)}%`;
+    if (courseStartAt) setTimer('course', `⏱ ${((now - courseStartAt) / 1000).toFixed(1)}초`);
+    const boost = engine.getBulletBoost();
+    setTimer('boost', boost > 0 ? `✨ 황금 총알 ${Math.ceil(boost)}초` : null);
+    setTimer('golden', goldenUntil > now ? `⭐ 코인 2배 ${Math.ceil((goldenUntil - now) / 1000)}초` : null);
   }, 100);
 
-  // 제트 연료 게이지 + 타임어택 타이머 갱신
-  setInterval(() => {
-    const fuel = engine.getJetFuel();
-    const bar = $('fuel-bar');
-    if (fuel > 0.05) {
-      bar.classList.remove('hidden');
-      $('fuel-fill').style.width = `${Math.min(100, (fuel / 12) * 100)}%`;
-    } else {
-      bar.classList.add('hidden');
-    }
-    if (courseStartAt) $('course-timer').textContent = `⏱ ${((Date.now() - courseStartAt) / 1000).toFixed(1)}초`;
-  }, 120);
-
-  // 황금 시간: 5분마다 30초 동안 코인 2배
+  // 5분마다 30초 동안 코인 2배
   setInterval(() => {
     goldenUntil = Date.now() + 30000;
-    toast('✨ 황금 시간! 30초 동안 코인 2배!', 2600);
+    toast('⭐ 30초 동안 코인이 2배예요!', 2600);
     BQ.sound('reward');
   }, 300000);
 
-  // 초기 상태 반영 → 로딩 오버레이 해제
-  applyState(data);
+  // 초기 상태 반영 → 로딩 화면 해제
   stateLoaded = true;
+  applyState(data);
+  // 정적 사이트는 접속 직후 친구들의 기록이 차례로 모인다. 다 모인 뒤부터 늘어난 것만 축하한다.
+  setTimeout(() => { goalSettled = true; engine.setClassStage(goalStage); }, STATIC && !solo ? 15000 : 0);
+  syncControlLock();
   $('loading-overlay').classList.add('hidden');
 
   // 개발/디버그용 훅 (콘솔에서 월드 조작 가능)
@@ -1071,28 +1752,31 @@ function startGame(data) {
     get quiz() { return quiz; },
     get inv() { return inv; },
     get inventory() { return inventory; },
+    get socket() { return socket; },
+    openQuiz: (i) => tryOpenQuiz(i),
   };
 }
 
 // ---------- 부팅 ----------
 (async () => {
+  if (!session) return; // 첫 화면으로 이동 중
   let data;
   for (let attempt = 0; ; attempt++) {
     try {
       data = await fetchState();
       break;
     } catch {
-      // 일시적 네트워크 오류 — 세션을 지우지 않고 재시도
-      $('loading-msg').textContent = '📡 서버 연결 중...';
+      // 일시적 네트워크 오류 — 저장된 자리를 지우지 않고 재시도
+      $('loading-msg').textContent = attempt < 4 ? '📡 우리 반에 연결하는 중이에요…' : '📡 연결이 오래 걸려요. 인터넷이 켜져 있는지 봐 주세요. 계속 다시 해 보고 있어요.';
       await new Promise((r) => setTimeout(r, Math.min(3000, 500 * (attempt + 1))));
     }
   }
-  if (!data) return; // 세션 무효 — 리다이렉트 중
+  if (!data) return; // 첫 화면으로 이동 중
   try {
     startGame(data);
   } catch (err) {
     // 월드 생성 실패(3D 미지원 기기 등)는 다시 시도해도 같으므로 재시도하지 않고 알린다
     console.error(err);
-    window.bqBootFailed('⚠️ 3D 월드를 만들지 못했어요. 다시 시도해도 안 되면 다른 브라우저나 기기로 접속해 주세요.');
+    window.bqBootFailed('⚠️ 3D 월드를 만들지 못했어요. 다시 시도해도 안 되면 다른 브라우저나 기기로 들어와 주세요.');
   }
 })();

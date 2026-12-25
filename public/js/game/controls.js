@@ -1,7 +1,7 @@
 // 입력 컨트롤: 가상 조이스틱(터치) + 카메라 드래그 + 키보드(WASD/스페이스) + 액션 버튼
 // 태블릿(멀티터치)과 데스크톱(마우스+키보드)을 모두 지원한다.
 export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn, callbacks }) {
-  const cb = Object.assign({ move() {}, jump() {}, jumpHold() {}, drag() {}, tap() {}, action() {}, slot() {} }, callbacks);
+  const cb = Object.assign({ move() {}, jump() {}, jumpHold() {}, drag() {}, tap() {}, action() {}, slot() {}, interact() {}, menu() {}, inputKind() {} }, callbacks);
 
   // ---------- 가상 조이스틱 ----------
   let joyPointer = null;
@@ -75,10 +75,18 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
   canvas.addEventListener('pointercancel', endDrag);
   canvas.addEventListener('lostpointercapture', (e) => { if (e.pointerId === camPointer) { camPointer = null; camState = null; } });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  // 캔버스를 탭한 뒤 브라우저가 만드는 '유령 클릭'이 방금 열린 화면의 버튼을 누르지 않게 한다
+  canvas.addEventListener('touchend', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+
+  // 지금 쓰는 입력 방식(터치/키보드)을 알려 안내 문구를 맞춘다
+  let lastKind = '';
+  function noteKind(kind) { if (kind !== lastKind) { lastKind = kind; cb.inputKind(kind); } }
+  addEventListener('pointerdown', (e) => noteKind(e.pointerType === 'mouse' ? 'mouse' : 'touch'), true);
 
   // ---------- 버튼 ----------
   function bindButton(el, fn) {
     el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); fn(); });
+    el.addEventListener('click', (e) => { if (e.detail === 0) fn(); }); // 탭 키로 옮겨 와 Enter를 누른 경우
   }
   // 점프 버튼: 짧게 누르면 점프/이중 점프, 꾹 누르면 제트팩 (press/release 모두 전달)
   jumpBtn.addEventListener('pointerdown', (e) => {
@@ -90,6 +98,7 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
   jumpBtn.addEventListener('pointerup', jumpRelease);
   jumpBtn.addEventListener('pointercancel', jumpRelease);
   jumpBtn.addEventListener('pointerleave', jumpRelease);
+  jumpBtn.addEventListener('click', (e) => { if (e.detail === 0) cb.jump(); }); // Enter·화면 읽기 도구로 누른 경우
   bindButton(actionBtn, () => cb.action());
 
   // ---------- 키보드 ----------
@@ -106,14 +115,25 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
   }
   addEventListener('keydown', (e) => {
     if (!enabled) return;
-    if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const el = e.target;
+    if (el && /INPUT|TEXTAREA|SELECT/.test(el.tagName)) return;
+    // 탭 키로 고른 HUD 버튼 위에서는 Enter·스페이스가 그 버튼을 누른다. 다른 게임 키를 누르면 초점을 푼다.
+    const onButton = el && el.closest && el.closest('button, summary, a');
+    if (onButton && (e.code === 'Space' || e.code === 'Enter' || e.code === 'Tab')) return;
+    if (e.code === 'Tab' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') return;
+    if (onButton) onButton.blur();
+    noteKind('key');
+    if (e.code === 'Escape' || e.code === 'KeyM') { e.preventDefault(); if (!e.repeat) cb.menu(); return; }
+    if (e.code === 'Enter' || e.code === 'KeyE') { e.preventDefault(); if (!e.repeat) cb.interact(); return; }
     if (e.code === 'Space') {
       e.preventDefault();
       if (!e.repeat) { cb.jump(); cb.jumpHold(true); }
       return;
     }
     if (/^Digit[1-6]$/.test(e.code)) { cb.slot(Number(e.code.slice(5)) - 1); return; }
-    if (e.code === 'KeyF' && !e.repeat) { cb.action(); return; }
+    if (e.code === 'KeyF') { if (!e.repeat) cb.action(); return; }
+    if (/^(Key[WASD]|Arrow(Up|Down|Left|Right))$/.test(e.code)) cb.keyMove();
     keys.add(e.code);
     updateKeyMove();
   });

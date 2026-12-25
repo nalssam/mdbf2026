@@ -3,8 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import * as THREE from 'three';
+import { createModelBatch } from '../public/js/game/voxel-batch.js';
 import * as VOX from '../public/js/game/voxel.js';
-import { createVoxelStore } from '../public/js/game/terrain.js';
+import { createVoxelStore, buildTiles, PATTERNS, DECOR, TILE, SUN_DIR } from '../public/js/game/terrain.js';
+import { BLOCK_TYPES, MAP_DEFS } from '../public/js/game/engine.js';
 
 const SHAPES = new Set(['box', 'cylinder', 'cone', 'pyramid']);
 
@@ -104,4 +107,114 @@ test('terrain store tracks sparkle blocks', () => {
   assert.ok(s.randomTracked(s.idOf.gold, 0.5));
   s.set(2, 1, 2, 0);
   assert.equal(s.randomTracked(s.idOf.gold, 0.5), null);
+});
+
+test('좀비 다섯 종류는 색을 빼고 봐도 생김새가 다르다', () => {
+  // 색 없이 부품의 모양·위치만 비교하고, 키나 폭도 서로 겹치지 않아야 한다
+  const outline = [1, 2, 3, 4, 5].map((lv) => VOX.buildZombie(lv).parts.map((p) => p.shape + p.m.map((v) => v.toFixed(2)).join()).sort());
+  for (let a = 0; a < 5; a++) for (let b = a + 1; b < 5; b++) {
+    const other = new Set(outline[b]);
+    const same = outline[a].filter((s) => other.has(s)).length / Math.min(outline[a].length, outline[b].length);
+    assert.ok(same < 0.9, `zombie ${a + 1} and ${b + 1} share ${Math.round(same * 100)}% of parts`);
+  }
+});
+
+test('문항 블록은 상태마다 색을 빼고 봐도 모양이 다르다', () => {
+  const outline = ['pending', 'trying', 'correct', 'wrong', 'fixed'].map((s) => VOX.buildQuizBlock(s).parts.map((p) => p.shape + p.m.map((v) => v.toFixed(2)).join()).sort().join('|'));
+  assert.equal(new Set(outline).size, 5);
+});
+
+test('block patterns: every block names a real pattern and fits in one byte of layers', () => {
+  for (const [name, def] of Object.entries(BLOCK_TYPES)) {
+    assert.ok(def.tex, `${name} has no pattern`);
+    for (const face of ['side', 'top', 'bottom']) if (def.tex[face]) assert.ok(PATTERNS.includes(def.tex[face]), `${name}.${face}: ${def.tex[face]}`);
+  }
+  const t = buildTiles(BLOCK_TYPES);
+  assert.ok(t.layers <= 256, `${t.layers} layers`);
+  assert.equal(t.data.length, t.layers * TILE * TILE * 4);
+  assert.deepEqual(t.data, buildTiles(BLOCK_TYPES).data, 'two builds differ');
+});
+
+test('block patterns: materials differ in brightness pattern, not only in colour', () => {
+  const t = buildTiles(BLOCK_TYPES), seen = new Map();
+  for (const name of ['stone', 'granite', 'basalt', 'sandstone', 'marble', 'clay', 'copper', 'coal', 'diamond', 'emerald', 'amethyst', 'crystal', 'obsidian', 'brick', 'plank', 'gold', 'ice', 'tnt']) {
+    const l = t.faceLayers[name].side[0], g = [];
+    for (let i = 0; i < TILE * TILE; i++) { const o = (l * TILE * TILE + i) * 4; g.push(0.3 * t.data[o] + 0.59 * t.data[o + 1] + 0.11 * t.data[o + 2]); }
+    const mean = g.reduce((a, v) => a + v, 0) / g.length, key = g.map((v) => (v > mean * 1.02 ? 2 : v < mean * 0.94 ? 0 : 1)).join('');
+    assert.ok(new Set(key).size > 1, `${name} is flat`);
+    assert.ok(!seen.has(key), `${name} looks like ${seen.get(key)}`);
+    seen.set(key, name);
+  }
+});
+
+test('mesher: oneMesh keeps glowing faces in the same mesh and marks them', () => {
+  const s = createVoxelStore({ R: 8, yMin: -3, yMax: 12, chunk: 24, blockTypes: BLOCKS, seed: 5, oneMesh: true });
+  s.set(0, 0, 0, s.idOf.stone); s.set(3, 0, 0, s.idOf.lava);
+  const m = s.meshChunk(0);
+  assert.equal(m.unlit, null);
+  assert.equal(m.lit.faces, 12);
+  let glow = 0;
+  for (let i = 2; i < m.lit.tile.length; i += 4) glow += m.lit.tile[i];
+  assert.equal(glow, 6 * 4);
+});
+
+test('mesher: a block on the sun side darkens the top it shades', () => {
+  const topTone = (blocked) => {
+    const s = createVoxelStore({ R: 12, yMin: -3, yMax: 12, chunk: 32, blockTypes: { stone: { color: 0xffffff, vary: 0 } }, seed: 5 });
+    s.set(4, 0, 4, 1);
+    if (blocked) s.set(4 + Math.round((SUN_DIR[0] / SUN_DIR[1]) * 4), 5, 4 + Math.round((SUN_DIR[2] / SUN_DIR[1]) * 4), 1);
+    const m = s.meshChunk(0).lit;
+    for (let v = 0; v < m.position.length / 3; v++) if (m.normal[v * 4 + 1] === 127 || m.normal[v * 4 + 1] === 1) if (m.position[v * 3 + 1] === 0.5) return m.color[v * 4];
+    return -1;
+  };
+  assert.ok(topTone(true) < topTone(false) * 0.85);
+});
+
+test('decor: drawn only on a covered floor with a free cell, never solid', () => {
+  const s = newStore(), i = () => { s.markAllDirty(); let q = 0; for (const ci of [...s.dirty]) { const m = s.meshChunk(ci); if (m.lit) q += m.lit.quads - m.lit.faces; } return q; };
+  s.set(2, 0, 2, s.idOf.grass);
+  s.addDecor(2, 1, 2, 'flowerR');
+  assert.equal(i(), DECOR.flowerR.length * 5);
+  for (let ci = 0; ci < s.chunkCount; ci++) { const m = s.meshChunk(ci).lit; if (m) assert.equal(m.decorFrom, m.faces, 'decor quads come last'); }
+  assert.ok(!s.isSolid(2, 1, 2));
+  s.set(2, 1, 2, s.idOf.stone); assert.equal(i(), 0, 'covered by a block');
+  s.set(2, 1, 2, 0); s.set(2, 0, 2, 0); assert.equal(i(), 0, 'floor was dug away');
+});
+
+test('backdrop: every map has its own skyline, clouds and landmark; small and repeatable', () => {
+  const heroes = new Set(), shapes = new Set();
+  for (const [key, map] of Object.entries(MAP_DEFS)) {
+    const a = VOX.buildSkyline(map.skyline, { haze: map.sky }), b = VOX.buildSkyline(map.skyline, { haze: map.sky });
+    assert.deepEqual(a, b, key);
+    assert.ok(a.index.length / 3 < 4000, `${key}: ${a.index.length / 3} triangles`);
+    assert.ok(a.position.every(Number.isFinite) && a.color.every((v) => v >= 0 && v <= 1));
+    assert.ok(VOX.cloudField(map.skyline).length < 220);
+    assert.deepEqual(VOX.cloudField(map.skyline), VOX.cloudField(map.skyline));
+    assert.equal(map.marks.length, 3);
+    heroes.add(map.hero); shapes.add(map.skyline);
+  }
+  assert.equal(heroes.size, 6); assert.equal(shapes.size, 6);
+});
+
+test('batch: only models in front of the camera are sent, packed from slot 0 with their own colours', () => {
+  const scene = new THREE.Scene(), batch = createModelBatch(scene, { cullDistance: 50 });
+  const camera = new THREE.PerspectiveCamera(70, 2, 0.1, 200); // -Z를 본다
+  const make = (z, kind = 5) => { const m = batch.add(VOX.buildZombie(kind)); m.node.position.z = z; scene.add(m.node); return m; };
+  const behind = make(8, 1), ahead = make(-8), far = make(-60, 2);
+  const boxes = scene.children.find((o) => o.name === 'voxel-batch' && o.geometry.type === 'BoxGeometry');
+  const draw = () => { scene.updateMatrixWorld(true); camera.updateMatrixWorld(true); batch.update(camera); };
+  const parts = (inst) => inst.slots.filter((s) => s.layer.mesh === boxes);
+  const shows = (inst) => {
+    assert.equal(boxes.count, parts(inst).length);
+    parts(inst).forEach((s, i) => { const c = new THREE.Color(s.color); assert.ok(Math.abs(boxes.instanceColor.getX(i) - c.r) < 1e-6 && Math.abs(boxes.instanceColor.getZ(i) - c.b) < 1e-6, 'colour ' + i); });
+  };
+  draw(); shows(ahead);
+  camera.rotation.y = Math.PI; draw(); shows(behind);
+  camera.rotation.y = 0; batch.setTint(ahead, 0xffffff, 1); draw();
+  assert.equal(boxes.instanceColor.getY(0), 1, 'tint reaches the packed buffer');
+  batch.setTint(ahead, null); draw(); shows(ahead);
+  far.node.position.z = -30; ahead.node.visible = false; draw(); shows(far);
+  batch.remove(far); draw(); assert.equal(boxes.count, 0); assert.equal(boxes.visible, false);
+  const fresh = make(-8, 3); draw(); shows(fresh); // 반납한 자리를 다시 써도 새 색이다
+  batch.dispose();
 });

@@ -2,7 +2,8 @@
 // · 모든 모델(캐릭터·좀비·동물·아이템·퀴즈 블록·상자·포털…)의 부품을 "도형별 인스턴스 메시 1개"에 모아 그린다
 //   → 모델이 몇 개든 드로우 콜은 도형 수(4) + 그림자(1)
 // · 각 모델은 빈 Group(node)과 관절 Object3D만 가진다 — 기존 코드처럼 node.position / joint.rotation을 움직이면 된다
-// · 매 프레임 scene.onBeforeRender에서 (노드 월드행렬 × 부품 행렬)을 인스턴스 버퍼에 써 넣는다
+// · 매 프레임 scene.onBeforeRender에서 화면에 보이는 모델만 앞에서부터 차곡차곡 (노드 월드행렬 × 부품 행렬)을 써 넣는다
+//   → 등 뒤·안개 너머의 모델은 그래픽 장치로 보내지도 않는다
 import * as THREE from 'three';
 import { SHADOW_COLOR, SHADOW_OPACITY } from './voxel.js';
 
@@ -19,6 +20,12 @@ function shapeGeometry(shape) {
 }
 
 const INITIAL_CAP = { box: 4096, cylinder: 512, cone: 128, pyramid: 128 };
+const SHAPES = Object.keys(INITIAL_CAP);
+// 버퍼의 앞부분 n개 숫자만 그래픽 장치로 보낸다
+function send(attr, n) {
+  attr.clearUpdateRanges(); attr.addUpdateRange(0, n);
+  attr.needsUpdate = true;
+}
 
 export function createModelBatch(scene, { surfaceBelow = null, cullDistance = 150 } = {}) {
   // 모델 공용 재질: 텍스처·투명·발광 없는 램버트 1개 (색은 인스턴스별)
@@ -26,12 +33,11 @@ export function createModelBatch(scene, { surfaceBelow = null, cullDistance = 15
   const layers = {};
   const instances = new Set();
   const tmpColor = new THREE.Color();
-  const cull2 = cullDistance * cullDistance;
+  let cull2 = cullDistance * cullDistance;
 
   function makeMesh(geometry, cap) {
     const mesh = new THREE.InstancedMesh(geometry, material, cap);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    mesh.instanceMatrix.array.fill(0); // 0 행렬 = 크기 0 → 안 쓰는 칸은 보이지 않는다
     mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
     mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
     mesh.frustumCulled = false; // 움직이는 인스턴스 전체를 감싸는 경계를 매번 구하지 않는다
@@ -40,27 +46,24 @@ export function createModelBatch(scene, { surfaceBelow = null, cullDistance = 15
     scene.add(mesh);
     return mesh;
   }
-  for (const shape of Object.keys(INITIAL_CAP)) {
+  for (const shape of SHAPES) {
     const geometry = shapeGeometry(shape);
     const cap = INITIAL_CAP[shape];
     const mesh = makeMesh(geometry, cap);
-    layers[shape] = { shape, geometry, mesh, cap, count: 0, free: [], mat: mesh.instanceMatrix.array, col: mesh.instanceColor.array, touched: false, colTouched: false };
+    // tone = 부품마다의 색(자리 번호순), mat·col = 이번 프레임에 보이는 것만 앞에서부터, owner = 그 칸에 지금 색이 들어 있는 부품
+    layers[shape] = { geometry, mesh, cap, count: 0, free: [], tone: new Float32Array(cap * 3), mat: mesh.instanceMatrix.array, col: mesh.instanceColor.array, owner: new Int32Array(cap).fill(-1), shown: 0, colTouched: false };
   }
   function grow(layer) {
-    const cap = layer.cap * 2;
-    const mesh = makeMesh(layer.geometry, cap);
-    mesh.instanceMatrix.array.set(layer.mat);
-    mesh.instanceColor.array.set(layer.col);
-    mesh.count = layer.count;
+    const cap = layer.cap * 2, mesh = makeMesh(layer.geometry, cap), tone = new Float32Array(cap * 3);
+    tone.set(layer.tone);
     scene.remove(layer.mesh);
     layer.mesh.dispose();
-    Object.assign(layer, { mesh, cap, mat: mesh.instanceMatrix.array, col: mesh.instanceColor.array, touched: true, colTouched: true });
+    Object.assign(layer, { mesh, cap, tone, mat: mesh.instanceMatrix.array, col: mesh.instanceColor.array, owner: new Int32Array(cap).fill(-1) });
   }
   function alloc(layer) {
     if (layer.free.length) return layer.free.pop();
     if (layer.count >= layer.cap) grow(layer);
-    layer.mesh.count = ++layer.count;
-    return layer.count - 1;
+    return layer.count++;
   }
   function writeColor(layer, index, hex, tint, mix) {
     tmpColor.setHex(hex);
@@ -70,8 +73,9 @@ export function createModelBatch(scene, { surfaceBelow = null, cullDistance = 15
       tmpColor.setRGB(r + (tmpColor.r - r) * mix, g + (tmpColor.g - g) * mix, b + (tmpColor.b - b) * mix);
     }
     const o = index * 3;
-    layer.col[o] = tmpColor.r; layer.col[o + 1] = tmpColor.g; layer.col[o + 2] = tmpColor.b;
-    layer.colTouched = true;
+    layer.tone[o] = tmpColor.r; layer.tone[o + 1] = tmpColor.g; layer.tone[o + 2] = tmpColor.b;
+    const at = layer.owner.indexOf(index);
+    if (at >= 0) layer.owner[at] = -1; // 다음 그리기 때 새 색을 옮겨 담는다
   }
 
   // ----- 그림자 원반 (투명 16%, 깊이 쓰기 끔, 지면 0.06 위) -----
@@ -120,6 +124,16 @@ export function createModelBatch(scene, { surfaceBelow = null, cullDistance = 15
     shadow.touched = true;
   }
 
+  // 모델 원점에서 가장 먼 부품까지의 거리 — 관절이 어떻게 돌아도 이 반지름의 공 안에 있다
+  function reachOf(model) {
+    let far = 0;
+    for (const { m, joint } of model.parts) {
+      const j = joint ? model.joints[joint] : null, half = 0.5 * Math.hypot(m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]);
+      far = Math.max(far, (j ? Math.hypot(j.x, j.y, j.z) : 0) + Math.hypot(m[12], m[13], m[14]) + half);
+    }
+    return far + 0.1;
+  }
+
   // ----- 모델 인스턴스 -----
   // model: voxel.js의 build*() 결과. 반환값의 node를 씬(또는 다른 그룹)에 붙여 쓴다.
   function add(model, { shadow: shadowSize, scale = 1 } = {}) {
@@ -140,7 +154,7 @@ export function createModelBatch(scene, { surfaceBelow = null, cullDistance = 15
     });
     const sh = shadowSize === undefined ? model.shadow : shadowSize;
     const inst = {
-      node, joints, slots, model, hidden: true, tint: null,
+      node, joints, slots, model, tint: null, reach: reachOf(model),
       shadow: sh ? { index: allocShadow(), w: sh[0], d: sh[1] } : null,
     };
     node.userData.voxInst = inst;
@@ -150,11 +164,7 @@ export function createModelBatch(scene, { surfaceBelow = null, cullDistance = 15
   function remove(inst) {
     if (!inst || !instances.has(inst)) return;
     instances.delete(inst);
-    for (const s of inst.slots) {
-      s.layer.mat.fill(0, s.index * 16, s.index * 16 + 16);
-      s.layer.touched = true;
-      s.layer.free.push(s.index);
-    }
+    for (const s of inst.slots) s.layer.free.push(s.index);
     if (inst.shadow) { hideShadow(inst.shadow.index); shadow.free.push(inst.shadow.index); }
     if (inst.node.parent) inst.node.parent.remove(inst.node);
     inst.node.userData.voxInst = null;
@@ -184,9 +194,38 @@ export function createModelBatch(scene, { surfaceBelow = null, cullDistance = 15
     return false; // 씬에 붙어 있지 않다
   }
 
+  function putPart(s) {
+    const a = s.src.matrixWorld.elements, b = s.m, layer = s.layer, n = layer.shown++, out = layer.mat, o = n * 16;
+    const a0 = a[0], a1 = a[1], a2 = a[2], a4 = a[4], a5 = a[5], a6 = a[6], a8 = a[8], a9 = a[9], a10 = a[10];
+    out[o] = a0 * b[0] + a4 * b[1] + a8 * b[2];
+    out[o + 1] = a1 * b[0] + a5 * b[1] + a9 * b[2];
+    out[o + 2] = a2 * b[0] + a6 * b[1] + a10 * b[2];
+    out[o + 3] = 0;
+    out[o + 4] = a0 * b[4] + a4 * b[5] + a8 * b[6];
+    out[o + 5] = a1 * b[4] + a5 * b[5] + a9 * b[6];
+    out[o + 6] = a2 * b[4] + a6 * b[5] + a10 * b[6];
+    out[o + 7] = 0;
+    out[o + 8] = a0 * b[8] + a4 * b[9] + a8 * b[10];
+    out[o + 9] = a1 * b[8] + a5 * b[9] + a9 * b[10];
+    out[o + 10] = a2 * b[8] + a6 * b[9] + a10 * b[10];
+    out[o + 11] = 0;
+    out[o + 12] = a0 * b[12] + a4 * b[13] + a8 * b[14] + a[12];
+    out[o + 13] = a1 * b[12] + a5 * b[13] + a9 * b[14] + a[13];
+    out[o + 14] = a2 * b[12] + a6 * b[13] + a10 * b[14] + a[14];
+    out[o + 15] = 1;
+    if (layer.owner[n] !== s.index) { // 이 칸의 주인이 바뀌었을 때만 색을 옮긴다
+      const c = n * 3, t = s.index * 3;
+      layer.owner[n] = s.index; layer.colTouched = true;
+      layer.col[c] = layer.tone[t]; layer.col[c + 1] = layer.tone[t + 1]; layer.col[c + 2] = layer.tone[t + 2];
+    }
+  }
+
   // scene.onBeforeRender에서 호출 — 월드 행렬은 이미 갱신된 상태
+  const view = new THREE.Matrix4(), frustum = new THREE.Frustum(), ball = new THREE.Sphere();
   function update(camera) {
     const cp = camera.position;
+    frustum.setFromProjectionMatrix(view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    for (const shape of SHAPES) layers[shape].shown = 0;
     for (const inst of instances) {
       const e = inst.node.matrixWorld.elements;
       let show = shownInScene(inst.node);
@@ -195,35 +234,11 @@ export function createModelBatch(scene, { surfaceBelow = null, cullDistance = 15
         if (dx * dx + dy * dy + dz * dz > cull2) show = false; // 안개 너머는 그리지 않는다
       }
       if (!show) {
-        if (!inst.hidden) {
-          inst.hidden = true;
-          for (const s of inst.slots) { s.layer.mat.fill(0, s.index * 16, s.index * 16 + 16); s.layer.touched = true; }
-          if (inst.shadow) hideShadow(inst.shadow.index);
-        }
+        if (inst.shadow) hideShadow(inst.shadow.index);
         continue;
       }
-      inst.hidden = false;
-      for (const s of inst.slots) {
-        const a = s.src.matrixWorld.elements, b = s.m, out = s.layer.mat, o = s.index * 16;
-        const a0 = a[0], a1 = a[1], a2 = a[2], a4 = a[4], a5 = a[5], a6 = a[6], a8 = a[8], a9 = a[9], a10 = a[10];
-        out[o] = a0 * b[0] + a4 * b[1] + a8 * b[2];
-        out[o + 1] = a1 * b[0] + a5 * b[1] + a9 * b[2];
-        out[o + 2] = a2 * b[0] + a6 * b[1] + a10 * b[2];
-        out[o + 3] = 0;
-        out[o + 4] = a0 * b[4] + a4 * b[5] + a8 * b[6];
-        out[o + 5] = a1 * b[4] + a5 * b[5] + a9 * b[6];
-        out[o + 6] = a2 * b[4] + a6 * b[5] + a10 * b[6];
-        out[o + 7] = 0;
-        out[o + 8] = a0 * b[8] + a4 * b[9] + a8 * b[10];
-        out[o + 9] = a1 * b[8] + a5 * b[9] + a9 * b[10];
-        out[o + 10] = a2 * b[8] + a6 * b[9] + a10 * b[10];
-        out[o + 11] = 0;
-        out[o + 12] = a0 * b[12] + a4 * b[13] + a8 * b[14] + a[12];
-        out[o + 13] = a1 * b[12] + a5 * b[13] + a9 * b[14] + a[13];
-        out[o + 14] = a2 * b[12] + a6 * b[13] + a10 * b[14] + a[14];
-        out[o + 15] = 1;
-        s.layer.touched = true;
-      }
+      ball.center.set(e[12], e[13], e[14]); ball.radius = inst.reach * Math.hypot(e[0], e[1], e[2]);
+      if (frustum.intersectsSphere(ball)) for (const s of inst.slots) putPart(s);
       if (inst.shadow) {
         const gy = surfaceBelow ? surfaceBelow(e[12], e[13], e[14]) : null;
         if (gy === null) hideShadow(inst.shadow.index);
@@ -234,10 +249,11 @@ export function createModelBatch(scene, { surfaceBelow = null, cullDistance = 15
         }
       }
     }
-    for (const shape of Object.keys(layers)) {
-      const layer = layers[shape];
-      if (layer.touched) { layer.mesh.instanceMatrix.needsUpdate = true; layer.touched = false; }
-      if (layer.colTouched) { layer.mesh.instanceColor.needsUpdate = true; layer.colTouched = false; }
+    for (const shape of SHAPES) {
+      const layer = layers[shape], n = layer.shown;
+      layer.mesh.count = n; layer.mesh.visible = n > 0;
+      if (n) send(layer.mesh.instanceMatrix, n * 16);
+      if (layer.colTouched) { send(layer.mesh.instanceColor, n * 3); layer.colTouched = false; }
     }
     if (shadow.touched) { shadow.mesh.instanceMatrix.needsUpdate = true; shadow.touched = false; }
   }
@@ -253,7 +269,7 @@ export function createModelBatch(scene, { surfaceBelow = null, cullDistance = 15
     instances.clear();
   }
 
-  return { add, remove, removeUnder, setTint, recolor, update, stats, dispose, material };
+  return { add, remove, removeUnder, setTint, recolor, update, stats, dispose, material, setCullDistance: (d) => { cull2 = d * d; } };
 }
 
 // ----- 파티클 풀: 톤매핑 밖의 무광 상자 인스턴스 1개 -----
@@ -267,6 +283,7 @@ export function createParticlePool(scene, cap = 512) {
   mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
   mesh.frustumCulled = false;
   mesh.name = 'voxel-particles';
+  mesh.visible = false;
   scene.add(mesh);
   const M = mesh.instanceMatrix.array, C = mesh.instanceColor.array;
   const live = []; // { i, x,y,z, vx,vy,vz, life, max, size, gravity }
@@ -289,7 +306,7 @@ export function createParticlePool(scene, cap = 512) {
       const p = live[k], o = p.i * 16;
       p.life -= dt;
       if (p.life <= 0) {
-        M.fill(0, o, o + 16);
+        M.fill(0, o, o + 16); // 0 행렬 = 크기 0
         free.push(p.i);
         live.splice(k, 1);
         continue;
@@ -300,7 +317,10 @@ export function createParticlePool(scene, cap = 512) {
       M[o] = s; M[o + 5] = s; M[o + 10] = s; M[o + 15] = 1;
       M[o + 12] = p.x; M[o + 13] = p.y; M[o + 14] = p.z;
     }
-    mesh.instanceMatrix.needsUpdate = true;
+    let top = 0;
+    for (const p of live) top = Math.max(top, p.i + 1);
+    mesh.count = top; mesh.visible = top > 0; // 떠다니는 조각이 없으면 그리지 않는다
+    if (top) send(mesh.instanceMatrix, top * 16);
   }
   function dispose() { scene.remove(mesh); mesh.dispose(); geo.dispose(); mat.dispose(); live.length = 0; }
   return { spawn, update, dispose, get count() { return live.length; } };
