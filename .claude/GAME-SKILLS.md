@@ -1,6 +1,6 @@
 # 설치된 게임 개발 스킬 세트
 
-BlockQuest(복셀 게임) 작업에 쓰려고 프로젝트에 넣어 둔 공개 스킬 세트 5종입니다.
+BlockQuest(복셀 게임) 작업에 쓰려고 프로젝트에 넣어 둔 공개 스킬 세트 5종과 분필팩 0.11.0의 게이미피케이션 개발 팩입니다.
 `.claude/skills/` 아래에 있으므로 이 저장소에서 여는 모든 Claude Code 세션에서 바로 쓸 수 있습니다.
 
 | 세트 | 출처 (커밋) | 라이선스 | 내용 |
@@ -10,6 +10,8 @@ BlockQuest(복셀 게임) 작업에 쓰려고 프로젝트에 넣어 둔 공개 
 | Three.js Game Skills | majidmanzarpour/threejs-game-skills (def2d5b2525b) | MIT | 스킬 10개. `threejs-game-director`가 그래픽·게임플레이·UI·QA 스킬을 지휘 |
 | Game Creator | OpusGameLabs/game-creator (53676bd2a524) | MIT | 스킬 30개 + 에이전트 4개. `/make-game`, `/improve-game`, `/qa-game`, `threejs-game`, `threejs-perf` 등 |
 | Awesome Gamedev Agent Skills | gamedev-skills/awesome-gamedev-agent-skills (47ad654288b1) | Apache-2.0 | 스킬 82개 + 라우터. `gamedev-router`가 엔진·분야·장르별 스킬로 안내 |
+| 분필 게이미피케이션 개발 팩 0.11.0 | nalssam/bunpil_pack (32f94a7a880a) | MIT, 참고 자료는 CC BY 4.0 | 스킬 4개. `gamify-plan` 수업 설계, `edu-game` 게임 규칙·캐릭터 움직임 고르기, `voxel-world` 복셀 교육 월드, `game-tools` 도구 고르기 |
+| 분필팩 gamify 기본 묶음 | nalssam/voxcel_Edugame_studio (26d3425e04d6) | 날쌤 자료, MIT, Apache-2.0 | 스킬 7개. `voxel-style`, `game-studio`, `web-game-foundations`, `three-webgl-game`, `game-ui-frontend`, `game-playtest`, `pixel-art-sprites` |
 
 라이선스 원문은 `.claude/third-party-licenses/`에 있습니다.
 
@@ -26,8 +28,21 @@ BlockQuest(복셀 게임) 작업에 쓰려고 프로젝트에 넣어 둔 공개 
   `templates/…`라고 부르는 파일이 여기에 있습니다.
 - Awesome Gamedev는 `skills/<분류>/<스킬>` 구조를 `.claude/skills/<스킬>`로 폈습니다.
 
+- 분필팩: 설치 스크립트를 돌리지 않고 gamify 기본 묶음의 스킬 파일만 옮겼습니다. `gamify-plan`은 두 저장소에 다 있어
+  분필팩 것을 넣었고, Codex 전용 `agents/openai.yaml`은 뺐습니다. Game Studio 스킬이 읽는 참고 문서는 `.claude/references/`에 있습니다.
+- 분필팩의 선택 도구 17가지(효과음, 그림 AI 등)는 넣지 않았습니다. 필요하면 `game-tools` 스킬로 골라 더합니다.
+
+## BlockQuest에 적용하는 분필팩 원칙
+
+- 점수(XP)는 쌓이기만 하고 깎이지 않는다. 틀리면 힌트를 보여 주고 다시 도전하게 한다.
+- 이름이 들어간 순위표 대신 개인 성장과 우리 반이 함께 채우는 목표를 보여 준다.
+- 끝나면 맞힌 개수와 "다시 볼 개념"을 보여 준다.
+- 캐릭터마다 움직임을 다르게 하고(속도만 다른 것은 같은 움직임), 여럿이면 밀어내기를 함께 쓴다.
+- 색만으로 뜻을 구분하지 않고, 번쩍임과 흔들림을 줄이는 설정을 둔다.
+- 선생님이 직접 요청한 기능(총, 좀비, 동시 접속)은 팩의 일반 지침보다 우선한다.
+
 ## 지우는 법
 
 세트 하나를 빼려면 해당 스킬 폴더를 지우면 됩니다. 전부 빼려면 이 파일과 함께
 `.claude/skills`, `.claude/agents`, `.claude/docs`, `.claude/rules`, `.claude/engines`, `.claude/genres`,
-`.claude/scripts`, `.claude/hooks`, `.claude/game-creator`, `.claude/third-party-licenses`를 지웁니다.
+`.claude/scripts`, `.claude/hooks`, `.claude/game-creator`, `.claude/references`, `.claude/third-party-licenses`를 지웁니다.
