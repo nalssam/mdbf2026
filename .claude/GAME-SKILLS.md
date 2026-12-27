@@ -12,6 +12,7 @@ BlockQuest(복셀 게임) 작업에 쓰려고 프로젝트에 넣어 둔 공개 
 | Awesome Gamedev Agent Skills | gamedev-skills/awesome-gamedev-agent-skills (47ad654288b1) | Apache-2.0 | 스킬 82개 + 라우터. `gamedev-router`가 엔진·분야·장르별 스킬로 안내 |
 | 분필 게이미피케이션 개발 팩 0.11.0 | nalssam/bunpil_pack (32f94a7a880a) | MIT, 참고 자료는 CC BY 4.0 | 스킬 4개. `gamify-plan` 수업 설계, `edu-game` 게임 규칙·캐릭터 움직임 고르기, `voxel-world` 복셀 교육 월드, `game-tools` 도구 고르기 |
 | 분필팩 gamify 기본 묶음 | nalssam/voxcel_Edugame_studio (26d3425e04d6) | 날쌤 자료, MIT, Apache-2.0 | 스킬 7개. `voxel-style`, `game-studio`, `web-game-foundations`, `three-webgl-game`, `game-ui-frontend`, `game-playtest`, `pixel-art-sprites` |
+| 분필팩 gamify 선택 도구 5종 | nalssam/voxcel_Edugame_studio (26d3425e04d6) | MIT, Apache-2.0, 소리 정의는 CC0 | 스킬 7개. `voxel-modeling`·`voxel-art` 복셀 모형(총 등), `voxel-meshing`·`voxel-world-engine`·`voxel-rig-export` 복셀 엔진, `plinkfx` 효과음 정의 303개, `game-perf` 프레임 점검 |
 
 라이선스 원문은 `.claude/third-party-licenses/`에 있습니다.
 
@@ -30,7 +31,8 @@ BlockQuest(복셀 게임) 작업에 쓰려고 프로젝트에 넣어 둔 공개 
 
 - 분필팩: 설치 스크립트를 돌리지 않고 gamify 기본 묶음의 스킬 파일만 옮겼습니다. `gamify-plan`은 두 저장소에 다 있어
   분필팩 것을 넣었고, Codex 전용 `agents/openai.yaml`은 뺐습니다. Game Studio 스킬이 읽는 참고 문서는 `.claude/references/`에 있습니다.
-- 분필팩의 선택 도구 17가지(효과음, 그림 AI 등)는 넣지 않았습니다. 필요하면 `game-tools` 스킬로 골라 더합니다.
+- 분필팩의 선택 도구는 스킬 이펙트·총·그래픽 작업에 필요한 무료 도구 5종만 넣었습니다. 그림 AI처럼 요금이 드는 도구는 뺐습니다.
+  voxel-engine-kit의 `voxel-world`는 분필팩 `voxel-world`와 이름이 겹쳐 `voxel-world-engine`으로 설치했습니다.
 
 ## BlockQuest에 적용하는 분필팩 원칙
 

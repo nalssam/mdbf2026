@@ -1,0 +1,26 @@
+// xs_begin
+// author : 'voxel-modeling skill'
+// arg : { var = 'm_chance'	name = 'Chance %'	value = '7'	range = '0 100'	step = '1'	precision = '0' }
+// arg : { var = 'm_seed'	name = 'Seed'		value = '1'	range = '0 999'	step = '1'	precision = '0' }
+// xs_end
+
+// Rust speckle: voxels painted with any SELECTED palette colour turn into the CURRENT colour (pick a rust colour as
+// current, then shift-select the paint colours to weather) with the given chance. Run: xs vm_rust 7 1
+
+float hash3( vec3 p ) {
+	p = fract( p * vec3( 0.1031, 0.1030, 0.0973 ) + m_seed * 0.0137 );
+	p += dot( p, p.yxz + 33.33 );
+	return fract( ( p.x + p.y ) * p.z );
+}
+
+float map( vec3 v ) {
+	float c = voxel( v );
+	if ( c == 0.0 ) return 0.0;
+	for ( int k = 0; k < 255; k++ ) {
+		if ( k >= i_num_color_sels ) break;
+		if ( c == color_sel( float( k ) ) && c != i_color_index ) {
+			return hash3( floor( v ) ) * 100.0 < m_chance ? i_color_index : c;
+		}
+	}
+	return c;
+}

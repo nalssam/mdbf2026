@@ -1,0 +1,32 @@
+// xs_begin
+// author : 'voxel-modeling skill'
+// arg : { var = 'm_spacing'	name = 'Spacing'	value = '3'	range = '2 16'	step = '1'	precision = '0' }
+// arg : { var = 'm_face'	name = 'Face'		value = '3'	range = '0 5'	step = '1'	precision = '0' }
+// arg : { var = 'm_offset'	name = 'Offset'		value = '1'	range = '0 15'	step = '1'	precision = '0' }
+// arg : { var = 'm_color'	name = 'Rivet colour'	value = '5'	range = '1 255'	step = '1'	precision = '0' }
+// xs_end
+
+// Rivet rows: adds one-voxel rivets in the empty cells just outside a face of voxels painted with the CURRENT colour,
+// on a grid of the given spacing. Face: 0 +x, 1 -x, 2 +y (front), 3 -y, 4 +z (top), 5 -z.
+// Leave room in the model's volume on that side (rivets can't go outside it). Run: xs vm_rivets 3 3 1 5
+
+vec3 faceDir() {
+	if ( m_face < 0.5 ) return vec3( 1.0, 0.0, 0.0 );
+	if ( m_face < 1.5 ) return vec3( -1.0, 0.0, 0.0 );
+	if ( m_face < 2.5 ) return vec3( 0.0, 1.0, 0.0 );
+	if ( m_face < 3.5 ) return vec3( 0.0, -1.0, 0.0 );
+	if ( m_face < 4.5 ) return vec3( 0.0, 0.0, 1.0 );
+	return vec3( 0.0, 0.0, -1.0 );
+}
+
+float map( vec3 v ) {
+	float c = voxel( v );
+	if ( c != 0.0 ) return c;
+	vec3 n = faceDir();
+	if ( voxel( v - n ) != i_color_index ) return 0.0;
+	vec3 p = floor( v );
+	// The two coordinates that lie in the face.
+	vec2 q = abs( n.x ) > 0.5 ? p.yz : abs( n.y ) > 0.5 ? p.xz : p.xy;
+	vec2 g = mod( q - m_offset, m_spacing );
+	return ( g.x < 0.5 && g.y < 0.5 ) ? m_color : 0.0;
+}

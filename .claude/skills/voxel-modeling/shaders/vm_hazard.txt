@@ -1,0 +1,19 @@
+// xs_begin
+// author : 'voxel-modeling skill'
+// arg : { var = 'm_width'	name = 'Stripe width'	value = '2'	range = '1 16'	step = '1'	precision = '0' }
+// arg : { var = 'm_dir'	name = 'Direction'	value = '0'	range = '0 3'	step = '1'	precision = '0' }
+// xs_end
+
+// Hazard stripes: voxels of the CURRENT colour are repainted in alternating bands of the first two SELECTED colours
+// (e.g. yellow and black). Paint the area with any placeholder colour, make it current, select the two stripe colours.
+// Direction: 0 = diagonal x+z, 1 = diagonal x-z, 2 = diagonal y+z, 3 = diagonal y-z. Run: xs vm_hazard 2 0
+
+float map( vec3 v ) {
+	float c = voxel( v );
+	if ( c != i_color_index || c == 0.0 ) return c;
+	vec3 p = floor( v );
+	float t = m_dir < 0.5 ? p.x + p.z : m_dir < 1.5 ? p.x - p.z : m_dir < 2.5 ? p.y + p.z : p.y - p.z;
+	float band = mod( floor( t / m_width ), 2.0 );
+	if ( i_num_color_sels < 2 ) return c;
+	return color_sel( band );
+}
