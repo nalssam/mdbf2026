@@ -435,6 +435,16 @@ test('shots are thinned out, block changes never are', async () => {
   assert.equal(b.of('p:shoot')[0].dx, 0.1235);
 });
 
+test('shots carry the gun level and golden state, and default when an older page leaves them out', async () => {
+  const sim = makeSim();
+  const a = sim.join('a'), b = sim.join('b'), shot = { x: 0, y: 1, z: 0, dx: 0, dy: 0, dz: 1 };
+  await sim.advance(5000);
+  for (const extra of [{ level: 4, golden: true }, { level: 2 }, {}, { level: 99, golden: 'yes' }]) { a.socket.emit('p:shoot', { ...shot, ...extra }); await sim.advance(3000); }
+  const got = b.of('p:shoot').map(({ level, golden, dz }) => [level, golden, dz]);
+  assert.deepEqual(got.slice(0, 3), [[4, true, 1], [2, undefined, 1], [undefined, undefined, 1]]);
+  assert.equal(got[3][0], undefined);
+});
+
 test('30 busy pupils and a teacher stay under the message budget', async () => {
   const sim = makeSim();
   const state = roomState({ quiz: quizOf('q1'), launchId: 'q1:2', rev: 2 });

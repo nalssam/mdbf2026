@@ -822,11 +822,15 @@ io.on('connection', (socket) => {
   safeOn(socket, 'p:shoot', (shot) => {
     const { classId, role, studentId, world } = socket.data || {};
     if (role !== 'student' || !world) return;
-    socket.volatile.to(`w:${classId}`).emit('p:shoot', {
+    const msg = {
       id: studentId,
       x: Number(shot.x) || 0, y: Number(shot.y) || 0, z: Number(shot.z) || 0,
       dx: Number(shot.dx) || 0, dy: Number(shot.dy) || 0, dz: Number(shot.dz) || 0,
-    });
+    };
+    // 총 단계·황금 총알은 그림에만 쓴다. 보내지 않는 옛 화면도 있다
+    if ([1, 2, 3, 4, 5].includes(shot.level)) msg.level = shot.level;
+    if (shot.golden === true) msg.golden = true;
+    socket.volatile.to(`w:${classId}`).emit('p:shoot', msg);
   });
 
   socket.on('disconnect', () => {

@@ -3,7 +3,8 @@
 // 화면 요소(겹쳐 뜨는 창·토스트·타이머·목표 칩·첫 안내)는 hud.js, 채점 규칙은 bq-core.js가 맡는다.
 import { createEngine, BLOCK_TYPES, HAT_DEFS, PET_DEFS } from './engine.js';
 import { createControls } from './controls.js';
-import { $, ANSWER_GUARD_MS, answerKeyIndex, createOverlays, createToasts, createTimers, createNotice, createNetChip, createObjective, createHints } from './hud.js';
+import { $, ANSWER_GUARD_MS, answerKeyIndex, createOverlays, createToasts, createTimers, createNotice, createNetChip, createObjective, createHints, slotIcon, paintSlot } from './hud.js';
+import { createCombatHud } from './combat-hud.js';
 
 const readStore = (key, dflt) => { try { return JSON.parse(localStorage.getItem(key)) || dflt; } catch { return dflt; } };
 const writeStore = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* 저장 공간이 없어도 놀이는 계속된다 */ } };
@@ -97,6 +98,8 @@ function syncControlLock() {
   if (!controls || !engine) return;
   const locked = overlays.any();
   controls.setEnabled(!locked);
+  if (locked) combat.clear(); // 창 뒤에서 전투 표시가 움직이지 않게
+  showCrosshair();
   if (locked) {
     engine.setMove(0, 0);
     engine.clearJump();
@@ -156,6 +159,9 @@ function takeInventory(raw) {
   if (selectedDecor && !(inventory.decors[selectedDecor] > 0)) selectedDecor = ownedDecorTypes()[0] || null;
 }
 
+const combat = createCombatHud($('combat-hud')); // 십자선·명중 표시·숫자·다친 방향
+combat.setCalm(calm());
+
 // ---------- 핫바 / 도구 (6칸) ----------
 const SLOTS = [
   { id: 'pickaxe', icon: '⛏️', name: '곡괭이', count: null },
@@ -170,26 +176,30 @@ const slotEls = SLOTS.map((s, i) => {
   el.type = 'button';
   el.className = 'slot';
   el.title = `${s.name} (${i + 1})`;
-  el.innerHTML = '<span class="ic"></span><span class="cnt"></span>';
   el.addEventListener('pointerdown', (e) => { e.preventDefault(); selectSlot(i); });
   el.addEventListener('click', (e) => { if (e.detail === 0) selectSlot(i); });
   $('hotbar').appendChild(el);
   return el;
 });
+const isGolden = () => Boolean(engine) && engine.getBulletBoost() > 0;
+// 칸마다 지금 모습: 장식 칸은 고른 블록, 총 칸은 총 단계와 황금 총알
+const slotLook = (s) => ({ type: s.id === 'decor' ? selectedDecor : null, level: s.id === 'gun' ? gunLevel : 0, golden: s.id === 'gun' && isGolden() });
 function renderHotbar() {
-  SLOTS.forEach((s, i) => {
-    const el = slotEls[i];
-    const n = s.count ? s.count() : null;
-    el.classList.toggle('sel', i === selectedSlot);
-    el.setAttribute('aria-pressed', String(i === selectedSlot));
-    el.setAttribute('aria-label', s.name + (n === null ? '' : ` ${n}개`));
-    // 장식 칸은 고른 블록의 그림을 보여준다 (다시 누르면 종류가 바뀐다)
-    el.firstChild.textContent = s.id === 'decor' && selectedDecor ? DECOR_INFO[selectedDecor].emoji : s.icon;
-    el.lastChild.textContent = n === null ? '' : n > 999 ? '999+' : n;
-  });
-  $('btn-act').textContent = SLOTS[selectedSlot].icon;
-  $('btn-act').setAttribute('aria-label', `${SLOTS[selectedSlot].name} 쓰기`);
-  $('crosshair').style.display = SLOTS[selectedSlot].id === 'gun' ? 'block' : 'none';
+  SLOTS.forEach((s, i) => paintSlot(slotEls[i], i, { id: s.id, name: s.name, count: s.count ? s.count() : null, selected: i === selectedSlot, ...slotLook(s) }));
+  const s = SLOTS[selectedSlot], btn = $('btn-act'), icon = slotIcon(s.id, slotLook(s));
+  if (btn.dataset.icon !== icon) { btn.dataset.icon = icon; btn.innerHTML = icon; }
+  btn.setAttribute('aria-label', `${s.name} 쓰기`);
+  showCrosshair();
+  holdTool();
+}
+function showCrosshair() { combat.crosshair({ visible: SLOTS[selectedSlot].id === 'gun' && !overlays.any(), level: gunLevel, golden: isGolden() }); }
+// 고른 도구를 캐릭터 손에 쥐여 준다. 다 쓴 물건은 빈손이 된다
+function holdTool() {
+  if (!engine) return;
+  const s = SLOTS[selectedSlot], block = s.id === 'block' ? 'plank' : s.id === 'decor' ? selectedDecor : null;
+  if (s.id !== 'gun' && s.count && s.count() <= 0) engine.setHeld(null);
+  else if (block) engine.setHeld('block', { color: BLOCK_TYPES[block].color, top: BLOCK_TYPES[block].top });
+  else engine.setHeld(s.id);
 }
 function cycleDecor() {
   const owned = ownedDecorTypes();
@@ -229,6 +239,7 @@ function renderTop() {
   if (shownLevel && lv > shownLevel) {
     toast(`🎉 레벨 ${lv}이 됐어요!`, 2600, { key: 'level', quest: true });
     BQ.sound('levelup');
+    engine.showLevelUp();
   }
   shownLevel = lv;
 }
@@ -264,10 +275,10 @@ function upgradeGun() {
   if (coinBalance() < cost) { setMenuMsg(`⭐ 코인이 ${cost - coinBalance()}개 더 필요해요. 문제를 풀면 모을 수 있어요`); return; }
   coinsSpent += cost;
   gunLevel += 1;
-  engine.setGunLevel(gunLevel);
+  engine.setGunLevel(gunLevel, { show: true });
   persistCombat();
-  renderCoins(); renderGunBtn();
-  BQ.sound('levelup');
+  renderCoins(); renderGunBtn(); renderHotbar();
+  BQ.sound('gunUp');
   setMenuMsg(`🔫 총이 ${gunLevel}단계가 됐어요!`);
 }
 
@@ -290,22 +301,17 @@ const api = async (path, body) => {
   if (!res.ok) throw Object.assign(new Error(data.error || '잠시 뒤 다시 눌러 주세요.'), { status: res.status });
   return data;
 };
-// 좀비 처치 — 사냥 점수만 오른다 (배움 점수와 따로 센다)
+// 좀비 처치 — 사냥 점수만 오른다 (배움 점수와 따로 센다). 점수는 물리친 자리에 띄운다
+let lastKill = null;
 async function awardKill(level, points) {
+  const at = lastKill || { x: innerWidth / 2, y: innerHeight / 3 };
   try {
     const data = await api('api/kill', { level });
-    if (data.points > 0) BQ.floatText(innerWidth / 2 - 40, innerHeight / 3, `⚔️+${data.points}`, '#ffcf3f');
+    if (data.points > 0) combat.hit({ ...at, points: data.points });
     takeStudent({ battlePoints: data.battlePoints });
   } catch {
-    // 서버에 닿지 않으면 화면 연출만 한다
-    BQ.floatText(innerWidth / 2 - 40, innerHeight / 3, `⚔️+${points}`, '#ffcf3f');
+    combat.hit({ ...at, points }); // 서버에 닿지 않으면 화면 연출만 한다
   }
-}
-let hurtT = null;
-function flashDamage() {
-  $('hurt').classList.add('on');
-  clearTimeout(hurtT);
-  hurtT = setTimeout(() => $('hurt').classList.remove('on'), calm() ? 500 : 130);
 }
 
 function grantLoot() {
@@ -334,14 +340,15 @@ function emitBomb(pos, destroyed) {
 }
 
 function doBreak(hit) {
-  if (!hit || hit.kind !== 'block') return;
+  engine.useHeld();
+  if (!hit || hit.kind !== 'block') { BQ.sound('swing'); return; }
   if (!BLOCK_TYPES[hit.type] || !BLOCK_TYPES[hit.type].breakable) {
     toast(hit.type === 'bedrock' ? '🪨 여기가 세상의 맨 아래예요. 더는 캘 수 없어요' : '이 블록은 부술 수 없어요', 1400, { key: 'tool' });
     return;
   }
   const type = engine.removeBlock(hit.key);
   if (!type) return;
-  BQ.sound('break');
+  BQ.sound('dig');
   emitWorld('w:break', { key: hit.key });
   if (type === 'tnt') {
     // TNT를 곡괭이로 부수면 바로 폭발 (인접 파괴 + 연쇄) — 폭탄과 똑같이 동기화
@@ -389,6 +396,7 @@ function doPlace(hit) {
   }
   const key = engine.keyOf(x, y, z);
   if (engine.placeBlock(key, type)) {
+    engine.useHeld();
     if (slot === 'decor') inventory.decors[type] = (inventory.decors[type] || 0) - 1;
     else inv.blocks -= 1;
     renderHotbar();
@@ -404,14 +412,19 @@ function doShoot(x, y) {
   renderHotbar();
   persistSoon();
   const { origin, dir } = engine.shoot(x, y);
+  combat.crosshair({ spread: 1 });
   if (socket.connected) {
-    socket.emit('p:shoot', { x: origin.x, y: origin.y, z: origin.z, dx: dir.x, dy: dir.y, dz: dir.z });
+    const msg = { x: origin.x, y: origin.y, z: origin.z, dx: dir.x, dy: dir.y, dz: dir.z, level: gunLevel };
+    if (isGolden()) msg.golden = true;
+    socket.emit('p:shoot', msg);
   }
 }
 
 function doBomb() {
   if (inv.bombs <= 0) { toast('💣 폭탄이 없어요. 상자에서 찾아봐요', 1600, { key: 'tool' }); return; }
   inv.bombs -= 1;
+  engine.useHeld();
+  BQ.sound('swing');
   renderHotbar();
   persistSoon();
   engine.dropBomb(engine.player.pos);
@@ -421,10 +434,10 @@ function doBomb() {
 function doFirework() {
   if (inv.fireworks <= 0) { toast('🎆 폭죽이 없어요. 보물상자에서 찾아봐요', 1600, { key: 'tool' }); return; }
   inv.fireworks -= 1;
+  engine.useHeld();
   renderHotbar();
   persistSoon();
   engine.launchFirework();
-  BQ.sound('firework');
 }
 
 function useToolAt(x, y) {
@@ -1082,6 +1095,7 @@ document.querySelectorAll('[data-set]').forEach((b) => {
 $('set-speed').addEventListener('input', () => BQ.settings.set({ sensitivity: Number($('set-speed').value) }));
 function applySettings() {
   renderSettings();
+  combat.setCalm(calm());
   if (!engine) return;
   const s = BQ.settings.get();
   engine.setReducedMotion(s.reduceMotion);
@@ -1409,11 +1423,11 @@ function startGame(data) {
   const gotItem = (msg) => toast(msg, 1800, { key: 'loot' });
   engine.on('itemPickup', (type, def) => {
     if (type === 'boots') { engine.setSpeedBoost(10000); gotItem(`${def.emoji} 10초 동안 빨라져요!`); }
-    else if (type === 'gun') { inv.ammo += 8; gotItem(`${def.emoji} 탄약 +8`); }
-    else if (type === 'bomb') { inv.bombs += 2; gotItem(`${def.emoji} 폭탄 +2`); }
-    else if (type === 'gem') { inv.blocks += 6; gotItem(`${def.emoji} 블록 +6`); }
+    else if (type === 'gun') { inv.ammo += 8; combat.pickup('탄약 +8', 'gun'); }
+    else if (type === 'bomb') { inv.bombs += 2; combat.pickup('폭탄 +2', 'bomb'); }
+    else if (type === 'gem') { inv.blocks += 6; combat.pickup('블록 +6', 'block'); }
     else if (type === 'jet') { engine.addJetFuel(6); gotItem(`${def.emoji} 제트팩 연료 +6초! 점프를 꾹 눌러요`); }
-    else if (type === 'firework') { inv.fireworks += 2; gotItem(`${def.emoji} 폭죽 +2`); }
+    else if (type === 'firework') { inv.fireworks += 2; combat.pickup('폭죽 +2', 'firework'); }
     else if (type === 'coin') {
       localCoins += Date.now() < goldenUntil ? 2 : 1; // 코인 2배 시간
       BQ.sound('coin');
@@ -1463,7 +1477,11 @@ function startGame(data) {
     warnedAt = Date.now();
     toast('⚠️ 좀비가 달려들어요! 옆으로 피해요', 1600, { key: 'fight' });
   });
-  engine.on('playerHurt', () => { renderCombat(); flashDamage(); });
+  engine.on('playerHurt', ({ bearing }) => { renderCombat(); combat.hurt({ bearing }); });
+  engine.on('zombieHit', (hit) => {
+    lastKill = hit.kill && Number.isFinite(hit.x) ? { x: hit.x, y: hit.y } : null; // 바로 이어 오는 zombieKilled가 쓴다
+    combat.hit(hit);
+  });
   engine.on('playerDown', () => {
     toast('💫 쓰러졌어요. 안전한 곳에서 다시 시작해요', 2400, { key: 'fight' });
     BQ.sound('wrong');
@@ -1590,14 +1608,11 @@ function startGame(data) {
     for (const k of keys || []) diffs[k] = { removed: true };
     engine.applyDiffs(diffs);
     if (more) return; // 같은 폭발의 이어지는 묶음 — 연출은 첫 묶음에서 이미 했다
-    const pos = new engine.THREE.Vector3(x, y, z);
-    engine.burst(pos, 0xff8c1a, 26);
-    engine.burst(pos, 0x555555, 16);
-    BQ.sound('explosion');
+    engine.showExplosion(new engine.THREE.Vector3(x, y, z), (keys || []).length > 80 ? 4.6 : undefined); // 많이 부서졌으면 TNT만큼 크게
   });
   socket.on('p:shoot', (s) => {
     if (s.id === session.studentId) return;
-    engine.shootFrom(new engine.THREE.Vector3(s.x, s.y, s.z), new engine.THREE.Vector3(s.dx, s.dy, s.dz), { remote: true });
+    engine.shootFrom(new engine.THREE.Vector3(s.x, s.y, s.z), new engine.THREE.Vector3(s.dx, s.dy, s.dz), { remote: true, id: s.id, level: s.level || 1, golden: s.golden === true });
   });
 
   // ---------- 퀴즈 알림 ----------
@@ -1708,7 +1723,7 @@ function startGame(data) {
   }, 50);
 
   // ---------- 화면 갱신 (체력·목표 화살표·문제 버튼·타이머) ----------
-  let walkFrom = null;
+  let walkFrom = null, goldenShown = false;
   setInterval(() => {
     const now = Date.now();
     renderCombat();
@@ -1726,7 +1741,9 @@ function startGame(data) {
     $('fuel-bar').classList.toggle('hidden', fuel <= 0.05);
     $('fuel-fill').style.width = `${Math.min(100, (fuel / 12) * 100)}%`;
     if (courseStartAt) setTimer('course', `⏱ ${((now - courseStartAt) / 1000).toFixed(1)}초`);
+    if (SLOTS[selectedSlot].id === 'gun') { const at = engine.aimSpot(); combat.crosshair({ at, onTarget: at && at.zombie ? at : null }); }
     const boost = engine.getBulletBoost();
+    if (boost > 0 !== goldenShown) { goldenShown = boost > 0; renderHotbar(); }
     setTimer('boost', boost > 0 ? `✨ 황금 총알 ${Math.ceil(boost)}초` : null);
     setTimer('golden', goldenUntil > now ? `⭐ 코인 2배 ${Math.ceil((goldenUntil - now) / 1000)}초` : null);
   }, 100);

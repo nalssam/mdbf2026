@@ -105,9 +105,9 @@ export function createBuilder() {
       ];
       return add('box', m, color);
     },
-    // 옆으로 눕힌 원판(두께 0.06) — 평평한 면이 +Z를 향한다
-    plate(x, y, z, diameter, color, yaw = 0) {
-      return add('cylinder', compose(x, y, z, yaw, Math.PI / 2, 0, diameter, 0.06, diameter), color);
+    // 옆으로 눕힌 원판(기본 두께 0.06, 두껍게 하면 통) — 평평한 면이 +Z를 향한다
+    plate(x, y, z, diameter, color, yaw = 0, thick = 0.06) {
+      return add('cylinder', compose(x, y, z, yaw, Math.PI / 2, 0, diameter, thick, diameter), color);
     },
     // 바닥 없는 낮은 벽 4장 (두께 0.12)
     rim(x, y, z, w, h, d, color) {
@@ -209,14 +209,16 @@ function addFace(b, look) {
   }
 }
 
+const lookOf = (avatarKey) => AVATAR_LOOKS[globalThis.BQCore ? globalThis.BQCore.avatarKey(avatarKey) : avatarKey] || AVATAR_LOOKS.explorer;
 export function buildCharacter(avatarKey) {
-  const look = AVATAR_LOOKS[globalThis.BQCore ? globalThis.BQCore.avatarKey(avatarKey) : avatarKey] || AVATAR_LOOKS.explorer;
+  const look = lookOf(avatarKey);
   const b = createBuilder();
   const fur = look.kind === 'human' ? look.hair : look.fur;
   const hand = look.hands || (look.kind === 'human' ? look.skin : look.fur);
 
+  // 정면이 +Z이므로 캐릭터의 오른쪽은 -X — 뒤따르는 카메라에서도 화면 오른쪽이다 (꼬리는 반대편 +X)
   // 다리 (관절 2) — 신발 + 잉크색 다리
-  for (const [s, name] of [[-1, 'legL'], [1, 'legR']]) {
+  for (const [s, name] of [[1, 'legL'], [-1, 'legR']]) {
     b.beginJoint(name, s * 0.15, 0.36, 0);
     b.box(s * 0.15, 0, 0.07, 0.22, 0.16, 0.38, 'umber');
     b.box(s * 0.15, 0.14, 0, 0.21, 0.24, 0.24, 'ink');
@@ -229,7 +231,7 @@ export function buildCharacter(avatarKey) {
   b.box(0, 0.71, 0, 0.6, 0.09, 0.49, look.trim);
   for (const y of [0.49, 0.6]) b.box(0, y, 0.225, 0.05, 0.05, 0.03, look.trim === PAL.gold ? 'ivory' : 'gold');
   // 팔 (관절 2) — 소매(12° 벌어짐) + 손
-  for (const [s, name] of [[-1, 'armL'], [1, 'armR']]) {
+  for (const [s, name] of [[1, 'armL'], [-1, 'armR']]) {
     b.beginJoint(name, s * 0.32, 0.74, 0);
     b.box(s * 0.32, 0.39, 0, 0.2, 0.39, 0.28, look.shirt, 0, 0, s * 12 * DEG);
     b.box(s * 0.35, 0.32, 0, 0.18, 0.18, 0.23, hand);
@@ -363,8 +365,12 @@ export function buildZombie(level) {
   b.box(0, 1.26 + hy, 0.02 + hx, 0.6, 0.52, 0.56, c.head);
   b.box(0, 1.7 + hy, 0.02 + hx, 0.5, 0.08, 0.46, c.head);
   b.box(0, 1.6 + hy, 0.31 + hx, 0.5, 0.06, 0.04, c.body); // 눈썹
-  for (const s of [-1, 1]) b.box(s * 0.14, 1.48 + hy, 0.3 + hx, 0.13, 0.1, 0.04, SETS.temperate.accent); // 빨간 눈 = 위험 표시
-  b.box(0, 1.34 + hy, 0.3 + hx, 0.26, 0.05, 0.04, 'umber'); // 입
+  for (const s of [-1, 1]) {
+    b.box(s * 0.14, 1.44 + hy, 0.3 + hx, 0.21, 0.16, 0.03, 'ivory'); // 흰자 — 멀리서도 눈이 보인다
+    b.box(s * 0.11, 1.45 + hy, 0.32 + hx, 0.12, 0.12, 0.04, SETS.temperate.accent); // 빨간 눈 = 위험 표시
+  }
+  b.box(0, 1.3 + hy, 0.3 + hx, 0.32, 0.09, 0.04, 'umber'); // 입
+  for (const s of [-1, 1]) b.box(s * 0.08, 1.33 + hy, 0.32 + hx, 0.07, 0.06, 0.03, 'ivory'); // 이빨
   if (lv === 1) {
     // 위로 휘어 오른 뿔 한 쌍 + 넓은 어깨 갑옷 + 코뚜레
     for (const s of [-1, 1]) {
@@ -390,7 +396,7 @@ export function buildZombie(level) {
   } else if (lv === 4) {
     // 양옆으로 길게 뻗은 더듬이 + 등 가시 3개
     for (const s of [-1, 1]) {
-      b.beam(s * 0.2, 1.74, 0.02, s * 0.62, 1.98, 0.02, 0.07, 'umber');
+      b.beam(s * 0.2, 1.74, 0.02, s * 0.62, 1.98, 0.02, 0.1, 'umber');
       b.box(s * 0.66, 1.94, 0.02, 0.17, 0.17, 0.17, 'amber');
     }
     for (let i = 0; i < 3; i++) b.box(0, 0.7 + i * 0.26, -0.27, 0.14, 0.14, 0.24 + (i === 1 ? 0.1 : 0), 'lime');
@@ -462,33 +468,18 @@ export function buildItem(type) {
     b.box(0, 0, 0.03, 0.22, 0.06, 0.4, 'umber');
     b.box(0, 0.36, -0.06, 0.22, 0.06, 0.22, 'leaf');
   } else if (type === 'gun') {
-    b.box(0, 0.22, 0.02, 0.14, 0.16, 0.44, SETS.dry.accent);
-    b.box(0, 0.26, 0.28, 0.08, 0.08, 0.14, 'glass');
-    b.box(0, 0, -0.1, 0.12, 0.24, 0.14, 'slate', 0, -14 * DEG);
-    b.box(0, 0.38, -0.04, 0.06, 0.05, 0.16, 'gold');
+    b.push(0, 0.2, -0.1); gunShape(b, 1); b.pop();
   } else if (type === 'bomb') {
-    b.box(0, 0.04, 0, 0.36, 0.3, 0.36, 'ink');
-    b.box(0, 0, 0, 0.26, 0.38, 0.26, 'ink');
-    b.box(0, 0.09, 0, 0.42, 0.2, 0.26, 'ink');
-    b.box(0, 0.09, 0, 0.26, 0.2, 0.42, 'ink');
-    b.box(0.05, 0.38, 0, 0.05, 0.1, 0.05, 'umber', 0, 0, -20 * DEG);
-    b.box(0.09, 0.47, 0, 0.08, 0.08, 0.08, 'red');
+    b.push(0, 0.2, 0, 0, 0.62); bombShape(b); b.pop();
   } else if (type === 'gem') {
     b.box(0, 0, 0, 0.2, 0.1, 0.2, 0x9a5fd6);
     b.box(0, 0.1, 0, 0.36, 0.16, 0.36, 0xc07de8);
     b.box(0, 0.26, 0, 0.24, 0.1, 0.24, 0x9a5fd6);
     b.box(-0.06, 0.36, 0.04, 0.1, 0.04, 0.1, 'milk');
   } else if (type === 'jet') {
-    b.box(0, 0.1, 0, 0.2, 0.34, 0.2, 'amber');
-    b.round(0, 0.44, 0, 0.2, 0.14, 'red', 'pyramid');
-    for (const s of [-1, 1]) b.box(s * 0.14, 0.06, 0, 0.1, 0.16, 0.06, 'red');
-    b.box(0, 0, 0, 0.12, 0.1, 0.12, 'gold');
-    b.box(0, 0.26, 0.105, 0.1, 0.1, 0.02, 'glass');
+    b.push(0, 0, 0, Math.PI, 0.82); jetShape(b); b.pop(); // 연료통 쪽이 앞을 본다
   } else if (type === 'firework') {
-    b.box(0, 0.16, 0, 0.18, 0.3, 0.18, 0xe84f8a);
-    b.box(0, 0.26, 0, 0.2, 0.06, 0.2, 'gold');
-    b.round(0, 0.46, 0, 0.2, 0.12, 'milk', 'pyramid');
-    b.box(0.06, 0, 0, 0.04, 0.2, 0.04, 'oak');
+    b.push(0, 0, 0, 0, 0.86); rocketShape(b); b.pop();
   } else return null;
   b.normalize();
   return b.finish({ kind: 'item', shadow: type === 'coin' ? [0.2, 0.2] : [0.28, 0.28] });
@@ -640,14 +631,270 @@ export function buildRing(radius, thickness, colorA, colorB, plane = 'xy') {
 // ---------- 폭탄 (구 대신 계단식 블록) ----------
 export function buildBomb() {
   const b = createBuilder();
+  return b.finish({ kind: 'bomb', shadow: [0.6, 0.6], fuse: bombShape(b) });
+}
+
+// ---------- 손에 드는 물건 (손잡이 = 원점, 총구 방향 = +Z) ----------
+// 장난감 불꽃총 5단계: 작은 권총 → 두 손으로 드는 발사기. 단계마다 윤곽을 알리는 부품이 하나씩 다르다
+//  1 등에 세운 연료통 / 2 쌍둥이 총열 / 3 고리 코일 / 4 회전 드럼 / 5 위로 솟은 수정
+// 뒤따르는 카메라는 총의 뒤쪽을 보므로, 그 부품은 뒤에서도 보이는 자리에 둔다. 불이 나오는 끝만 뜨거운 색이다
+const GUN_LOOKS = {
+  1: { body: SETS.dry.accent, dark: PAL.jade, barrel: PAL.milk },
+  2: { body: PAL.windowBlue, dark: PAL.slate, barrel: PAL.milk },
+  3: { body: PAL.red, dark: PAL.brick, barrel: PAL.ivory },
+  4: { body: 0xa98fdc, dark: 0x6b4b99, barrel: PAL.ivory },
+  5: { body: PAL.ivory, dark: PAL.slate, barrel: PAL.stone },
+};
+const GUN_SIZE = [0, 1.35, 1.3, 1.25, 1.25, 1.25]; // 7칸 뒤의 카메라에서도 보이도록 장난감답게 크게
+const GOLD_LOOK = { body: PAL.gold, dark: PAL.amber, barrel: PAL.milk };
+// 총구: 주황 테두리 + 노란 테 + 붉은 속 — 반환값은 불꽃이 나오는 점
+function muzzleShape(b, x, y, z, w) {
+  b.box(x, y - w / 2, z, w, w, 0.09, 'amber');
+  b.box(x, y - w * 0.36, z + 0.05, w * 0.72, w * 0.72, 0.05, 'gold');
+  b.box(x, y - w * 0.22, z + 0.07, w * 0.44, w * 0.44, 0.04, 'red');
+  return { x, y, z: z + 0.1 };
+}
+function gunShape(b, level, golden = false) {
+  const c = golden ? GOLD_LOOK : GUN_LOOKS[level], y = 0.16; // y = 총열 높이
+  let muzzle;
+  b.box(0, -0.13, -0.02, 0.1, 0.22, 0.13, golden ? PAL.oak : 'umber', 0, 10 * DEG); // 손잡이
+  b.box(0, 0.0, 0.1, 0.05, 0.08, 0.04, 'gold'); // 방아쇠
+  if (level === 1) {
+    b.box(0, 0.07, 0.05, 0.17, 0.17, 0.34, c.body);
+    b.box(0, 0.05, 0.05, 0.19, 0.05, 0.3, c.dark);
+    b.box(0, y - 0.055, 0.28, 0.11, 0.11, 0.14, c.barrel);
+    muzzle = muzzleShape(b, 0, y, 0.37, 0.17);
+    b.round(0, 0.23, -0.02, 0.17, 0.17, golden ? c.dark : 'red'); // 연료통
+    b.round(0, 0.29, -0.02, 0.185, 0.05, 'milk');
+    b.round(0, 0.4, -0.02, 0.09, 0.05, 'gold');
+  } else if (level === 2) {
+    b.box(0, 0.06, 0.05, 0.33, 0.18, 0.36, c.body);
+    b.box(0, 0.03, 0.05, 0.25, 0.05, 0.3, c.dark);
+    b.box(0, 0.23, 0.02, 0.09, 0.06, 0.26, c.dark); // 등날
+    b.box(0, 0.27, -0.06, 0.05, 0.07, 0.07, 'gold'); // 가늠자
+    for (const s of [-1, 1]) {
+      b.box(s * 0.095, y - 0.06, 0.38, 0.12, 0.12, 0.32, c.barrel);
+      muzzle = muzzleShape(b, s * 0.095, y, 0.55, 0.17);
+      b.box(s * 0.095, y - 0.055, -0.145, 0.11, 0.11, 0.05, 'gold'); // 뒤 뚜껑 2개
+    }
+    b.box(0, y - 0.03, 0.42, 0.1, 0.06, 0.08, c.dark);
+    muzzle = { x: 0, y, z: muzzle.z };
+  } else if (level === 3) {
+    b.box(0, 0.05, 0.02, 0.22, 0.22, 0.32, c.body);
+    b.box(0, 0.27, 0.01, 0.12, 0.05, 0.24, c.dark);
+    b.box(0, 0.09, -0.17, 0.14, 0.14, 0.08, c.dark); // 뒤 뚜껑
+    b.box(0, 0.12, -0.22, 0.08, 0.08, 0.04, 'gold');
+    b.box(0, y - 0.065, 0.43, 0.13, 0.13, 0.54, c.barrel);
+    for (let i = 0; i < 4; i++) b.box(0, y - 0.135, 0.235 + i * 0.12, 0.27, 0.27, 0.05, i % 2 ? c.dark : 'gold', 0, 0, i % 2 ? 0 : 45 * DEG); // 코일: 45도씩 엇갈려 뒤에서 보면 별 모양
+    muzzle = muzzleShape(b, 0, y, 0.7, 0.21);
+  } else if (level === 4) {
+    b.box(0, 0.04, -0.02, 0.24, 0.23, 0.3, c.body);
+    b.box(0, 0.27, -0.02, 0.12, 0.05, 0.24, c.dark);
+    b.plate(0, y, 0.3, 0.46, c.dark, 0, 0.26); // 드럼
+    b.plate(0, y, 0.3, 0.49, 'gold', 0, 0.07);
+    for (let i = 0; i < 6; i++) { const a = (i + 0.5) / 6 * Math.PI * 2; b.plate(Math.cos(a) * 0.165, y + Math.sin(a) * 0.165, 0.165, 0.1, 'amber', 0, 0.04); } // 뒤에서 보이는 약실
+    b.box(0, y - 0.1, 0.56, 0.2, 0.2, 0.3, c.body);
+    b.box(0, y - 0.075, 0.78, 0.15, 0.15, 0.2, c.barrel);
+    muzzle = muzzleShape(b, 0, y, 0.9, 0.27);
+    b.box(0.36, 0.0, 0.13, 0.5, 0.08, 0.08, 'umber'); // 몸 앞을 지나는 왼손 손잡이
+  } else {
+    b.box(0, 0.02, -0.03, 0.38, 0.28, 0.3, c.body); // 뒤 몸통
+    b.box(0, 0.06, -0.19, 0.3, 0.2, 0.05, c.dark);
+    for (let i = 0; i < 3; i++) b.box(0, 0.08 + i * 0.06, -0.22, 0.22, 0.03, 0.03, 'gold'); // 배기구
+    b.box(0, 0, 0.32, 0.32, 0.1, 0.42, c.dark); // 받침
+    for (const s of [-1, 1]) b.box(s * 0.19, 0.1, 0.32, 0.05, 0.09, 0.42, golden ? c.dark : 'gold'); // 옆 레일
+    // 수정: 받침 위로 솟은 계단식 결정
+    const gem = golden ? ['milk', 'ivory', 'milk'] : ['windowBlue', 'glass', TRIM_AQUA];
+    b.box(0, 0.1, 0.28, 0.21, 0.36, 0.21, gem[0], Math.PI / 4);
+    b.round(0, 0.46, 0.28, 0.2, 0.16, gem[2], 'pyramid');
+    b.box(0.04, 0.1, 0.46, 0.14, 0.25, 0.14, gem[1], 0.4);
+    b.box(0, 0.0, 0.64, 0.38, 0.32, 0.26, c.body); // 앞 몸통
+    b.box(0, 0.32, 0.64, 0.16, 0.05, 0.2, c.dark);
+    b.box(0, y - 0.13, 0.82, 0.26, 0.26, 0.12, c.dark);
+    muzzle = muzzleShape(b, 0, y, 0.91, 0.4);
+    b.box(0.4, 0.0, 0.15, 0.46, 0.08, 0.08, 'umber'); // 몸 앞을 지나는 왼손 손잡이
+  }
+  if (golden) { // 황금 총: 색뿐 아니라 총구 옆에 펼친 날개로도 알 수 있다 (머리보다 앞이라 뒤에서도 보인다)
+    const w = [0, 0.18, 0.25, 0.2, 0.2, 0.25][level];
+    for (const s of [-1, 1]) b.box(s * w, y - 0.01, muzzle.z - 0.22, 0.2, 0.06, 0.12, 'milk', 0, 0, s * 28 * DEG);
+  }
+  return muzzle;
+}
+export function buildGun(level, { golden = false } = {}) {
+  const lv = Math.max(1, Math.min(5, Math.round(Number(level) || 1)));
+  const b = createBuilder(), k = GUN_SIZE[lv];
+  b.push(0, 0, 0, 0, k);
+  const m = gunShape(b, lv, golden);
+  return b.finish({ kind: 'gun', muzzle: { x: m.x * k, y: m.y * k, z: m.z * k }, shadow: null });
+}
+
+// 폭탄(가운데 = 원점, 지름 0.7). 반환값은 심지 끝 — 불똥이 튀는 자리
+function bombShape(b) {
   b.main().box(0, -0.3, 0, 0.5, 0.6, 0.5, 'ink');
-  b.box(0, -0.2, 0, 0.66, 0.4, 0.4, 'ink');
-  b.box(0, -0.2, 0, 0.4, 0.4, 0.66, 'ink');
-  b.box(0, -0.36, 0, 0.36, 0.72, 0.36, 'ink');
-  b.box(-0.1, 0.02, 0.2, 0.12, 0.12, 0.08, 'slate');
-  b.box(0.06, 0.34, 0, 0.06, 0.14, 0.06, 'umber', 0, 0, -22 * DEG);
-  b.box(0.12, 0.46, 0, 0.1, 0.1, 0.1, 'amber');
-  return b.finish({ kind: 'bomb', shadow: [0.6, 0.6] });
+  b.box(0, -0.2, 0, 0.68, 0.4, 0.4, 'ink');
+  b.box(0, -0.2, 0, 0.4, 0.4, 0.68, 'ink');
+  b.box(0, -0.36, 0, 0.36, 0.7, 0.36, 'ink');
+  b.box(0, -0.06, 0, 0.7, 0.12, 0.42, 'red'); // 붉은 띠 — 어두운 바닥에서도 보인다
+  b.box(0, -0.06, 0, 0.42, 0.12, 0.7, 'red');
+  b.box(0, -0.06, 0, 0.53, 0.12, 0.53, 'red');
+  b.box(-0.13, 0.14, 0.235, 0.14, 0.1, 0.05, 'windowBlue'); // 반짝임
+  b.box(0, 0.32, 0, 0.24, 0.09, 0.24, 'stone'); // 마개
+  b.box(0.03, 0.4, 0, 0.06, 0.13, 0.06, 'oak', 0, 0, -18 * DEG);
+  b.box(0.09, 0.5, 0, 0.13, 0.06, 0.06, 'oak');
+  b.box(0.16, 0.48, 0, 0.1, 0.1, 0.1, 'amber');
+  return { x: 0.16, y: 0.56, z: 0 };
+}
+// 폭죽(막대 끝 = 바닥). 반환값은 불꽃이 뿜는 자리
+function rocketShape(b) {
+  b.box(0, 0, 0, 0.05, 0.36, 0.05, 'oak');
+  b.box(0, 0.26, 0, 0.12, 0.05, 0.12, 'umber');
+  b.box(0, 0.3, 0, 0.2, 0.34, 0.2, 0xe84f8a);
+  b.box(0, 0.37, 0, 0.22, 0.06, 0.22, 'milk');
+  b.box(0, 0.5, 0, 0.22, 0.06, 0.22, 'gold');
+  b.round(0, 0.64, 0, 0.27, 0.2, 'gold', 'pyramid');
+  for (const s of [-1, 1]) { b.box(s * 0.13, 0.26, 0, 0.08, 0.16, 0.04, 'windowBlue'); b.box(0, 0.26, s * 0.13, 0.04, 0.16, 0.08, 'windowBlue'); }
+  return { x: 0, y: 0.25, z: 0 };
+}
+// 제트팩(등에 닿는 면 = z 0, 뒤쪽 = -Z). 반환값은 불꽃이 나오는 분사구 2개
+function jetShape(b) {
+  b.box(0, 0.14, -0.05, 0.24, 0.28, 0.1, 'slate'); // 등판
+  for (const s of [-1, 1]) {
+    b.round(s * 0.115, 0.1, -0.14, 0.21, 0.34, 'amber'); // 연료통
+    b.round(s * 0.115, 0.27, -0.14, 0.23, 0.07, 'milk');
+    b.round(s * 0.115, 0.44, -0.14, 0.21, 0.11, 'red', 'cone');
+    b.round(s * 0.115, 0.05, -0.14, 0.13, 0.06, 'slate');
+    b.round(s * 0.115, 0, -0.14, 0.19, 0.06, 'stone'); // 분사구
+    b.box(s * 0.24, 0.06, -0.14, 0.07, 0.17, 0.09, 'red'); // 날개
+  }
+  return [-1, 1].map((s) => ({ x: s * 0.115, y: 0, z: -0.14 }));
+}
+// 아바타의 등에 맞춘 제트팩: buildCharacter 모델과 같은 좌표라 몸 노드에 그대로 붙인다
+// 책가방은 그 위에 겹쳐 메고, 옆으로 꼬리가 있으면 꼬리 반대쪽으로 비켜 멘다
+export function buildJetpack(avatarKey) {
+  const look = lookOf(avatarKey), b = createBuilder();
+  const at = { x: look.tail ? -0.17 : 0, y: 0.25, z: look.pack ? -0.43 : -0.25 };
+  b.push(at.x, at.y, at.z);
+  const nozzles = jetShape(b).map((n) => ({ x: n.x + at.x, y: n.y + at.y, z: n.z + at.z }));
+  b.pop();
+  return b.finish({ kind: 'jetpack', nozzles, shadow: null });
+}
+
+const mixHex = (a, b, k) => [16, 8, 0].reduce((v, s) => v | (Math.round(((a >> s) & 255) * (1 - k) + ((b >> s) & 255) * k) << s), 0);
+// 손에 드는 도구: 곡괭이 / 폭탄 / 폭죽 / 블록(고른 블록의 색)
+export function buildTool(kind, { color = PAL.red, top } = {}) {
+  const b = createBuilder(), extra = {};
+  if (kind === 'pickaxe') {
+    b.box(0, -0.2, 0, 0.08, 0.74, 0.08, 'oak');
+    b.box(0, -0.06, 0, 0.095, 0.14, 0.095, 'umber'); // 손잡이 감개
+    b.box(0, 0.46, 0, 0.15, 0.17, 0.17, 'gold'); // 머리 고정쇠
+    for (const s of [-1, 1]) { // 끝으로 갈수록 아래로 꺾이는 머리
+      b.box(0, 0.49, s * 0.16, 0.12, 0.13, 0.18, 'stone');
+      b.box(0, 0.43, s * 0.29, 0.11, 0.13, 0.12, 'stone');
+      b.box(0, 0.35, s * 0.37, 0.09, 0.13, 0.08, 'milk');
+    }
+  } else if (kind === 'bomb') {
+    b.push(0, 0.26, 0, 0, 0.6); const f = bombShape(b); b.pop();
+    extra.fuse = { x: f.x * 0.6, y: f.y * 0.6 + 0.26, z: f.z * 0.6 };
+  } else if (kind === 'firework') {
+    b.push(0, -0.14, 0); extra.nozzle = rocketShape(b); b.pop();
+    extra.nozzle.y -= 0.14;
+  } else if (kind === 'block') {
+    // 한 가지 색이라도 덩어리로 보이게 윗면은 밝고 아랫단은 어둡다
+    b.box(0, 0.02, 0, 0.36, 0.34, 0.36, color);
+    b.box(0, 0.34, 0, 0.38, 0.05, 0.38, top === undefined ? mixHex(color, PAL.milk, 0.18) : top);
+    b.box(0, 0.0, 0, 0.38, 0.06, 0.38, mixHex(color, PAL.umber, 0.35));
+  } else return null;
+  return b.finish({ kind: 'tool', shadow: null, ...extra });
+}
+
+// ---------- 들고 있는 자세 ----------
+// arm = 오른팔 관절 각도 [앞으로 들기(-), 옆으로 벌리기(-)], dir = 물건이 향하는 쪽 [숙이기(+), 바깥으로(-)] — 몸 기준
+// dir이 0이면 총열이 캐릭터 정면(+Z)과 정확히 나란하다. left = 두 손 총의 왼팔 각도
+const pose = (ax, az, pitch = 0, yaw = 0) => ({ arm: [ax * DEG, az * DEG], dir: [pitch * DEG, yaw * DEG] });
+const twoHand = [-76 * DEG, -46 * DEG];
+export const HOLD = {
+  joint: 'armR',
+  grip: [-0.03, -0.33, 0], // 어깨 관절에서 본 손 가운데
+  // out = 손에서 [바깥으로, 앞으로] 비킨 거리 — 넓은 머리에 파묻히지 않게 한다. view = 1인칭 자리 [오른쪽, 위, 앞]
+  // 총: idle(내려 들기) ↔ aim(겨누기), recoil = 쏠 때 [뒤로 밀림, 총구 들림, 팔 들림]
+  gun1: { idle: pose(-28, -46, 20, -20), aim: pose(-60, -58), out: [-0.16, 0.06], recoil: [0.05, 0.16, 0.12], view: [0.72, -0.62, 1.55] },
+  gun2: { idle: pose(-28, -52, 20, -18), aim: pose(-60, -62), out: [-0.1, 0.08], recoil: [0.06, 0.15, 0.12], view: [0.76, -0.66, 1.6] },
+  gun3: { idle: pose(-28, -50, 18, -18), aim: pose(-60, -60), out: [-0.09, 0.08], recoil: [0.07, 0.13, 0.11], view: [0.78, -0.68, 1.65] },
+  gun4: { idle: pose(-44, -62, 12, -10), aim: pose(-58, -64), out: [-0.1, 0.12], left: twoHand, recoil: [0.09, 0.11, 0.1], view: [0.82, -0.72, 1.75] },
+  gun5: { idle: pose(-44, -68, 10, -10), aim: pose(-58, -69), out: [-0.16, 0.13], left: twoHand, recoil: [0.09, 0.1, 0.1], view: [0.86, -0.8, 1.85] },
+  // 도구: swing = 한 번 쓰는 동작 [때(0~1), 자세]
+  pickaxe: { idle: pose(-34, -60, 30, -72), swing: [[0.14, pose(-30, -60, 55, -20)], [0.32, pose(-140, -68, -40, -12)], [0.55, pose(-50, -58, 78, -10)]], out: [-0.12, 0.06], view: [0.66, -0.5, 1.45] },
+  bomb: { idle: pose(-48, -62), swing: [[0.35, pose(-150, -66, -20)], [0.6, pose(-70, -62, 40)]], out: [-0.14, 0.08], view: [0.66, -0.62, 1.45] },
+  firework: { idle: pose(-44, -56, 8), swing: [[0.3, pose(-140, -58, -4)], [0.75, pose(-140, -58, -4)]], out: [-0.11, 0.05], view: [0.66, -0.66, 1.45] },
+  block: { idle: pose(-48, -62, 0, 14), swing: [[0.4, pose(-86, -60)]], out: [-0.13, 0.08], view: [0.66, -0.6, 1.45] },
+};
+export const holdOf = (kind, level = 1) => HOLD[kind === 'gun' ? 'gun' + Math.max(1, Math.min(5, level | 0)) : kind] || null;
+export const createHoldState = () => ({ armR: [0, 0, 0], armL: [0, 0, 0], two: false, pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1 });
+
+const _pose = [0, 0, 0, 0];
+const mixPose = (p, q, t) => {
+  const k = t * t * (3 - 2 * t);
+  for (let i = 0; i < 2; i++) { _pose[i] = p.arm[i] + (q.arm[i] - p.arm[i]) * k; _pose[2 + i] = p.dir[i] + (q.dir[i] - p.dir[i]) * k; }
+};
+// use: 총 = 겨눈 정도, 도구 = 한 번 쓰는 동작의 진행(둘 다 0~1)
+function poseAt(hold, use) {
+  const t = Math.max(0, Math.min(1, use));
+  if (!hold.swing) { mixPose(hold.idle, hold.aim, t); return; }
+  let from = hold.idle, at = 0;
+  for (const [end, to] of hold.swing) {
+    if (t < end) { mixPose(from, to, (t - at) / (end - at)); return; }
+    from = to; at = end;
+  }
+  mixPose(from, hold.idle, at < 1 ? (t - at) / (1 - at) : 1);
+}
+// 몸에 붙은 물건: out.armR/armL → 관절 rotation(XYZ), out.pos/quat → armR 관절 안에서 물건 노드의 자리·방향
+// 팔이 어떻게 들려도 물건은 몸 기준 방향(dir)을 지킨다. walk = 걸을 때 팔 흔들림(라디안), kick = 반동(1→0)
+export function holdPose(out, hold, use = 0, kick = 0, walk = 0) {
+  poseAt(hold, use);
+  const aimed = hold.swing ? 0 : Math.max(0, Math.min(1, use)), rec = hold.recoil;
+  let ax = _pose[0] + walk * 0.3 * (1 - aimed);
+  const az = _pose[1];
+  let pitch = _pose[2] + (ax - _pose[0]);
+  const yaw = _pose[3];
+  let back = 0;
+  if (rec && kick > 0) { back = rec[0] * kick; pitch -= rec[1] * kick; ax -= rec[2] * kick; }
+  out.armR[0] = ax; out.armR[1] = 0; out.armR[2] = az;
+  out.two = !!hold.left;
+  if (hold.left) { out.armL[0] = hold.left[0] + ax - hold.aim.arm[0]; out.armL[1] = 0; out.armL[2] = hold.left[1]; }
+  // 관절 안에서 몸 방향으로 되돌리기: 팔 회전의 역 Rz(-az)·Rx(-ax)
+  setQuat(out.quat, az, ax, 0, 0);
+  const x = out.quat[0], y = out.quat[1], z = out.quat[2], w = out.quat[3], g = HOLD.grip, dx = hold.out[0], dz = hold.out[1] - back; // 반동은 뒤(-Z)로 민다
+  out.pos[0] = g[0] + dx * (1 - 2 * (y * y + z * z)) + dz * 2 * (x * z + w * y);
+  out.pos[1] = g[1] + dx * 2 * (x * y + w * z) + dz * 2 * (y * z - w * x);
+  out.pos[2] = g[2] + dx * 2 * (x * z - w * y) + dz * (1 - 2 * (x * x + y * y));
+  setQuat(out.quat, az, ax, yaw, pitch);
+  out.scale = 1;
+  return out;
+}
+function qmul(o, ax, ay, az, aw, bx, by, bz, bw) {
+  o[0] = aw * bx + ax * bw + ay * bz - az * by;
+  o[1] = aw * by - ax * bz + ay * bw + az * bx;
+  o[2] = aw * bz + ax * by - ay * bx + az * bw;
+  o[3] = aw * bw - ax * bx - ay * by - az * bz;
+}
+// o = Rz(-az)·Rx(-ax)·Ry(yaw)·Rx(pitch)
+function setQuat(o, az, ax, yaw, pitch) {
+  qmul(o, 0, 0, -Math.sin(az / 2), Math.cos(az / 2), -Math.sin(ax / 2), 0, 0, Math.cos(ax / 2));
+  qmul(o, o[0], o[1], o[2], o[3], 0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2));
+  qmul(o, o[0], o[1], o[2], o[3], Math.sin(pitch / 2), 0, 0, Math.cos(pitch / 2));
+}
+// 1인칭(좁은 곳에서 캐릭터를 숨길 때): 카메라 자식으로 둘 자리. 화면 오른쪽 아래에서 십자선 쪽을 겨눈다
+// 벽 가까이에서도 파묻히지 않게 작게 만들어 눈앞에 둔다(보이는 크기는 같다). 세로 화면에서는 잘리지 않게 멀리, 안쪽에 둔다
+const VIEW_SCALE = 0.2;
+export function holdView(out, hold, aspect = 1.6, use = 0, kick = 0) {
+  const far = Math.max(1, 0.75 / aspect), vz = hold.view[2] * far, vx = Math.min(hold.view[0], vz * 0.7 * aspect - 0.4);
+  const rec = hold.recoil, act = rec ? 0 : Math.sin(Math.max(0, Math.min(1, use)) * Math.PI);
+  setQuat(out.quat, 0, 0, Math.PI + (rec ? 7 : 30) * DEG, rec ? -4 * DEG - rec[1] * kick * 0.6 : act * 0.9);
+  out.pos[0] = vx * VIEW_SCALE;
+  out.pos[1] = (hold.view[1] * far + act * 0.16) * VIEW_SCALE;
+  out.pos[2] = -(vz + act * 0.12 - (rec ? rec[0] * kick : 0)) * VIEW_SCALE;
+  out.scale = VIEW_SCALE;
+  return out;
 }
 
 // ---------- 구름·먼 풍경 (들어갈 수 없는 배경 — 모든 기기에서 같은 모양) ----------
@@ -746,6 +993,9 @@ export function allModels() {
   list.push({ name: 'ring:portal', build: () => buildRing(0.9, 0.2, 0x9b4fd9, 0x7a3ec0, 'xy'), limit: 130 });
   list.push({ name: 'ring:course', build: () => buildRing(0.7, 0.16, PAL.mint, PAL.jade, 'xz'), limit: 130 });
   list.push({ name: 'bomb', build: () => buildBomb(), limit: 130, centered: true });
+  for (const k of [1, 2, 3, 4, 5]) for (const golden of [false, true]) list.push({ name: `gun:${k}${golden ? ':gold' : ''}`, build: () => buildGun(k, { golden }), limit: 26 });
+  for (const k of ['pickaxe', 'bomb', 'firework', 'block']) list.push({ name: 'tool:' + k, build: () => buildTool(k), limit: 26 });
+  for (const k of ['fox', 'explorer', 'bones']) list.push({ name: 'jetpack:' + k, build: () => buildJetpack(k), limit: 26 });
   for (let k = 0; k <= MONUMENT_MAX; k++) list.push({ name: 'monument:' + k, build: () => buildMonument(k), limit: 130, centered: true, grounded: true });
   return list;
 }

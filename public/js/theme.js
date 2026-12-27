@@ -1,4 +1,4 @@
-// BlockQuest 공통 테마 헬퍼: 픽셀 텍스처, 복셀 아바타, 파티클 효과, 8비트 사운드
+// BlockQuest 공통 테마 헬퍼: 픽셀 텍스처, 복셀 아바타, 파티클 효과, 효과음·배경음
 (function () {
   const BQ = (window.BQ = {});
 
@@ -31,6 +31,7 @@
     c.toggle('bq-left', settings.leftHanded);
     if (settings.reduceMotion) particles = [];
     musicApplyMute();
+    if (sfxBus) sfxBus.gain.setTargetAtTime(settings.sound ? 0.5 : 0, audioCtx.currentTime, 0.02); // 울리던 소리도 바로 끈다
     window.dispatchEvent(new CustomEvent('bq-settings', { detail: { ...settings } }));
   }
   BQ.settings = {
@@ -261,54 +262,170 @@
     setTimeout(() => el.remove(), 1300);
   };
 
-  // ---------- 8비트 사운드 (WebAudio) ----------
-  let audioCtx = null;
+  // ---------- 효과음 (WebAudio로 그 자리에서 만든다 — 소리 파일 없음) ----------
+  // 한 소리 = 층 몇 개: '탁' 하는 시작(잡음) + 음높이가 있는 몸통 + 잦아드는 꼬리.
+  // 층: [음색, 처음Hz, 끝Hz, 시작초, 길이초, 크기, 필터, 필터 처음Hz, 필터 끝Hz, 커지는 시간초]
+  let audioCtx = null, sfxBus = null, noiseBuf = null;
   // iOS/크롬은 사용자 제스처 전에는 오디오를 잠근다 — 첫 터치에서 해제
   BQ.unlockAudio = function () {
     try {
       audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-      if (audioCtx.state === 'suspended') audioCtx.resume().then(musicKick).catch(() => { /* 무시 */ });
+      if (audioCtx.state !== 'running') audioCtx.resume().then(musicKick).catch(() => { /* 무시 */ });
       else musicKick(); // 이미 해제됨 — 대기 중인 배경음이 있으면 시작
     } catch { /* 무시 */ }
   };
-  function beep(freq, dur, type, delay, vol) {
-    try {
-      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-      if (audioCtx.state === 'suspended') audioCtx.resume();
-      const t0 = audioCtx.currentTime + (delay || 0);
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = type || 'square';
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(vol || 0.08, t0);
-      gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-      osc.connect(gain).connect(audioCtx.destination);
-      osc.start(t0);
-      osc.stop(t0 + dur);
-    } catch { /* 사운드는 실패해도 무시 */ }
+  // 첫 손길 전에는 소리를 만들지 않는다. 잠긴 동안 온 소리가 한꺼번에 터지지 않게 방금 만진 때만 잠금을 푼다
+  let touchedAt = -Infinity;
+  for (const ev of ['pointerdown', 'touchend', 'keydown', 'click']) {
+    addEventListener(ev, () => {
+      touchedAt = performance.now();
+      if (settings.sound && (!audioCtx || audioCtx.state !== 'running')) BQ.unlockAudio();
+    }, { capture: true, passive: true });
   }
-  BQ.sound = function (name) {
-    if (!settings.sound) return;
-    if (name === 'correct') { beep(523, 0.12); beep(659, 0.12, 'square', 0.1); beep(784, 0.2, 'square', 0.2); }
-    else if (name === 'wrong') { beep(180, 0.25, 'sawtooth'); beep(140, 0.3, 'sawtooth', 0.12); }
-    else if (name === 'click') { beep(700, 0.05, 'square', 0, 0.05); }
-    else if (name === 'levelup') { [523, 587, 659, 784, 1047].forEach((f, i) => beep(f, 0.15, 'square', i * 0.09)); }
-    else if (name === 'start') { beep(392, 0.15); beep(523, 0.25, 'square', 0.15); }
-    else if (name === 'break') { beep(240, 0.08, 'square', 0, 0.06); beep(160, 0.1, 'square', 0.05, 0.06); }
-    else if (name === 'place') { beep(300, 0.06, 'square', 0, 0.06); beep(420, 0.08, 'square', 0.05, 0.05); }
-    else if (name === 'explosion') { beep(80, 0.5, 'sawtooth', 0, 0.14); beep(60, 0.6, 'sawtooth', 0.05, 0.12); beep(110, 0.3, 'square', 0.02, 0.08); }
-    else if (name === 'shoot') { beep(980, 0.07, 'sawtooth', 0, 0.05); beep(620, 0.09, 'sawtooth', 0.04, 0.05); }
-    else if (name === 'pickup') { beep(880, 0.08, 'square', 0, 0.06); beep(1175, 0.12, 'square', 0.07, 0.06); }
-    else if (name === 'bounce') { beep(220, 0.08, 'square', 0, 0.07); beep(440, 0.1, 'square', 0.05, 0.07); beep(660, 0.12, 'square', 0.1, 0.05); }
-    else if (name === 'teleport') { beep(880, 0.08, 'sine', 0, 0.07); beep(587, 0.08, 'sine', 0.06, 0.07); beep(880, 0.08, 'sine', 0.12, 0.06); beep(1175, 0.16, 'sine', 0.18, 0.06); }
-    else if (name === 'coin') { beep(988, 0.07, 'square', 0, 0.06); beep(1319, 0.22, 'square', 0.07, 0.06); }
-    else if (name === 'firework') { beep(392, 0.06, 'triangle', 0, 0.05); beep(587, 0.06, 'triangle', 0.06, 0.05); beep(784, 0.06, 'triangle', 0.12, 0.05); beep(90, 0.45, 'sawtooth', 0.24, 0.1); beep(1568, 0.2, 'square', 0.28, 0.04); }
-    else if (name === 'splash') { beep(520, 0.08, 'sine', 0, 0.05); beep(300, 0.15, 'sawtooth', 0.03, 0.05); beep(180, 0.2, 'sawtooth', 0.09, 0.04); }
-    else if (name === 'jet') { beep(110, 0.12, 'sawtooth', 0, 0.04); beep(90, 0.14, 'sawtooth', 0.06, 0.03); }
-    else if (name === 'crown') { beep(523, 0.12, 'square', 0, 0.07); beep(659, 0.12, 'square', 0.1, 0.07); beep(784, 0.12, 'square', 0.2, 0.07); beep(1047, 0.35, 'square', 0.3, 0.08); }
-    else if (name === 'chicken') { beep(1047, 0.06, 'square', 0, 0.05); beep(1319, 0.06, 'square', 0.08, 0.05); beep(1175, 0.09, 'square', 0.16, 0.05); }
-    else if (name === 'pig') { beep(150, 0.1, 'sawtooth', 0, 0.07); beep(120, 0.13, 'sawtooth', 0.09, 0.07); }
-    else if (name === 'reward') { beep(784, 0.09, 'square', 0, 0.06); beep(988, 0.09, 'square', 0.07, 0.06); beep(1175, 0.09, 'square', 0.14, 0.06); beep(1568, 0.24, 'square', 0.21, 0.07); }
+
+  const N = (f, at, dur, vol, wave = 'square') => [wave, f, f, at, dur, vol, 'lowpass', 3200, 1600, 0.004]; // 짧은 음 하나
+  const tune = (fs, step, dur, last, vol, wave) => fs.map((f, i) => N(f, i * step, i === fs.length - 1 ? last : dur, vol, wave));
+  // 총소리: 단계가 오를수록 몸통이 낮고 길어지며 불길 소리가 커진다
+  const shot = (hi, lo, dur, fire) => [
+    ['noise', 0, 0, 0, 0.035, 0.5, 'bandpass', 2600, 1400],
+    ['triangle', hi, lo, 0, dur, 0.62, 'lowpass', 3000, 700],
+    ['sine', lo * 1.6, lo * 0.55, 0, dur * 1.1, 0.5],
+    ['noise', 0, 0, 0.012, dur * 1.7, fire, 'bandpass', 1500, 380, 0.018],
+  ];
+  // 이름: [크기, 층들, 음높이 흔들림(되풀이해도 기계처럼 들리지 않게)]
+  const SOUNDS = {
+    correct: [1.1, tune([523, 659, 784], 0.1, 0.13, 0.24, 0.16)],
+    wrong: [1, [N(196, 0, 0.2, 0.3, 'triangle'), N(147, 0.13, 0.28, 0.34, 'triangle')]],
+    click: [1.5, [N(700, 0, 0.045, 0.1), ['noise', 0, 0, 0, 0.012, 0.1, 'bandpass', 2400, 1800]]],
+    levelup: [1.1, tune([523, 587, 659, 784, 1047], 0.09, 0.14, 0.26, 0.15)],
+    start: [1.1, tune([392, 523], 0.15, 0.16, 0.26, 0.16)],
+    coin: [1, tune([988, 1319], 0.07, 0.08, 0.24, 0.13)],
+    pickup: [1, tune([880, 1175], 0.06, 0.08, 0.14, 0.13)],
+    crown: [1, tune([523, 659, 784, 1047], 0.1, 0.13, 0.36, 0.16)],
+    reward: [1, tune([784, 988, 1175, 1568], 0.07, 0.1, 0.26, 0.14)],
+    chicken: [1, tune([1047, 1319, 1175], 0.08, 0.06, 0.09, 0.12)],
+    pig: [1, tune([150, 120], 0.09, 0.11, 0.14, 0.26, 'sawtooth')],
+    teleport: [1, [...tune([880, 587, 880, 1175], 0.06, 0.09, 0.18, 0.2, 'sine'), ['noise', 0, 0, 0, 0.3, 0.12, 'bandpass', 600, 2600, 0.1]]],
+    bounce: [0.68, [['sine', 190, 520, 0, 0.2, 0.5], ['triangle', 380, 1040, 0.02, 0.16, 0.12]], 0.04],
+    splash: [1, [['noise', 0, 0, 0, 0.26, 0.4, 'bandpass', 1800, 500, 0.01], ['sine', 520, 210, 0.02, 0.14, 0.3]], 0.05],
+
+    shoot1: [0.56, shot(860, 240, 0.09, 0.16), 0.05],
+    shoot2: [0.55, shot(780, 205, 0.11, 0.24), 0.05],
+    shoot3: [0.55, shot(690, 170, 0.13, 0.34), 0.05],
+    shoot4: [0.52, shot(600, 140, 0.16, 0.46), 0.05],
+    shoot5: [0.42, [...shot(520, 112, 0.19, 0.6), ['sine', 150, 52, 0, 0.24, 0.6]], 0.05],
+    shootGold: [0.6, [...shot(900, 220, 0.11, 0.2), N(1568, 0.02, 0.2, 0.12, 'triangle'), N(2349, 0.05, 0.24, 0.08, 'sine')], 0.03],
+    hit: [0.95, [['noise', 0, 0, 0, 0.03, 0.5, 'bandpass', 1900, 900], ['triangle', 420, 190, 0, 0.09, 0.6], ['square', 840, 520, 0, 0.04, 0.12, 'lowpass', 2400, 1200]], 0.08],
+    kill: [0.95, [['noise', 0, 0, 0, 0.12, 0.45, 'bandpass', 1500, 500], ['triangle', 260, 90, 0, 0.12, 0.6], N(523, 0.07, 0.09, 0.16, 'triangle'), N(784, 0.13, 0.09, 0.16, 'triangle'), N(1047, 0.19, 0.2, 0.16, 'triangle')], 0.03],
+    impact: [1, [['noise', 0, 0, 0, 0.06, 0.6, 'bandpass', 1300, 600], ['triangle', 300, 130, 0, 0.06, 0.45], ['noise', 0, 0, 0.05, 0.09, 0.14, 'bandpass', 2600, 1500]], 0.1],
+    boom: [0.47, [['noise', 0, 0, 0, 0.05, 0.5, 'lowpass', 3200, 900], ['sine', 150, 38, 0, 0.55, 0.95], ['triangle', 210, 60, 0, 0.3, 0.5, 'lowpass', 900, 240], ['noise', 0, 0, 0.01, 0.8, 0.7, 'lowpass', 1500, 160, 0.012], ['noise', 0, 0, 0.18, 0.5, 0.1, 'bandpass', 900, 400, 0.08]], 0.06],
+    boomFar: [0.5, [['sine', 130, 62, 0, 0.6, 0.6, '', 0, 0, 0.02], ['noise', 0, 0, 0, 0.9, 0.9, 'lowpass', 900, 220, 0.04]], 0.06], // 먹먹하지만 작은 스피커에서도 들리게
+    fuse: [0.9, [['noise', 0, 0, 0, 0.22, 0.3, 'bandpass', 3400, 2600, 0.03], ['noise', 0, 0, 0.09, 0.05, 0.25, 'bandpass', 2400, 1800]], 0.12],
+    swing: [1, [['noise', 0, 0, 0, 0.17, 0.7, 'bandpass', 500, 1500, 0.07], ['sine', 260, 140, 0.02, 0.12, 0.12, '', 0, 0, 0.03]], 0.1],
+    dig: [1, [['noise', 0, 0, 0, 0.05, 0.6, 'bandpass', 1500, 700], ['triangle', 230, 95, 0, 0.08, 0.6], ['noise', 0, 0, 0.045, 0.11, 0.3, 'bandpass', 900, 500, 0.012]], 0.12],
+    place: [1, [['noise', 0, 0, 0, 0.025, 0.35, 'bandpass', 1700, 900], ['triangle', 300, 170, 0, 0.09, 0.6], ['sine', 620, 430, 0.01, 0.05, 0.2]], 0.08],
+    land: [0.58, [['sine', 150, 62, 0, 0.12, 0.8], ['noise', 0, 0, 0, 0.09, 0.5, 'lowpass', 1100, 300]], 0.1],
+    hurt: [0.6, [['triangle', 330, 150, 0, 0.17, 0.7], ['sine', 165, 90, 0, 0.18, 0.5], ['noise', 0, 0, 0, 0.04, 0.3, 'bandpass', 1100, 600]], 0.05],
+    jet: [0.66, [['noise', 0, 0, 0, 0.2, 0.55, 'bandpass', 700, 420, 0.05], ['triangle', 96, 82, 0, 0.18, 0.35, '', 0, 0, 0.04]], 0.1],
+    firework: [0.7, [['sine', 420, 1250, 0, 0.8, 0.16, '', 0, 0, 0.05], ['noise', 0, 0, 0, 0.8, 0.12, 'bandpass', 900, 2400, 0.08], ['sine', 170, 55, 0.9, 0.3, 0.6], ['noise', 0, 0, 0.9, 0.4, 0.4, 'lowpass', 2200, 400], N(1568, 1.3, 0.14, 0.06, 'triangle'), N(2093, 1.38, 0.14, 0.05, 'triangle'), N(1760, 1.46, 0.2, 0.05, 'triangle')]], // 0.9초 = 폭죽이 하늘에 닿는 때
+    pickupTool: [1.2, [['noise', 0, 0, 0, 0.02, 0.25, 'bandpass', 2000, 1400], ['triangle', 392, 784, 0, 0.1, 0.4], N(988, 0.08, 0.16, 0.14, 'triangle')], 0.03],
+    gunUp: [1, [['noise', 0, 0, 0, 0.03, 0.4, 'bandpass', 1500, 900], ['triangle', 130, 260, 0, 0.3, 0.35, '', 0, 0, 0.03], ...tune([392, 523, 659, 1047], 0.09, 0.14, 0.34, 0.2, 'triangle'), ['noise', 0, 0, 0.27, 0.35, 0.1, 'bandpass', 2400, 3200, 0.06]]],
+  };
+  // 예전 이름도 그대로 쓴다
+  SOUNDS.break = SOUNDS.dig; SOUNDS.explosion = SOUNDS.boom; SOUNDS.shoot = SOUNDS.shoot1;
+
+  function sfxOut() {
+    if (sfxBus) return sfxBus;
+    // 여러 소리가 겹쳐도 찢어지지 않게 끝을 둥글게 눌러 준다 (작은 소리는 그대로 지나간다)
+    const curve = new Float32Array(1025);
+    for (let i = 0; i < 1025; i++) {
+      const x = i / 256 - 2, m = Math.abs(x);
+      curve[i] = m < 0.6 ? x : Math.sign(x) * (0.6 + 0.35 * Math.tanh((m - 0.6) / 0.35));
+    }
+    const soft = audioCtx.createWaveShaper();
+    soft.curve = curve;
+    sfxBus = audioCtx.createGain();
+    sfxBus.gain.value = 0.5; // 곡선이 ±2까지 받도록 절반으로 넣는다
+    sfxBus.connect(soft).connect(audioCtx.destination);
+    // 잡음은 1초짜리 하나를 모든 소리가 함께 쓴다
+    noiseBuf = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    return sfxBus;
+  }
+  function sfxLayer([wave, f0, f1, at, dur, vol, filter, c0, c1, attack = 0.002], t0, rate, out) {
+    const t = t0 + at, end = t + dur;
+    let src;
+    if (wave === 'noise') {
+      src = audioCtx.createBufferSource();
+      src.buffer = noiseBuf;
+      src.loop = true;
+    } else {
+      src = audioCtx.createOscillator();
+      src.type = wave;
+      src.frequency.setValueAtTime(f0 * rate, t);
+      if (f1 !== f0) src.frequency.exponentialRampToValueAtTime(f1 * rate, end);
+    }
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol, t + attack);
+    g.gain.exponentialRampToValueAtTime(vol * 0.002, end);
+    g.gain.linearRampToValueAtTime(0, end + 0.006); // 끝에서 '딱' 소리가 나지 않게 0까지 내린다
+    let node = src;
+    if (filter) {
+      const f = audioCtx.createBiquadFilter();
+      f.type = filter;
+      f.Q.value = filter === 'bandpass' ? 0.8 : 0.5;
+      f.frequency.setValueAtTime(c0 * rate, t);
+      f.frequency.exponentialRampToValueAtTime(c1 * rate, end);
+      node = src.connect(f);
+    }
+    node.connect(g).connect(out);
+    if (wave === 'noise') src.start(t, Math.random()); else src.start(t);
+    src.stop(end + 0.01);
+    return at + dur + 0.01;
+  }
+
+  const MAX_VOICES = 12;
+  let voices = []; // 울리는 중인 소리 { name, out, level, start, end }
+  // opts.volume: 0~1 (멀리서 들리는 친구의 소리는 작게)
+  BQ.sound = function (name, opts) {
+    const def = SOUNDS[name];
+    const volume = Math.min(1, Math.max(0, opts && opts.volume !== undefined ? Number(opts.volume) || 0 : 1));
+    if (!def || !volume || !settings.sound) return;
+    try {
+      if (!audioCtx || audioCtx.state !== 'running') {
+        if (performance.now() - touchedAt > 1000) return;
+        BQ.unlockAudio();
+      }
+      const now = audioCtx.currentTime;
+      voices = voices.filter((v) => { if (v.end > now) return true; v.out.disconnect(); return false; });
+      // 연쇄 폭발처럼 같은 소리가 한꺼번에 몰리면 한 번만, 같은 소리는 세 겹까지만 낸다
+      const same = voices.filter((v) => v.name === name);
+      const twin = same.find((v) => now - v.start < 0.03);
+      if (twin && twin.level >= volume) return;
+      const loud = (v) => v.level * (v.end - now) / (v.end - v.start);
+      const drop = (list) => {
+        const v = list.reduce((a, b) => (loud(b) < loud(a) ? b : a));
+        v.out.gain.setTargetAtTime(0, now, 0.006);
+        v.end = now + 0.04;
+        voices.splice(voices.indexOf(v), 1);
+        setTimeout(() => v.out.disconnect(), 60);
+      };
+      if (twin) drop([twin]); // 멀리서 난 작은 소리가 바로 뒤에 난 내 총소리를 막지 않게
+      else if (same.length >= 3) drop(same);
+      else if (voices.length >= MAX_VOICES) {
+        if (voices.every((v) => loud(v) > volume)) return;
+        drop(voices);
+      }
+      const out = audioCtx.createGain();
+      out.gain.value = def[0] * volume / Math.sqrt(1 + voices.length * 0.3); // 많이 울릴수록 하나하나는 작게
+      out.connect(sfxOut());
+      const rate = 1 + (Math.random() * 2 - 1) * (def[2] || 0);
+      let len = 0;
+      for (const l of def[1]) len = Math.max(len, sfxLayer(l, now, rate, out));
+      voices.push({ name, out, level: volume, start: now, end: now + len });
+    } catch { /* 사운드는 실패해도 무시 */ }
   };
 
   // ---------- QR 코드 (클라이언트 생성, 서버 불필요) ----------

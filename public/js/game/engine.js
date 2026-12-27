@@ -3,8 +3,12 @@
 // 아이템, 퀴즈 블록, 맵/존 테마, 낮밤 사이클, NPC 동물, 포털, 원격 플레이어 렌더링을 담당한다.
 // 그래픽: 블록(복셀) 스타일 — 지형은 청크 메시(보이는 면만, 코드로 그린 16칸 무늬), 모델은 도형별 인스턴스 배치.
 import * as THREE from 'three';
-import { createVoxelStore, SUN_DIR, TONE_MAX } from './terrain.js';
-import { createModelBatch, createParticlePool } from './voxel-batch.js';
+import { createVoxelStore, createGlow, SUN_DIR, TONE_MAX, TERRAIN_VERT } from './terrain.js';
+import { createAtmosphere } from './atmosphere.js';
+import { createModelBatch } from './voxel-batch.js';
+import { createVfx } from './vfx.js';
+import { createShots } from './shots.js';
+import { createHands } from './hands.js';
 import * as VOX from './voxel.js';
 
 // ---------- 상수 ----------
@@ -43,7 +47,7 @@ export const BLOCK_TYPES = {
   obsidian:  { color: 0x3b2c58, breakable: true, vary: 0.05, tex: { side: 'shards' } },   // 흑요석 — 날카로운 윤기
   tnt:       { color: 0xd24a38, top: 0xffefcf, breakable: true, explosive: true, vary: 0, tex: { side: 'tnt', top: 'tntTop' } }, // TNT 폭탄 — 부수거나 쏘면 폭발!
   // 기능 블록
-  water: { color: 0x2f9fd0, breakable: false, swim: true, vary: 0.01, tex: { side: 'wave' } }, // 충돌 없음
+  water: { color: 0x2f9fd0, breakable: false, swim: true, vary: 0.01, tex: { side: 'wave', top: 'waveTop', variants: 3 } }, // 충돌 없음
   lava: { color: 0xf0642a, breakable: false, hazard: true, unlit: true, vary: 0, tex: { side: 'lava' } }, // 충돌 없음, 닿으면 리스폰 (스스로 빛난다)
   tramp: { color: 0x2b4460, top: 0xf497a8, breakable: true, bouncy: true, vary: 0, tex: { side: 'springSide', top: 'spring' } }, // 트램펄린
   fan: { color: 0xbdb39e, top: 0x79e1dd, breakable: true, updraft: true, vary: 0, tex: { side: 'grate', top: 'blades' } }, // 상승 기류
@@ -363,6 +367,7 @@ function animateCharacter(g, moving, dt) {
 // ---------- 엔진 본체 ----------
 export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey = 'classic' }) {
   const mapId = MAP_DEFS[mapKey] ? mapKey : 'classic';
+  let calm = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
   const map = MAP_DEFS[mapId];
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -508,9 +513,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
 
   function setBlock(x, y, z, type) { store.set(x, y, z, type ? ID[type] : 0); }
 
-  // 모델 배치(도형별 인스턴스 메시) + 파티클 풀 — 렌더 직전에 인스턴스 행렬을 갱신한다
+  // 모델 배치(도형별 인스턴스 메시) — 렌더 직전에 인스턴스 행렬을 갱신한다
   const batch = createModelBatch(scene, { surfaceBelow, cullDistance: 140 });
-  const particlePool = createParticlePool(scene, 640);
   scene.onBeforeRender = () => batch.update(camera);
   // 아래 블록 윗면 높이(그림자 원반용). 14칸 안에 없으면 null
   function surfaceBelow(x, y, z) {
@@ -1225,6 +1229,12 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   tileTex.magFilter = THREE.NearestFilter; tileTex.minFilter = THREE.LinearMipmapNearestFilter; tileTex.generateMipmaps = true;
   tileTex.needsUpdate = true;
   const flow = { value: 0 }; // 물·용암이 흐른 시간
+  const sway = { value: 0 }, move = { value: calm ? 0 : 1 }, lamp = { value: 0 }; // 바람·물결 시간, 움직임 세기, 블록 빛 세기
+  const glow = createGlow(); // 총구·폭발의 순간 불빛
+  glow.setCalm(calm);
+  glow.attach(batch.material); // 모델도 같은 불빛을 받는다
+  const vfx = createVfx(scene, { groundAt: surfaceBelow, light: glow.add, calm }); // 총·폭발·보상 이펙트
+  const burst = vfx.burst;
   // 지형 재질: 톤매핑 밖의 램버트. 면이 모두 납작해 빛은 꼭짓점에서 계산해도 똑같다 → 화면의 점마다 할 일은 무늬 한 번 읽기·안개뿐
   // 바탕색 #e0e8f5가 따뜻한 조명을 상쇄해 햇빛 받는 윗면이 선언한 색으로 보인다
   const terrainMat = new THREE.ShaderMaterial({
@@ -1233,19 +1243,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       fogColor: { value: new THREE.Color() }, fogNear: { value: 1 }, fogFar: { value: 2 },
       uTiles: { value: tileTex }, uFlow: flow, uBase: { value: new THREE.Color(0xe0e8f5).multiplyScalar(TONE_MAX) },
       uSunDir: { value: sunDir }, uSun: { value: new THREE.Color() }, uSky: { value: new THREE.Color() }, uGround: { value: new THREE.Color() },
+      uTime: sway, uMove: move, uLamp: lamp, ...glow.uniforms,
     },
-    vertexShader: `attribute vec4 tile; uniform float uFlow; uniform vec3 uBase, uSunDir, uSun, uSky, uGround;
-      varying vec2 vTile; varying vec3 vLight; varying float vDepth; flat varying float vLayer;
-      void main() {
-        vTile = (abs(normal.y) > 0.5 ? position.xz : abs(normal.x) > 0.5 ? position.zy : position.xy) + 0.5;
-        vTile.y += tile.y > 1.5 ? uFlow * 6.0 : tile.y * uFlow;
-        vLayer = tile.x;
-        vec3 light = mix(uGround, uSky, 0.5 * normal.y + 0.5) + uSun * max(dot(normal, uSunDir), 0.0);
-        vLight = uBase * color.rgb * mix(light, vec3(1.0), tile.z); // 용암·등불(tile.z=1)은 밤에도 밝다
-        vec4 p = viewMatrix * vec4(position, 1.0);
-        vDepth = -p.z;
-        gl_Position = projectionMatrix * p;
-      }`,
+    vertexShader: TERRAIN_VERT,
     // 화면용 색 변환(sRGB)은 pow 대신 제곱근 세 번으로 어림한다 (차이 0.3/255 미만)
     fragmentShader: `precision highp sampler2DArray; uniform sampler2DArray uTiles; uniform vec3 fogColor; uniform float fogNear, fogFar;
       varying vec2 vTile; varying vec3 vLight; varying float vDepth; flat varying float vLayer;
@@ -1317,6 +1317,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const k = shortView ? 0.62 : 1;
     scene.fog.near = map.fog[0] * k; scene.fog.far = map.fog[1] * k;
     batch.setCullDistance(shortView ? 80 : 140);
+    vfx.setDetail(shortView ? 0.5 : q.ratio < 1 ? 0.7 : 1); // 느린 기기에서는 조각 수도 줄인다
   }
 
   // ---------- 월드 조작 ----------
@@ -1324,7 +1325,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     blockBroken: [], itemPickup: [], quizTouch: [],
     treasureOpen: [], meteor: [], animalTouch: [],
     courseStart: [], courseEnd: [], courseCancel: [], crowned: [],
-    contextLost: [], contextRestored: [], zombieWarning: [],
+    contextLost: [], contextRestored: [], zombieWarning: [], zombieHit: [], playerHurt: [],
   };
   function on(evt, cb) { (listeners[evt] || (listeners[evt] = [])).push(cb); }
   function emit(evt, ...args) { for (const cb of listeners[evt] || []) cb(...args); }
@@ -1340,7 +1341,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const type = typeAt(p[0], p[1], p[2]);
     if (!type) return null;
     store.set(p[0], p[1], p[2], 0);
-    if (!silent) burst(new THREE.Vector3(p[0], p[1], p[2]), blockTint(type), 14);
+    if (!silent) vfx.blockBreak({ x: p[0], y: p[1], z: p[2] }, blockTint(type));
     return type;
   }
   // 격자 밖(건축 높이 한계 위·기반암 아래)에는 놓을 수 없다
@@ -1397,11 +1398,21 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   };
   const mesh = buildCharacter(batch, avatarKey, playerName);
   scene.add(mesh);
+  scene.add(camera); // 1인칭으로 보이는 도구가 카메라에 붙는다
+  const hands = createHands(batch, mesh.userData, camera);
+  let heldId = null, heldLook = {};
+  // 고른 도구를 손에 든다: 'gun'·'pickaxe'·'bomb'·'firework'·'block'({color, top}) 또는 null(빈손)
+  function setHeld(id, look = {}) { heldId = id; heldLook = look; refreshHeld(); }
+  function refreshHeld() { hands.set(heldId, heldId === 'gun' ? { level: gunLevel, golden: boostLeft > 0 } : heldLook); }
 
   // 총 업그레이드 단계 (1~5). 단계가 높을수록 발사체 위력이 세다.
   let gunLevel = 1;
   const GUN_DAMAGE = [0, 12, 18, 26, 36, 50]; // index = gunLevel
-  function setGunLevel(lv) { gunLevel = Math.max(1, Math.min(5, lv | 0)); }
+  function setGunLevel(lv, { show = false } = {}) {
+    gunLevel = Math.max(1, Math.min(5, lv | 0));
+    refreshHeld();
+    if (show) whenSeen(() => vfx.gunUpgrade(player.pos, gunLevel));
+  }
   function getGunLevel() { return gunLevel; }
   function gunDamage() { return GUN_DAMAGE[gunLevel] || 12; }
   // 방어력 (학습/복습으로 상승) — 좀비에게 물릴 때 피해를 줄인다
@@ -1421,6 +1432,14 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   function setJumpHeld(held) { jumpHeld = !!held; }
   function getJetFuel() { return jetFuel; }
   function addJetFuel(sec) { jetFuel = Math.min(JET_MAX, jetFuel + sec); }
+  // 연료가 있는 동안 등에 제트팩을 멘다
+  let jetpack = null;
+  function wearJetpack() {
+    if (jetFuel > 0 === !!jetpack) return;
+    if (jetpack) { batch.remove(jetpack); jetpack = null; return; }
+    jetpack = batch.add(VOX.buildJetpack(avatarKey), { shadow: null });
+    mesh.userData.body.add(jetpack.node);
+  }
 
   // 시작 시점: 성 안에서 남쪽 성문을 바라본다 (카메라는 북쪽 뒤) — 문밖의 첫 문항이 바로 보인다
   const START_VIEW = { yaw: Math.PI, pitch: 0.2 };
@@ -1431,28 +1450,48 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     cam.yaw -= dx * 0.005 * sensitivity;
     // 아래로는 72°, 위로는 54°까지 — 위를 올려다보면 카메라가 땅에 닿아 가까워지다가 1인칭이 된다
     cam.pitch = Math.max(-0.95, Math.min(1.25, cam.pitch + dy * 0.005 * sensitivity));
-    if (dy) { aim.pitchTo = null; aim.pitchBack = null; } // 직접 시점을 맞췄으면 자동 수평 맞춤을 그만둔다
+    if (dy) { aim.pitchTo = null; aim.pitchBack = null; skyLeft = 0; } // 직접 시점을 맞췄으면 자동 수평 맞춤을 그만둔다
   }
-  // 조준 시점(총을 들었을 때): 어깨너머로 비켜 서고 시선을 수평 가까이 — 십자선이 내 캐릭터를 가리지 않는다
-  const AIM_SIDE = 0.9, AIM_UP = 0.4, AIM_PITCH = 0.01; // 거의 수평 — 총알이 땅에 박히지 않고 곧게 멀리 간다
-  const aim = { on: false, k: 0, pitchTo: null, pitchBack: null };
+  // 조준 시점(총을 들었을 때): 오른쪽으로 비켜 서서 내 머리와 총이 정면의 좀비와 총알 길을 가리지 않는다
+  // 총알은 가슴에서 나가니 더 높이 서면 십자선이 낮은 담과 좀비 머리 위로 지나간다. 세로 화면은 좁아서 다가서지 않는다
+  const AIM_SIDE = 1.5, AIM_UP = 0.4, AIM_BACK = 5.4, AIM_BACK_TALL = 8;
+  const AIM_PITCH = 0.01; // 거의 수평 — 총알이 땅에 박히지 않고 곧게 멀리 간다
+  const aim = { on: false, k: 0, side: 0, up: 0, pitchTo: null, pitchBack: null };
   function setAimMode(on) {
     on = !!on;
     if (on === aim.on) return;
     aim.on = on;
+    mesh.userData.tag.visible = !on; // 내 이름표도 겨누는 곳을 가리지 않게 (친구 이름표는 그대로)
     if (on) {
-      aim.pitchBack = cam.pitch > AIM_PITCH ? cam.pitch : null;
+      const rest = skyLeft > 0 ? aim.pitchBack : cam.pitch;
+      skyLeft = 0;
+      aim.pitchBack = rest > AIM_PITCH ? rest : null;
       aim.pitchTo = aim.pitchBack === null ? null : AIM_PITCH;
     } else { aim.pitchTo = aim.pitchBack; aim.pitchBack = null; } // 도구로 돌아오면 원래 각도로
   }
 
   // 움직임 줄이기: 화면 흔들림을 끄고 파티클·둥둥 연출을 줄인다
-  let calm = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
-  function setReducedMotion(on) { calm = !!on; if (calm) shake = 0; }
-  function addShake(v) { if (!calm) shake = Math.max(shake, v); }
+  function setReducedMotion(on) { calm = !!on; if (calm) shake = kick = 0; move.value = calm ? 0 : 1; glow.setCalm(calm); atmosphere.setCalm(calm); vfx.setCalm(calm); }
+  // 흔들림: 센 일일수록 크게. 겹쳐도 더하지 않고 가장 센 것만 남긴다. 문제를 읽는 동안에는 흔들지 않는다
+  function addShake(v) { if (!calm && !safe) shake = Math.max(shake, v); }
+  // 멀리서 난 일은 작게 들리고 덜 흔들린다. 문제를 읽는 동안에는 전투 소리를 내지 않는다
+  function soundAt(name, p, gain = 1) {
+    const v = safe ? 0 : gain * Math.max(0, 1 - player.pos.distanceTo(p) / 90);
+    if (v > 0.03 && window.BQ) BQ.sound(name, { volume: v });
+  }
+  function boomAt(p, radius) {
+    const d = player.pos.distanceTo(p);
+    soundAt(d < 34 ? 'boom' : 'boomFar', p);
+    addShake((radius > 4 ? 0.9 : 0.65) * Math.max(0, 1 - d / 34));
+  }
+  // 폭발 그림·소리·흔들림만 (친구가 터뜨린 폭탄 알림에도 쓴다)
+  function showExplosion(p, radius = 2.6) { vfx.explosion(p, { radius }); boomAt(p, radius); }
 
   // 안전 모드: 문제를 읽는 동안 물리지도, 쫓기지도 않는다. 끝나면 graceMs 동안 더 봐준다
   let safe = false, zombieHoldUntil = 0;
+  // 문제 창에 가려지는 축하 연출은 창을 닫은 뒤에 보여 준다
+  const unseen = [];
+  function whenSeen(show) { if (!safe) show(); else if (unseen.length < 8) unseen.push(show); }
   function setSafe(on, graceMs = 0) {
     on = !!on;
     if (on === safe) return; // 켜진 적 없이 끄기만 반복해도 무적이 생기지 않는다
@@ -1462,6 +1501,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     player.invulnUntil = Math.max(player.invulnUntil, until);
     zombieHoldUntil = Math.max(zombieHoldUntil, until);
     for (const z of zombies) z.userData.biteAt = Math.max(z.userData.biteAt, until);
+    for (const show of unseen.splice(0)) show();
   }
 
   // 자동 계단 오르기 (기본 켬)
@@ -1502,8 +1542,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
 
     // 용암: 발/몸 셀이 hazard면 리스폰
     if ((bodyDef && bodyDef.hazard) || (footDef && footDef.hazard)) {
-      burst(player.pos.clone().add(new THREE.Vector3(0, 0.4, 0)), 0xf0642a, 22);
-      if (window.BQ) BQ.sound('wrong');
+      vfx.zombiePop(player.pos, { color: 0xf0642a });
+      if (window.BQ) BQ.sound('hurt');
       respawn();
     }
 
@@ -1557,18 +1597,20 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       } else if (player.jumpsUsed < 2) {
         player.vel.y = PLAYER.JUMP_V * 0.92; // 이중 점프
         player.jumpsUsed = 2;
-        burst(player.pos.clone().add(new THREE.Vector3(0, 0.2, 0)), 0xfffaf0, 10, 0.12);
+        vfx.jump(player.pos);
         if (window.BQ) BQ.sound('click');
       }
     }
 
-    // 제트팩: 점프 버튼을 누르고 있고 연료가 있으면 상승 (지상에서는 소모 없음, 소리 없이 화염 파티클만)
+    // 제트팩: 점프 버튼을 누르고 있고 연료가 있으면 상승 (지상에서는 소모 없음)
     if (!swimming && jumpHeld && jetFuel > 0 && !player.grounded) {
       player.vel.y = Math.min(player.vel.y + 55 * dt, 7.5);
       jetFuel = Math.max(0, jetFuel - dt);
-      if (Math.random() < 0.8) burst(player.pos.clone().add(new THREE.Vector3(0, 0.1, 0)), 0xf6ac3e, 1, 0.12);
+      jetting = true;
+      if (now > jetSoundAt && window.BQ) { jetSoundAt = now + 150; BQ.sound('jet'); }
     }
 
+    const wasAir = !player.grounded, fall = -player.vel.y; // 착지 먼지의 크기를 정한다
     // 서브스텝으로 터널링 방지
     const maxDisp = Math.max(Math.abs(player.vel.x), Math.abs(player.vel.y), Math.abs(player.vel.z)) * dt;
     const steps = Math.max(1, Math.ceil(maxDisp / 0.35));
@@ -1618,6 +1660,10 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       player.coyote = 0;
     }
     if (player.grounded) {
+      if (wasAir && fall > 7 && !swimming) {
+        vfx.land(player.pos, (fall - 4) / 14, groundTint());
+        if (fall > 12 && window.BQ) BQ.sound('land');
+      }
       player.jumpsUsed = 0;
       player.coyote = 0.12;
     } else {
@@ -1632,32 +1678,52 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
         player.grounded = false;
         player.coyote = 0;
         if (window.BQ) BQ.sound('bounce');
-        burst(player.pos.clone(), 0xf497a8, 12, 0.4);
+        vfx.land(player.pos, 1.2, 0xf497a8);
       }
     }
 
     if (player.pos.y < -25) respawn();
 
     mesh.position.copy(player.pos);
-    mesh.rotation.y = player.yaw;
+    // 총을 들면 몸도 십자선 쪽을 본다 (보이는 것만 — 걷는 방향·보내는 위치는 그대로)
+    const face = aim.on && now >= player.faceUntil ? cam.yaw + Math.PI : player.yaw;
+    mesh.rotation.y += aim.on && !calm ? turnBy(face - mesh.rotation.y) * Math.min(1, dt * 18) : turnBy(face - mesh.rotation.y);
     animateCharacter(mesh, player.moving, dt);
+    hands.pose(dt, aim.on ? 1 : 0, nearView, camera.aspect);
+    wearJetpack();
+    if (jetting) { jetting = false; jetFire(); }
 
-    // 부츠 파티클
-    if (now < player.speedBoostUntil && player.moving && Math.random() < 0.5) {
-      burst(player.pos.clone().add(new THREE.Vector3(0, 0.15, 0)), 0x9abc45, 1, 0.08);
-    }
+    // 걸음 먼지와 빠른 신발의 바람
+    if (!player.moving) return;
+    _dir.set(Math.sin(player.yaw), 0, Math.cos(player.yaw));
+    if (now < player.speedBoostUntil) vfx.speed(player.pos, _dir);
+    if (player.grounded && (stepT -= dt) <= 0) { stepT = 0.3; vfx.step(player.pos, groundTint()); }
+  }
+  const turnBy = (a) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2; // 가까운 쪽으로 도는 각도
+  const _dir = new THREE.Vector3(), _at = new THREE.Vector3(), _down = new THREE.Vector3(0, -1, 0);
+  let jetting = false, jetSoundAt = 0, stepT = 0;
+  function groundTint() {
+    const t = typeAt(Math.round(player.pos.x), Math.round(player.pos.y) - 1, Math.round(player.pos.z));
+    return t ? blockTint(t) : undefined;
+  }
+  // 불꽃은 제트팩의 두 분사구 사이에서 나온다
+  function jetFire() {
+    const [a, b] = jetpack ? jetpack.model.nozzles : [];
+    if (a) { mesh.updateWorldMatrix(true, true); jetpack.node.localToWorld(_at.set((a.x + b.x) / 2, a.y, a.z)); } else _at.copy(player.pos);
+    vfx.jet(_at, _down);
   }
 
   const NEAR_IN = 2.2, NEAR_OUT = 2.7; // 1인칭 전환 거리(들어갈 때/나올 때 — 경계에서 깜빡이지 않게 차이를 둔다)
   const UP = new THREE.Vector3(0, 1, 0);
   let nearView = false;
-  const _right = new THREE.Vector3(), _flat = new THREE.Vector3();
+  const _right = new THREE.Vector3(), _flat = new THREE.Vector3(), _shift = new THREE.Vector3();
   let duck = 0; // 카메라를 낮춘 정도 (0~1)
   function updateCamera(dt) {
     // 조준 전환은 약 0.2초에 걸쳐 부드럽게 (움직임 줄이기에서는 바로)
     aim.k = calm ? (aim.on ? 1 : 0) : Math.max(0, Math.min(1, aim.k + (aim.on ? dt : -dt) * 5));
+    if (skyLeft > 0 && (skyLeft -= dt) <= 0) { aim.pitchTo = aim.pitchBack; aim.pitchBack = null; }
     if (aim.pitchTo !== null) {
-      cam.pitch += (aim.pitchTo - cam.pitch) * (calm ? 1 : Math.min(1, dt * 10));
+      cam.pitch += (aim.pitchTo - cam.pitch) * (calm ? 1 : Math.min(1, dt * (skyLeft > 0 ? 5 : 10)));
       if (Math.abs(aim.pitchTo - cam.pitch) < 0.005) { cam.pitch = aim.pitchTo; aim.pitchTo = null; }
     }
     const target = player.pos.clone().add(new THREE.Vector3(0, 1.5, 0));
@@ -1667,7 +1733,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       Math.cos(cam.yaw) * Math.cos(cam.pitch)
     );
     // 카메라가 지형에 파묻히지 않도록 DDA로 거리 클램프 (장애물보다 멀어지면 안 된다)
-    const clearDist = (from) => { const h = raycastVoxel(from, dir, cam.dist); return h ? Math.max(0.4, Math.min(cam.dist, h.dist - 0.45)) : cam.dist; };
+    const clearDist = (from, far = cam.dist) => { const h = raycastVoxel(from, dir, far); return h ? Math.max(0.4, Math.min(far, h.dist - 0.45)) : far; };
     let dist = clearDist(target);
     // 다리·처마 밑: 1인칭으로 바뀌기 전에 카메라를 낮춰 본다. 뒤가 트여 있으면 그대로 뒤에서 따라간다
     const flat = cam.pitch > 0.02 ? raycastVoxel(target, _flat.set(Math.sin(cam.yaw), 0, Math.cos(cam.yaw)), 5.2) : true;
@@ -1683,24 +1749,36 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const wantNear = dist < (nearView ? NEAR_OUT : NEAR_IN);
     if (wantNear !== nearView) { nearView = wantNear; mesh.visible = !nearView; }
     if (nearView) {
+      aim.side = aim.up = 0;
       camera.position.copy(target);
       camera.lookAt(target.x - dir.x, target.y - dir.y, target.z - dir.z);
       return;
     }
     if (aim.k > 0) {
-      // 어깨너머: 머리에서 오른쪽·위로 비킨다. 벽이 있으면 그 앞까지만 (벽 속을 들여다보지 않게)
-      const e = aim.k * aim.k * (3 - 2 * aim.k);
+      // 벽이 있으면 그 앞까지만 비키고(벽 속을 들여다보지 않게), 뒤가 막히면 덜 비킨다
+      const e = aim.k * aim.k * (3 - 2 * aim.k), tall = Math.max(0, Math.min(1, (1.3 - camera.aspect) / 0.7));
+      const back = cam.dist + (AIM_BACK + (AIM_BACK_TALL - AIM_BACK) * tall - cam.dist) * e;
+      const room = (from, way, want) => { const h = raycastVoxel(from, way, want + 0.4); return h ? Math.max(0, Math.min(want, h.dist - 0.4)) : want; };
+      const stand = (side, up) => { _shift.copy(target).addScaledVector(_right, side); _shift.y += up; return clearDist(_shift, back); };
       _right.set(Math.cos(cam.yaw), 0, -Math.sin(cam.yaw));
-      const wall = raycastVoxel(target, _right, AIM_SIDE + 0.4);
-      const side = Math.max(0, Math.min(AIM_SIDE, wall ? wall.dist - 0.4 : AIM_SIDE)) * e;
-      const roof = raycastVoxel(target, UP, AIM_UP + 0.4);
-      const up = Math.max(0, Math.min(AIM_UP, roof ? roof.dist - 0.4 : AIM_UP)) * e;
-      const shifted = target.clone().addScaledVector(_right, side); shifted.y += up;
-      const d2 = clearDist(shifted);
-      if (d2 >= NEAR_IN) { target.copy(shifted); dist = d2; } // 비킨 자리가 막혀 있으면 원래 시점 유지
-    }
+      let side = 0, up = 0;
+      for (const k of [e, e * 0.66, e * 0.33]) {
+        side = room(target, _right, AIM_SIDE * k);
+        up = room(_shift.copy(target).addScaledVector(_right, side), UP, AIM_UP * k);
+        if (stand(side, up) >= NEAR_IN) break;
+        side = up = 0;
+      }
+      // 막히면 바로 붙고, 트이면 서서히 다시 비켜 선다 (화면이 툭툭 튀지 않게)
+      aim.side = calm ? side : Math.min(side, aim.side + dt * 7); aim.up = calm ? up : Math.min(up, aim.up + dt * 5);
+      dist = Math.min(dist, back);
+      const d2 = stand(aim.side, aim.up);
+      if (d2 >= NEAR_IN) { target.copy(_shift); dist = d2; }
+    } else aim.side = aim.up = 0;
     camera.position.copy(target).addScaledVector(dir, dist);
     camera.lookAt(target);
+    // 폭죽 구경: 카메라가 땅에 닿아 더 낮아질 수 없으니 고개만 든다 → 폭죽이 화면 가운데에서 터진다
+    skyTilt = Math.max(0, Math.min(1, skyTilt + (skyLeft > 0 ? dt : -dt) * 2.2));
+    if (skyTilt > 0) camera.rotateX(skyTilt * skyTilt * (3 - 2 * skyTilt) * 0.3);
   }
 
   // ---------- DDA 복셀 레이캐스트 ----------
@@ -1808,18 +1886,6 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     });
   }
 
-  // ---------- 파티클 (인스턴스 풀 1개) ----------
-  function burst(pos, color, count = 14, size = 1) {
-    if (calm && count > 2) count = Math.ceil(count * 0.35);
-    for (let i = 0; i < count; i++) {
-      const s = 0.14 * (size === 1 ? 0.7 + Math.random() * 0.9 : size * 6);
-      particlePool.spawn(pos.x, pos.y, pos.z,
-        (Math.random() - 0.5) * 6, Math.random() * 6 + 2, (Math.random() - 0.5) * 6,
-        color, 0.7 + Math.random() * 0.4, s, 18);
-    }
-  }
-  function updateParticles(dt) { particlePool.update(dt); }
-
   // ---------- 폭탄 ----------
   const bombs = [];
   function dropBomb(pos, { remote } = {}) {
@@ -1849,6 +1915,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
     for (const d of destroyed) removeBlock(d.key, { silent: true });
     flushDirty();
+    // 연출 — 줄줄이 터질 때는 vfx가 번쩍임을 한 번으로 묶고 수를 제한한다
+    vfx.explosion(pos, { radius });
+    boomAt(pos, radius);
     // TNT 연쇄 폭발 — 이번 폭발로 부서진 TNT를 다시 터뜨린다 (깊이 제한으로 폭주 방지)
     if (depth < 4) {
       for (const d of destroyed) {
@@ -1861,12 +1930,6 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     // 좀비 폭발 피해 (범위 내 좀비에게 큰 피해)
     // 친구가 터뜨린 것은 내 점수가 되지 않는다
     if (!remote) damageZombiesInRadius(pos, radius + 0.6, 160);
-    // 연출
-    burst(pos, 0xf6ac3e, 30);
-    burst(pos, 0x88756d, 20);
-    burst(pos, 0xffcf59, 16);
-    addShake(0.5);
-    if (window.BQ) BQ.sound('explosion');
     // 플레이어 넉백 — 밀린 위치가 블록 속이면 밀지 않는다 (벽 끼임 방지)
     if (!remote) {
       const d = player.pos.clone().sub(pos);
@@ -1892,6 +1955,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       batch.setTint(b.userData.voxInst, Math.floor(b.userData.fuse * 6) % 2 ? null : 0xc64937, 0.75); // 깜빡임
       const s = 1 + Math.sin(b.userData.fuse * 20) * 0.06;
       b.scale.setScalar(s);
+      const tip = b.userData.voxInst.model.fuse;
+      vfx.fuse(_at.set(tip.x, tip.y, tip.z).multiplyScalar(s).add(b.position));
+      if ((b.userData.hiss = (b.userData.hiss || 0) - dt) <= 0) { b.userData.hiss = 0.25; soundAt('fuse', b.position); }
       if (b.userData.fuse <= 0) {
         const at = b.position.clone();
         const wasRemote = b.userData.remote;
@@ -1904,36 +1970,82 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
 
   // ---------- 발사체 (총) ----------
-  const projectiles = [];
-  // 불꽃 총알: 밝은 주황 코어(강화) + 꼬리 불꽃 파티클
-  const projGeo = new THREE.BoxGeometry(0.22, 0.22, 0.62); // 길쭉한 블록 볼트 (진행 방향 = Z)
-  const projMat = new THREE.MeshBasicMaterial({ color: 0xf6ac3e, toneMapped: false });
-  const goldMat = new THREE.MeshBasicMaterial({ color: 0xffe27a, toneMapped: false }); // 황금 총알
-  const PROJ_SPEED = 140; // 근접 히트스캔급 속도 (기존 26 → 5배 이상 빠르게, 정면 직선 관통)
-  const PROJ_LIFE = 4.2;  // 사정거리 ≈ PROJ_SPEED×LIFE ≈ 580칸 (기존 대비 10배 이상 — 맵 끝까지 관통)
   // 황금 총알(정답 보상): 남은 시간은 놀 때만 줄어든다 — 해설을 읽는 동안에는 멈춘다
   let boostLeft = 0;
-  function setBulletBoost(seconds) { const n = Math.max(0, Number(seconds) || 0); boostLeft = n ? Math.max(boostLeft, n) : 0; }
+  function setBulletBoost(seconds) { const n = Math.max(0, Number(seconds) || 0); boostLeft = n ? Math.max(boostLeft, n) : 0; refreshHeld(); }
   function getBulletBoost() { return boostLeft; }
-  function shootFrom(origin, dir, { remote } = {}) {
-    const golden = !remote && boostLeft > 0;
-    const p = new THREE.Mesh(projGeo, golden ? goldMat : projMat);
-    p.position.copy(origin);
-    p.userData = { dir: dir.clone().normalize(), life: PROJ_LIFE, remote, golden };
-    p.lookAt(origin.clone().add(p.userData.dir));
-    projectiles.push(p);
-    scene.add(p);
-    if (window.BQ) BQ.sound('shoot');
+  // 총구의 번쩍임과 불꽃 줄기는 손에 든 총에서, 판정은 origin(가슴)에서 시작한다
+  // 친구가 쏘면 id의 캐릭터가 잠깐 총을 꺼내 든다
+  function shootFrom(origin, dir, { remote = false, id = null, level = gunLevel, golden = !remote && boostLeft > 0 } = {}) {
+    const r = remote ? remotes.get(id) : null, from = origin.clone().addScaledVector(dir, 0.6);
+    let gun = remote ? null : hands;
+    if (r) {
+      gun = r.hands || (r.hands = createHands(batch, r.mesh.userData));
+      gun.set('gun', { level, golden });
+      r.gunLeft = REMOTE_GUN_SEC;
+      // 소식이 드문드문 오면 캐릭터가 아직 쏜 자리까지 걸어오지 못했다 → 얼른 따라붙게 하고, 불꽃은 진짜 쏜 자리에서 시작한다
+      if (!r.seen) updateRemote(id, { x: origin.x, y: origin.y - 1.4, z: origin.z, yaw: r.target.yaw, anim: 'idle' });
+      r.left = Math.min(r.left, 0.15);
+      if (Math.hypot(dir.x, dir.z) > 0.05) r.mesh.rotation.y = r.target.yaw = Math.atan2(dir.x, dir.z);
+    }
+    if (gun) {
+      gun.pose(0, 1, gun.near, camera.aspect);
+      const there = !r || Math.hypot(r.mesh.position.x - origin.x, r.mesh.position.z - origin.z) < 1.5;
+      if (there && gun.muzzle(_at) && gunClear(origin, gun.near)) from.copy(_at);
+    }
+    const again = vfx.muzzle(from, dir, { level, golden, remote }); // 빠르게 연달아 쏘는 중이면 반동도 작게 — 화면이 계속 들썩이지 않는다
+    if (gun) gun.recoil(again ? 0.5 : 1);
+    shots.fire(origin, dir, { from, remote, level, golden });
+    const name = golden ? 'shootGold' : 'shoot' + level;
+    if (remote) soundAt(name, origin, 0.6);
+    else { if (window.BQ) BQ.sound(name); if (!calm) kick = again ? 0.4 : 1; }
+  }
+  const REMOTE_GUN_SEC = 4;
+  // 총구가 벽 속이면 가슴 앞에서 시작한다. 1인칭의 작은 총은 같은 자리에 보이는 만큼 멀리 밀어 준다
+  function gunClear(origin, first) {
+    if (first) {
+      _dir.copy(_at).sub(camera.position);
+      const near = _dir.length(), wall = raycastVoxel(camera.position, _dir.divideScalar(near), near * 5);
+      _at.copy(camera.position).addScaledVector(_dir, Math.max(near, wall ? wall.dist - 0.2 : near * 5));
+      return true;
+    }
+    return !solid(Math.round(_at.x), Math.round(_at.y), Math.round(_at.z));
   }
   // 겨눌 곳 찾기: 화면 반직선에서 "내 캐릭터보다 먼" 첫 좀비·블록 (카메라와 나 사이의 것은 무시)
   const AIM_FAR = 160, ASSIST_RANGE = 25, ASSIST_ANGLE = 12 * Math.PI / 180;
-  function aimPoint(ray, chest, pad) {
+  function aimPoint(ray, { from, zombie, dist }) {
+    return zombie ? zombieBody(zombie, from.y + ray.direction.y * dist) : from.addScaledVector(ray.direction, dist);
+  }
+  function aimHit(ray, chest, pad) {
     const skip = Math.max(0, chest.clone().sub(ray.origin).dot(ray.direction)) + 0.5;
     const from = ray.origin.clone().addScaledVector(ray.direction, skip);
     const zHit = zombieHitByRay(from, ray.direction, AIM_FAR, pad);
     const bHit = raycastVoxel(from, ray.direction, AIM_FAR);
-    if (zHit && (!bHit || zHit.t < bHit.dist)) return zombieBody(zHit.z, from.y + ray.direction.y * zHit.t);
-    return from.addScaledVector(ray.direction, bHit ? bHit.dist + 0.05 : AIM_FAR);
+    if (zHit && (!bHit || zHit.t < bHit.dist)) return { from, zombie: zHit.z, dist: zHit.t };
+    return { from, zombie: null, dist: bHit ? bHit.dist + 0.05 : AIM_FAR };
+  }
+  const centreRay = () => ({ origin: camera.position.clone(), direction: camera.getWorldDirection(new THREE.Vector3()) });
+  // 버튼으로 쏠 때 겨누는 곳: 조준 도움 → 화면 가운데. 카메라가 옆에 서 있어서 가까운 벽을 보면 총알이 옆으로 비스듬해진다
+  // → 좀비가 아니면 바라보는 쪽에서 12도까지만 꺾어 캐릭터 정면으로 곧게 내보낸다
+  function buttonAim(chest) {
+    const near = assistTarget(chest);
+    if (near) return near;
+    const ray = centreRay(), hit = aimHit(ray, chest, 0.1), to = aimPoint(ray, hit);
+    if (hit.zombie) return to;
+    const dx = to.x - chest.x, dz = to.z - chest.z, fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
+    const off = Math.atan2(dx * fz - dz * fx, dx * fx + dz * fz), keep = Math.max(-ASSIST_ANGLE, Math.min(ASSIST_ANGLE, off));
+    if (off === keep) return to;
+    const far = Math.hypot(dx, dz), c = Math.cos(keep) * far, n = Math.sin(keep) * far;
+    return to.set(chest.x + fx * c + fz * n, to.y, chest.z + fz * c - fx * n);
+  }
+  const chestOf = () => player.pos.clone().setY(player.pos.y + 1.4);
+  // 지금 버튼으로 쏘면 진짜로 맞을 자리의 화면 좌표와, 그게 좀비인지 (십자선 표시용 — 1초에 열 번쯤 묻는다)
+  function aimSpot() {
+    if (!aim.on || safe) return null;
+    const chest = chestOf(), dir = buttonAim(chest).sub(chest).normalize();
+    const wall = raycastVoxel(chest, dir, AIM_FAR), z = zombieHitByRay(chest, dir, wall ? wall.dist : AIM_FAR);
+    const at = toScreen(chest.addScaledVector(dir, z ? z.t : wall ? wall.dist : AIM_FAR));
+    return at && { ...at, zombie: Boolean(z) };
   }
   // 좀비 몸통의 한 점 (높이는 y에 가깝게)
   function zombieBody(z, y) {
@@ -1962,69 +2074,45 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
   // 플레이어 사격 — 가슴에서 겨눈 곳으로 곧게. 좌표가 있으면 탭한 곳, 없으면 십자선 + 조준 도움
   function shoot(clientX, clientY) {
-    const chest = player.pos.clone().add(new THREE.Vector3(0, 1.4, 0));
-    const tapped = Number.isFinite(clientX) && Number.isFinite(clientY);
-    const ray = tapped ? screenRay(clientX, clientY).ray : { origin: camera.position.clone(), direction: camera.getWorldDirection(new THREE.Vector3()) };
-    const to = (tapped ? null : assistTarget(chest)) || aimPoint(ray, chest, tapped ? 0.35 : 0.1);
-    const dir = to.sub(chest);
+    const chest = chestOf(), tapped = Number.isFinite(clientX) && Number.isFinite(clientY);
+    const ray = tapped ? screenRay(clientX, clientY).ray : centreRay();
+    const dir = (tapped ? aimPoint(ray, aimHit(ray, chest, 0.35)) : buttonAim(chest)).sub(chest);
     if (dir.length() < 0.5) dir.copy(ray.direction);
     dir.normalize();
     if (Math.hypot(dir.x, dir.z) > 0.05) { // 캐릭터도 쏘는 쪽으로 돌아선다
       player.yaw = Math.atan2(dir.x, dir.z);
       player.faceUntil = performance.now() + 400;
+      mesh.rotation.y = player.yaw;
     }
     // 판정은 가슴에서 바로 시작한다 — 코앞의 좀비나 맞붙은 벽을 건너뛰지 않게
     shootFrom(chest, dir);
-    burst(chest.clone().addScaledVector(dir, 0.7), boostLeft > 0 ? 0xffcf59 : 0xf6ac3e, 2, 0.3);
     return { origin: chest, dir };
   }
   let onProjectileHit = null;
-  function updateProjectiles(dt) {
-    for (let i = projectiles.length - 1; i >= 0; i--) {
-      const p = projectiles[i];
-      p.userData.life -= dt;
-      if (p.userData.life <= 0) { scene.remove(p); projectiles.splice(i, 1); continue; }
-      // 초고속 총알이 벽을 관통(터널링)하지 않도록 한 프레임 이동을 여러 스텝으로 잘게 나눠 검사
-      const move = PROJ_SPEED * dt;
-      const steps = Math.max(1, Math.ceil(move / 1.5));
-      let consumed = false;
-      for (let s = 0; s < steps && !consumed; s++) {
-        const seg = move / steps;
-        const hit = raycastVoxel(p.position, p.userData.dir, seg);
-        // 좀비 명중 (내 발사체만 피해 — 블록보다 가까우면 좀비 우선)
-        if (!p.userData.remote) {
-          const zHit = zombieHitByRay(p.position, p.userData.dir, seg);
-          if (zHit && (!hit || zHit.t < hit.dist)) {
-            burst(zHit.z.position.clone().add(new THREE.Vector3(0, 1, 0)), 0xf6ac3e, 10, 0.6);
-            damageZombie(zHit.z, gunDamage() * (p.userData.golden ? 2 : 1), false);
-            scene.remove(p); projectiles.splice(i, 1); consumed = true; break;
-          }
-        }
-        if (hit) {
-          if (BLOCK_TYPES[hit.type].explosive) {
-            // TNT 명중 → 대폭발 (인접 파괴 + 연쇄), 서버 동기화는 폭탄 경로 재사용
-            removeBlock(hit.key, { silent: true });
-            const center = new THREE.Vector3(hit.pos.x, hit.pos.y, hit.pos.z);
-            const destroyed = explodeAt(center, { radius: 4.6, remote: p.userData.remote });
-            destroyed.push({ key: hit.key, type: 'tnt' });
-            if (!p.userData.remote && onBombExploded) onBombExploded(center, destroyed);
-          } else {
-            burst(new THREE.Vector3(hit.pos.x, hit.pos.y, hit.pos.z), 0xf6ac3e, 8, 0.6);
-            // 총알은 건물·상자처럼 땅 위에 놓인 블록만 부순다 — 자연 지형(언덕 높이 이하의 땅)은 뚫지 못한다
-            const terrain = hit.pos.y <= hillAt(hit.pos.x, hit.pos.z);
-            if (!p.userData.remote && !terrain && BLOCK_TYPES[hit.type].breakable && onProjectileHit) onProjectileHit(hit);
-          }
-          scene.remove(p); projectiles.splice(i, 1); consumed = true; break;
-        }
-        p.position.addScaledVector(p.userData.dir, seg);
+  const shots = createShots({
+    blockHit: raycastVoxel, zombieHit: zombieHitByRay, vfx,
+    onZombie(p, z, at) {
+      vfx.zombieHit(_dir.copy(at).addScaledVector(p.dir, 0.55), p.dir, { level: p.level, golden: p.golden, color: ZOMBIE_TYPES[z.userData.level].color });
+      damageZombie(z, gunDamage() * (p.golden ? 2 : 1), at);
+    },
+    onBlock(p, hit, at) {
+      if (BLOCK_TYPES[hit.type].explosive) {
+        // TNT 명중 → 대폭발 (인접 파괴 + 연쇄), 서버 동기화는 폭탄 경로 재사용
+        removeBlock(hit.key, { silent: true });
+        const center = new THREE.Vector3(hit.pos.x, hit.pos.y, hit.pos.z);
+        const destroyed = explodeAt(center, { radius: 4.6, remote: p.remote });
+        destroyed.push({ key: hit.key, type: 'tnt' });
+        if (!p.remote && onBombExploded) onBombExploded(center, destroyed);
+        return;
       }
-      if (consumed) continue;
-      // 불꽃 꼬리 (프레임마다 작은 불꽃 파티클) + 코어 깜빡임
-      const gold = p.userData.golden;
-      if (Math.random() < 0.85) burst(p.position, gold || Math.random() < 0.5 ? 0xffcf59 : 0xf6ac3e, 1, gold ? 0.5 : 0.34);
-      p.scale.setScalar((0.85 + Math.random() * 0.35) * (gold ? 1.6 : 1));
-    }
-  }
+      // 총알은 건물·상자처럼 땅 위에 놓인 블록만 부순다 — 자연 지형(언덕 높이 이하의 땅)은 뚫지 못한다
+      const breaks = hit.pos.y > hillAt(hit.pos.x, hit.pos.z) && BLOCK_TYPES[hit.type].breakable;
+      const f = hit.face;
+      vfx.impact(at, f ? _dir.set(f[0], f[1], f[2]) : null, { level: p.level, golden: p.golden, color: blockTint(hit.type), mark: !breaks });
+      soundAt('impact', at, p.remote ? 0.5 : 1);
+      if (!p.remote && breaks && onProjectileHit) onProjectileHit(hit);
+    },
+  });
 
   // ---------- 아이템 ----------
   const ITEM_DEFS = {
@@ -2097,8 +2185,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       if (it.position.distanceTo(_tmpCenter) < 1.1) {
         it.visible = false;
         it.userData.respawnAt = now + it.userData.respawnMs;
-        burst(it.position, 0xfffaf0, 10, 0.5);
-        if (window.BQ) BQ.sound('pickup');
+        vfx.pickup(it.position, ITEM_DEFS[it.userData.itemType].color);
+        if (window.BQ) BQ.sound(it.userData.itemType === 'coin' ? 'pickup' : 'pickupTool');
         emit('itemPickup', it.userData.itemType, ITEM_DEFS[it.userData.itemType]);
       }
     }
@@ -2134,8 +2222,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
   function openTreasure(g) {
     setLidOpen(g);
-    burst(g.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 0xffcf59, 26);
-    burst(g.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 0xfffaf0, 12, 0.5);
+    const at = g.position.clone().add(new THREE.Vector3(0, 0.8, 0));
+    vfx.pickup(at, 0xffcf59);
+    burst(at, 0xffcf59, 26);
     emit('treasureOpen', g.userData.treasureIndex);
   }
   function updateTreasures() {
@@ -2296,12 +2385,14 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       g = addQuiz(index, state);
     } else {
       dressQuiz(g, state);
-      if (state === 'correct' || state === 'fixed') burst(g.position, 0x9abc45, 24);
+      const was = g.position.clone();
+      if (state === 'correct') whenSeen(() => vfx.quizCorrect(was));
+      else if (state === 'fixed') whenSeen(() => vfx.quizFixed(was));
       // 답을 마친 문항은 바로 다른 장소로 이동 — 다시 접속해도 같은 자리표를 쓴다. '다시!'는 제자리에 남는다
       if (isOpen(prev) !== isOpen(state)) {
-        burst(g.position.clone(), 0xffcf59, 14); // 사라지는 연출
         putQuiz(g, quizSpotFor(index, state));
-        burst(g.position.clone().add(new THREE.Vector3(0, 0.6, 0)), 0x83d3d9, 14); // 등장 연출
+        const now = g.position.clone();
+        whenSeen(() => vfx.quizMove(was, now));
       }
     }
     if (index === quizTarget && !isOpen(state)) quizTarget = -1;
@@ -2310,7 +2401,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
   function celebrateQuizBlock(index) {
     const g = quizGroupOf(index);
-    if (g) { burst(g.position, 0xffcf59, 30); burst(g.position, 0x9abc45, 20); }
+    if (g) { const at = g.position.clone(); whenSeen(() => vfx.pickup(at, 0xffcf59)); }
   }
   function nearestQuizBlock() {
     let best = null;
@@ -2388,7 +2479,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     if (!grew) return;
     const at = monument.node.position.clone().add(new THREE.Vector3(0, monument.model.size[1], 0));
     for (const c of [0xffcf59, 0x9abc45, 0x79e1dd]) burst(at, c, 18);
-    if (!calm) launchFirework(at);
+    if (!calm) whenSeen(() => launchFirework(at));
   }
   const topYBase = (x, z) => baseTop[(x + WORLD_R) * GN + (z + WORLD_R)];
 
@@ -2399,7 +2490,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const m = buildCharacter(batch, avatar || 'explorer', name || '친구');
     m.position.set(0, 1, 0);
     scene.add(m);
-    remotes.set(id, { mesh: m, target: { pos: new THREE.Vector3(0, 1, 0), yaw: 0 }, anim: 'idle', left: 0, seen: false });
+    remotes.set(id, { mesh: m, target: { pos: new THREE.Vector3(0, 1, 0), yaw: 0 }, anim: 'idle', left: 0, seen: false, hands: null, gunLeft: 0 });
   }
   // interval(ms): 다음 위치가 올 때까지 걸릴 시간. 그 시간에 걸쳐 같은 빠르기로 걷게 해, 드문드문 와도 순간이동하지 않는다
   function updateRemote(id, { x, y, z, yaw, anim, interval }) {
@@ -2433,6 +2524,10 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       while (dy < -Math.PI) dy += Math.PI * 2;
       r.mesh.rotation.y += dy * Math.min(1, dt * 10);
       animateCharacter(r.mesh, r.anim === 'walk' && r.still < 0.25, dt);
+      if (!r.hands) continue;
+      r.gunLeft -= dt;
+      if (r.gunLeft <= 0) r.hands.set(null);
+      else r.hands.pose(dt, Math.min(1, r.gunLeft * 2)); // 끝날 때는 총을 내리고 나서 넣는다
     }
   }
 
@@ -2448,7 +2543,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
     if (pet && PET_DEFS[pet]) {
       u.petInst = batch.add(VOX.buildPet(pet), { shadow: null });
-      u.petInst.node.position.set(-0.7, 1.2, -0.4); // 왼쪽 어깨 뒤에서 둥둥
+      u.petInst.node.position.set(0.7, 1.2, -0.4); // 왼쪽 어깨 뒤에서 둥둥 (오른손의 총을 가리지 않는다)
       g.add(u.petInst.node);
       u.petT = 0;
     }
@@ -2487,36 +2582,54 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
   }
 
-  // ---------- 폭죽 (다단 파티클) ----------
+  // ---------- 폭죽 ----------
   const fireworks = [];
   const FW_COLORS = [0xe03e46, 0x79e1dd, 0xffcf59, 0x9abc45, 0x9a5fd6];
+  const FW_FLY = 0.9; // 오르는 시간(초) — 효과음의 '펑'과 맞춘다
+  const LOOK_UP = -0.12, LOOK_UP_SEC = 2.9;
+  let skyLeft = 0, skyTilt = 0; // 폭죽을 올려다보는 남은 시간, 고개를 든 정도(0~1)
+  // 보는 사람에게서 먼 쪽 하늘로 올린다 — 머리 바로 위에서 터지면 화면 밖이라 보이지 않는다.
+  // 뒤가 트인 하늘이 나올 때까지 더 높은 곳, 그다음 옆쪽을 찾는다 (나무에 가리거나 지붕 색에 묻히지 않게)
+  function skySpot(p) {
+    const eye = camera.position.clone(), out = _flat.set(p.x - eye.x, 0, p.z - eye.z), gone = out.length();
+    if (gone < 1) camera.getWorldDirection(out).setY(0);
+    const gaze = skyLeft > 0;
+    if (gaze) eye.y = Math.min(eye.y, p.y - 0.2); // 올려다보는 동안 카메라가 땅 가까이 내려간다
+    const yaw = Math.atan2(out.x, out.z), far = Math.max(32, gone + 6);
+    const rise = Math.max(gaze ? 0.42 : 0.3, (p.y + 9 - eye.y) / far);
+    const wide = 0.32 * Math.min(1, camera.aspect); // 세로 화면에서는 옆으로 덜 비킨다
+    let best = null; // 다 막혔으면 가운데 가장 높은 곳
+    for (const side of [0, wide / 2, -wide / 2, wide, -wide]) for (const high of gaze ? [0, 0.08, 0.16, 0.24] : [0, 0.1]) {
+      const to = new THREE.Vector3(eye.x + Math.sin(yaw + side) * far, eye.y + (rise + high) * far, eye.z + Math.cos(yaw + side) * far);
+      if (!side) best = to;
+      const open = (across) => { // 그림의 아래쪽 가운데와 양 끝까지
+        const d = to.clone().sub(eye).add(new THREE.Vector3(Math.cos(yaw) * across, -5, -Math.sin(yaw) * across));
+        return !raycastVoxel(eye, d.normalize(), 80);
+      };
+      if (open(0) && open(-5) && open(5)) return to;
+    }
+    return best;
+  }
   function launchFirework(pos) {
-    const p = (pos ? pos.clone() : player.pos.clone()).add(new THREE.Vector3(0, 0.6, 0));
-    fireworks.push({ pos: p, t: 0, dur: 0.8 + Math.random() * 0.4, spark: false });
-    if (window.BQ) BQ.sound('firework');
+    const from = (pos ? pos.clone() : player.pos.clone()).add(new THREE.Vector3(0, 0.9, 0));
+    if (!pos && heldId === 'firework' && !calm && (skyLeft > 0 || cam.pitch > LOOK_UP)) { // 손에 든 폭죽을 쏘면 하늘을 잠깐 함께 올려다본다
+      if (!(skyLeft > 0)) aim.pitchBack = cam.pitch;
+      aim.pitchTo = LOOK_UP; skyLeft = LOOK_UP_SEC;
+    }
+    fireworks.push({ from, to: skySpot(from), pos: from.clone(), t: 0 });
+    soundAt('firework', from);
   }
   function updateFireworks(dt) {
     for (let i = fireworks.length - 1; i >= 0; i--) {
-      const f = fireworks[i];
-      f.t += dt;
-      if (f.spark) {
-        // 2차 잔불
-        if (f.t >= f.dur) {
-          burst(f.pos, 0xfffaf0, 12, 0.4);
-          fireworks.splice(i, 1);
-        }
-        continue;
-      }
-      f.pos.y += 11 * dt; // 로켓 상승
-      burst(f.pos.clone(), 0xffcf59, 1, 0.1); // 트레일
-      if (f.t >= f.dur) {
-        const c1 = FW_COLORS[Math.floor(Math.random() * FW_COLORS.length)];
-        const c2 = FW_COLORS[Math.floor(Math.random() * FW_COLORS.length)];
-        burst(f.pos, c1, 28);
-        burst(f.pos, c2, 18);
-        fireworks.push({ pos: f.pos.clone(), t: 0, dur: 0.25, spark: true });
-        fireworks.splice(i, 1);
-      }
+      const f = fireworks[i], k = Math.min(1, (f.t += dt) / FW_FLY);
+      f.pos.lerpVectors(f.from, f.to, k * (1.5 - 0.5 * k)); // 끝으로 갈수록 천천히
+      f.pos.y += Math.sin(k * Math.PI) * 2.5;
+      vfx.rocketTrail(f.pos);
+      if (k < 1) continue;
+      const c1 = FW_COLORS[Math.floor(Math.random() * FW_COLORS.length)];
+      const c2 = FW_COLORS[(FW_COLORS.indexOf(c1) + 1 + Math.floor(Math.random() * (FW_COLORS.length - 1))) % FW_COLORS.length]; // 늘 다른 두 색
+      vfx.firework(f.pos, { colors: [c1, c2] });
+      fireworks.splice(i, 1);
     }
   }
 
@@ -2649,15 +2762,15 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       const d = Math.hypot(player.pos.x - p.x, player.pos.z - p.z);
       if (d < 1.2 && player.pos.y > p.y - 1 && player.pos.y < p.y + 2.5) {
         p.standT += dt;
-        if (Math.random() < 0.3) burst(new THREE.Vector3(p.x, p.y + 0.6, p.z), p.color, 1, 0.2);
+        vfx.portal(_at.set(p.x, p.y + 0.6, p.z), p.color, { idle: true });
         if (p.standT >= 1) {
           // 1초 서 있으면 상대 포털 옆으로 텔레포트
           const o = p.other;
           const [lx, lz] = besidePortal(o);
-          burst(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), p.color, 20);
+          vfx.portal(_at.copy(player.pos).setY(player.pos.y + 1), p.color);
           player.pos.set(lx, topY(lx, lz) + 0.52, lz);
           player.vel.set(0, 0, 0);
-          burst(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), p.color, 20);
+          vfx.portal(_at.copy(player.pos).setY(player.pos.y + 1), p.color);
           if (window.BQ) BQ.sound('teleport');
           portalCooldownUntil = now + 2500;
           p.standT = 0;
@@ -2707,12 +2820,12 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       if (onStart && !c.wasOnStart) {
         // 시작 링 밟음 → 타이머 시작 (다시 밟으면 재시작)
         courseActive = c; courseT0 = now;
-        burst(new THREE.Vector3(c.start.x, c.start.y + 1, c.start.z), 0x52b799, 12, 0.5);
+        vfx.pickup(_at.set(c.start.x, c.start.y + 1, c.start.z), 0x52b799);
         emit('courseStart');
       }
       if (onGoal && !c.wasOnGoal && courseActive === c) {
         courseActive = null;
-        burst(new THREE.Vector3(c.goal.x, c.goal.y + 1, c.goal.z), 0xffcf59, 24);
+        vfx.levelUp(player.pos);
         emit('courseEnd', (now - courseT0) / 1000);
       }
       c.wasOnStart = onStart; c.wasOnGoal = onGoal;
@@ -2729,11 +2842,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     for (const cp of crownPoints) {
       if (Math.hypot(player.pos.x - cp.x, player.pos.z - cp.z) < 1.2 && player.pos.y > cp.y + 0.3) {
         crownCooldownUntil = now + 30000;
-        // 왕관 파티클 연출 (머리 위 금빛 고리)
-        for (let k = 0; k < 8; k++) {
-          const a = (k / 8) * Math.PI * 2;
-          burst(player.pos.clone().add(new THREE.Vector3(Math.cos(a) * 0.8, 2.2, Math.sin(a) * 0.8)), 0xffcf59, 3, 0.3);
-        }
+        vfx.levelUp(player.pos);
         emit('crowned');
         break;
       }
@@ -2743,6 +2852,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   // ---------- 낮/밤 사이클 (5분 주기) + 유성 ----------
   const DAY_LEN = 300; // 초
   let worldTime = 0;
+  const daySun = new THREE.Color(map.sun), dayHemi = new THREE.Color(map.hemi[0]), moonSun = new THREE.Color(0xbccaff), moonHemi = new THREE.Color(0xbcc8f2); // 밤에는 푸른 달빛
+  const farNight = new THREE.Color(0.028, 0.036, 0.085); // 밤의 먼 산은 밤하늘에 녹아든다
+  const atmosphere = createAtmosphere(scene, { mapId, zoneAt, groundAt: surfaceBelow, calm });
   let meteorTimer = 90 + Math.random() * 60; // 90~150초 랜덤
   const meteors = [];
   function getTimeOfDay() { return (worldTime % DAY_LEN) / DAY_LEN; } // 0.5 근처가 밤
@@ -2762,14 +2874,13 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     for (let i = meteors.length - 1; i >= 0; i--) {
       const mt = meteors[i];
       mt.mesh.position.addScaledVector(mt.vel, dt);
-      if (Math.random() < 0.8) burst(mt.mesh.position.clone(), 0xffcf59, 1, 0.16);
+      vfx.rocketTrail(mt.mesh.position);
       if (mt.mesh.position.y <= mt.gy + 0.9) {
         scene.remove(mt.mesh);
         mt.mesh.geometry.dispose(); mt.mesh.material.dispose();
         meteors.splice(i, 1);
         const impact = new THREE.Vector3(mt.tx, mt.gy + 1, mt.tz);
-        burst(impact, 0xf6ac3e, 26);
-        burst(impact, 0xffcf59, 18);
+        showExplosion(impact, 2);
         // 떨어진 자리에 gold 블록 1개 로컬 설치 (토스트는 main 담당)
         placeBlock(keyOf(mt.tx, mt.gy + 1, mt.tz), 'gold');
         emit('meteor', { x: mt.tx, z: mt.tz });
@@ -2779,17 +2890,22 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   function updateDayNight(dt) {
     worldTime += dt;
     const bright = 0.5 + 0.5 * Math.cos(getTimeOfDay() * Math.PI * 2); // 1=낮, 0=밤 (sin 보간)
-    hemi.intensity = HEMI_DAY * (0.24 + 0.76 * bright);
+    hemi.intensity = HEMI_DAY * (0.32 + 0.68 * bright);
     sun.intensity = SUN_DAY * (0.09 + 0.91 * bright);
+    hemi.color.copy(moonHemi).lerp(dayHemi, bright); sun.color.copy(moonSun).lerp(daySun, bright);
+    lamp.value = 0.3 + 0.85 * (1 - bright); // 등불·용암 둘레는 밤에 환해진다
+    glow.setNight(1 - bright); // 땅은 어두워도 얼굴과 좀비 종류는 알아보게
     updateTerrainLight();
     cloudMat.color.copy(cloudNight).lerp(cloudDay, bright); // 무광 구름도 밤에는 어둡게
     bgColor.copy(nightColor).lerp(dayColor, bright);
     topColor.copy(nightTop).lerp(dayTop, bright);
     skyMat.uniforms.uDay.value = bright;
+    vfx.setBright(bright); // 흙·연기 조각은 밤에 어두워진다
     sunOrb.visible = bright > 0.5; moonOrb.visible = !sunOrb.visible;
-    farMat.color.setRGB(0.1 + 0.9 * bright, 0.13 + 0.87 * bright, 0.26 + 0.74 * bright);
+    farMat.color.setRGB(1, 1, 1).lerp(farNight, 1 - bright);
     if (!calm) { // 물결과 구름은 아주 천천히 — 움직임 줄이기에서는 멈춘다
       flow.value = (flow.value + dt * 0.18) % 16;
+      sway.value = (sway.value + dt) % (Math.PI * 20);
       cloudMesh.position.x = Math.sin(worldTime * 0.012) * 14;
     }
     scene.fog.color.copy(bgColor);
@@ -2825,7 +2941,22 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   easySpots = findEasySpots();
 
   // ---------- 루프 ----------
-  let shake = 0;
+  // 카메라 느낌: shake = 흔들림(0~1), kick = 총 반동(1→0). 그리는 순간에만 더했다가 되돌려서 조준은 바뀌지 않는다
+  let shake = 0, kick = 0, shakeT = 0;
+  const _camPos = new THREE.Vector3(), _camQuat = new THREE.Quaternion();
+  function drawFrame(dt) {
+    shake = Math.max(0, shake - dt * 1.7); kick = Math.max(0, kick - dt * 6); shakeT += dt;
+    if (!shake && !kick) { renderer.render(scene, camera); return; }
+    _camPos.copy(camera.position); _camQuat.copy(camera.quaternion);
+    const s = shake * shake, wave = (a, b) => Math.sin(shakeT * a) * 0.6 + Math.sin(shakeT * b) * 0.4;
+    camera.rotateX(wave(47, 71) * s * 0.03 + kick * kick * (0.004 + gunLevel * 0.0022));
+    camera.rotateY(wave(53, 67) * s * 0.03);
+    camera.rotateZ(wave(41, 59) * s * 0.035);
+    camera.translateX(wave(43, 61) * s * 0.1); camera.translateY(wave(57, 73) * s * 0.1);
+    renderer.render(scene, camera);
+    camera.position.copy(_camPos); camera.quaternion.copy(_camQuat);
+    camera.updateMatrixWorld(); // 탭한 곳을 재는 계산이 흔들린 카메라를 쓰지 않게
+  }
   let running = true;
   let lastT = performance.now();
   const tickCallbacks = [];
@@ -3096,23 +3227,28 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     disposeObject(z);
   }
 
-  function killZombie(z, byExplosion) {
+  function killZombie(z) {
     const t = ZOMBIE_TYPES[z.userData.level];
-    burst(z.position.clone().add(new THREE.Vector3(0, 0.8, 0)), t.color, byExplosion ? 10 : 18);
-    burst(z.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 0x9abc45, 8);
+    vfx.zombiePop(z.position, { color: t.color, scale: z.scale.x });
     removeZombie(z);
     emit('zombieKilled', { level: z.userData.level, points: t.points, name: t.name });
   }
 
-  // 좀비에게 피해 — HP 0 이하이면 처치. 반환: 처치했으면 true
-  function damageZombie(z, dmg, byExplosion) {
+  // 월드의 한 점이 화면 어디에 있는지 (CSS 픽셀). 카메라 뒤면 null
+  function toScreen(p) {
+    const v = p.clone().project(camera);
+    return v.z < 1 ? { x: (v.x + 1) / 2 * canvas.clientWidth, y: (1 - v.y) / 2 * canvas.clientHeight } : null;
+  }
+  // 좀비에게 피해 — HP 0 이하이면 처치. 반환: 처치했으면 true. at = 맞은 자리(숫자를 띄울 곳)
+  function damageZombie(z, dmg, at = zombieBody(z, z.position.y + z.scale.x)) {
     z.userData.hp -= dmg;
     // 피격 표시(밝게 깜빡)
     batch.setTint(z.userData.inst, 0xfffaf0, 0.75);
     z.userData.flashUntil = performance.now() + 110;
-    if (window.BQ) BQ.sound('break');
-    burst(z.position.clone().add(new THREE.Vector3(0, 1, 0)), 0xc82d2c, 4, 0.5);
-    if (z.userData.hp <= 0) { killZombie(z, byExplosion); return true; }
+    const kill = z.userData.hp <= 0;
+    soundAt(kill ? 'kill' : 'hit', z.position);
+    emit('zombieHit', { ...toScreen(at), amount: dmg, kill, level: gunLevel });
+    if (kill) { killZombie(z); return true; }
     return false;
   }
 
@@ -3120,7 +3256,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   function damageZombiesInRadius(pos, radius, dmg) {
     for (let i = zombies.length - 1; i >= 0; i--) {
       const z = zombies[i];
-      if (z.position.distanceTo(pos) <= radius + z.scale.x * 0.5) damageZombie(z, dmg, true);
+      if (z.position.distanceTo(pos) <= radius + z.scale.x * 0.5) damageZombie(z, dmg);
     }
   }
 
@@ -3136,17 +3272,19 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
 
   // 플레이어 피해 (좀비에게 물림) — 방어력만큼 경감
-  function hurtPlayer(dmg) {
+  function hurtPlayer(dmg, from) {
     const now = performance.now();
     if (safe || now < player.invulnUntil) return;
     const applied = Math.max(1, Math.round(dmg - player.armor));
     player.hp = Math.max(0, player.hp - applied);
     player.lastHurtAt = now;
     player.invulnUntil = now + 550;
-    addShake(0.35);
-    if (window.BQ) BQ.sound('wrong');
-    burst(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 0xc82d2c, 10, 0.5);
-    emit('playerHurt', { hp: player.hp, maxHp: player.maxHp, applied });
+    addShake(0.5);
+    if (window.BQ) BQ.sound('hurt');
+    vfx.land(player.pos, 0.8); // 휘청이며 발밑에 먼지가 인다
+    // 어느 쪽에서 물렸는지: 카메라 앞이 0, 오른쪽으로 돌수록 커진다
+    const dx = from.x - player.pos.x, dz = from.z - player.pos.z, sin = Math.sin(cam.yaw), cos = Math.cos(cam.yaw);
+    emit('playerHurt', { hp: player.hp, maxHp: player.maxHp, applied, bearing: Math.atan2(dx * cos - dz * sin, -dx * sin - dz * cos) });
     if (player.hp <= 0) downPlayer();
   }
   function downPlayer() {
@@ -3157,7 +3295,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     respawn();
     player.hp = player.maxHp;
     player.invulnUntil = now + 2600;
-    burst(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 0xfffaf0, 24);
+    vfx.portal(_at.copy(player.pos).setY(player.pos.y + 1), 0xffcf59); // 다시 나타나는 자리
   }
 
   // 발밑 바닥 추적 — 바닥이 사라지면 내려가고, 몸이 블록에 묻히면 위로 비킨다. 설 곳이 없으면 false
@@ -3262,7 +3400,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
         if (canBite && dist < reach + 0.25 && Math.abs(player.pos.y - z.position.y) < 2.0 && now > u.biteAt) {
           u.biteAt = now + 1100;
           if (mode === 'dash') { st.mode = 'rest'; st.modeT = CHARGE.rest; }
-          hurtPlayer(t.dmg);
+          hurtPlayer(t.dmg, z.position);
         }
       } else if (u.move === 'guard') {
         // 경비: 집 둘레의 네모 길을 따라 돈다
@@ -3325,10 +3463,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     physicsStep(dt);
     updateZone();
     updateCamera(dt);
-    updateParticles(dt);
-    if (boostLeft > 0 && !safe) boostLeft = Math.max(0, boostLeft - dt);
+    if (boostLeft > 0 && !safe) { boostLeft = Math.max(0, boostLeft - dt); if (!boostLeft) refreshHeld(); }
     updateBombs(dt);
-    updateProjectiles(dt);
+    shots.update(dt);
     updateItems(dt);
     updateQuizBlocks(dt);
     updateRemotes(dt);
@@ -3342,15 +3479,15 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     updateEmotes();
     updateTreasures();
     flushDirty();
-    if (shake > 0) {
-      shake = Math.max(0, shake - dt);
-      camera.position.x += (Math.random() - 0.5) * shake * 0.5;
-      camera.position.y += (Math.random() - 0.5) * shake * 0.5;
-    }
+    glow.stand(player.pos.x, player.pos.y + 1, player.pos.z, store.lightAt(Math.round(player.pos.x), Math.round(player.pos.y + 1), Math.round(player.pos.z)), lamp.value);
+    glow.update(dt);
     for (const cb of tickCallbacks) cb(dt);
+    atmosphere.update(dt, camera, { bright: 0.5 + 0.5 * Math.cos(getTimeOfDay() * Math.PI * 2), zone: playerZone });
     arrangeChunks();
-    renderer.render(scene, camera);
+    vfx.update(dt, camera);
+    drawFrame(dt);
   }
+  renderer.compile(scene, camera); // 숨어 있는 이펙트까지 미리 준비해서 첫 발에 멈칫하지 않게
   frame();
 
   return {
@@ -3359,15 +3496,19 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     // 복셀 개편 API — 지형 조회·렌더 통계·자동 계단 오르기
     topY, hillAt, typeAt, setAutoStep,
     worldBounds: { r: WORLD_R, yMin: WORLD_Y_MIN, yMax: WORLD_Y_MAX },
-    renderStats: () => ({ ...batch.stats(), particles: particlePool.count, chunks: chunkMeshes.filter(Boolean).length, quality: quality.now() }),
+    renderStats: () => ({ ...batch.stats(), particles: vfx.stats().live, chunks: chunkMeshes.filter(Boolean).length, quality: quality.now() }),
     setMove, jump, clearJump, rotateCamera, respawn,
     pickAt, raycastVoxel,
     // flush는 매 프레임 루프에서 일괄 수행 — 같은 프레임의 다중 변경을 청크당 한 번의 재메싱으로 합친다
     removeBlock: (key) => removeBlock(key),
-    placeBlock: (key, type) => { const ok = placeBlock(key, type); if (ok && window.BQ) BQ.sound('place'); return ok; },
+    placeBlock: (key, type) => {
+      const p = placeBlock(key, type) && parseKey(key);
+      if (p) { const at = _at.set(p[0], p[1], p[2]); vfx.blockPlace(at, blockTint(type)); soundAt('place', at); }
+      return !!p;
+    },
     applyDiffs,
-    dropBomb, explodeAt, setOnBombExploded: (cb) => { onBombExploded = cb; },
-    shoot, shootFrom, setOnProjectileHit: (cb) => { onProjectileHit = cb; },
+    dropBomb, explodeAt, showExplosion, setOnBombExploded: (cb) => { onBombExploded = cb; },
+    shoot, shootFrom, aimSpot, setHeld, useHeld: hands.use, showLevelUp: () => whenSeen(() => vfx.levelUp(player.pos)), setOnProjectileHit: (cb) => { onProjectileHit = cb; },
     burst, markTreasuresOpened,
     setQuizBlocks, updateQuizBlockState, celebrateQuizBlock, nearestQuizBlock,
     nextQuiz, cycleQuizTarget, setClassStage,
@@ -3379,7 +3520,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     zoneAt, getPlayerZone, onZoneChange,
     // 신규 API — 제트팩/설치/연출/꾸미기
     setJumpHeld, getJetFuel, addJetFuel,
-    frontCell, launchFirework, showEmote, setStyle, getTimeOfDay,
+    frontCell, launchFirework: (pos) => whenSeen(() => launchFirework(pos)), showEmote, setStyle, getTimeOfDay,
     // 신규 API — 전투(좀비/총/HP/방어력)
     setGunLevel, getGunLevel, setArmor, getPlayerHp, getMaxHp, getArmor,
     getZombieCount: () => zombies.length,
@@ -3390,7 +3531,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       running = false;
       removeEventListener('resize', resize);
       canvas.removeEventListener('webglcontextlost', onLost); canvas.removeEventListener('webglcontextrestored', onRestored);
-      scene.onBeforeRender = () => {}; batch.dispose(); particlePool.dispose(); renderer.dispose();
+      scene.onBeforeRender = () => {}; atmosphere.dispose(); vfx.dispose(); batch.dispose(); renderer.dispose();
     },
   };
 }

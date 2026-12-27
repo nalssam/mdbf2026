@@ -448,7 +448,12 @@
           app.emit('w:bomb', msg);
         }
       }
-      if (Array.isArray(p.sh)) app.emit('p:shoot', { id, x: n0(p.sh[0]), y: n0(p.sh[1]), z: n0(p.sh[2]), dx: n0(p.sh[3]), dy: n0(p.sh[4]), dz: n0(p.sh[5]) });
+      if (Array.isArray(p.sh)) {
+        const shot = { id, x: n0(p.sh[0]), y: n0(p.sh[1]), z: n0(p.sh[2]), dx: n0(p.sh[3]), dy: n0(p.sh[4]), dz: n0(p.sh[5]) };
+        if ([1, 2, 3, 4, 5].includes(p.sh[6])) shot.level = p.sh[6]; // 옛 화면은 여섯 칸만 보낸다
+        if (p.sh[7] === 1) shot.golden = true;
+        app.emit('p:shoot', shot);
+      }
       if (typeof p.em === 'string') app.emit('p:emote', { id, e: p.em.slice(0, 8) });
     }
 
@@ -808,7 +813,7 @@
           lastPos.set(myId, pos);
           out.mv = Object.assign({ anim: p.anim }, pos);
         } else if (evt === 'p:shoot') {
-          out.sh = [r2(p.x), r2(p.y), r2(p.z), ...['dx', 'dy', 'dz'].map((k) => Math.round(n0(p[k]) * 10000) / 10000)]; // 멀리까지 곧게 날아가므로 방향은 더 자세히
+          out.sh = [r2(p.x), r2(p.y), r2(p.z), ...['dx', 'dy', 'dz'].map((k) => Math.round(n0(p[k]) * 10000) / 10000), n0(p.level), p.golden ? 1 : 0]; // 방향은 멀리까지 곧게 날아가므로 더 자세히. 끝의 둘은 총 단계·황금 총알(그림용)
         } else if (evt === 'p:emote') out.em = str(p.e, 8);
         else if (evt === 'p:style') {
           me.hat = p.hat || null; me.pet = p.pet || null;

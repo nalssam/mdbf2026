@@ -218,3 +218,118 @@ test('batch: only models in front of the camera are sent, packed from slot 0 wit
   const fresh = make(-8, 3); draw(); shows(fresh); // 반납한 자리를 다시 써도 새 색이다
   batch.dispose();
 });
+
+// ---------- 손에 드는 물건 ----------
+const GUN_LEVELS = [1, 2, 3, 4, 5], TOOLS = ['pickaxe', 'bomb', 'firework', 'block'];
+const obb = (m) => { const e = m.elements; return { c: new THREE.Vector3(e[12], e[13], e[14]), a: [0, 1, 2].map((i) => { const u = new THREE.Vector3().setFromMatrixColumn(m, i), h = u.length() / 2; return { u: u.normalize(), h }; }) }; };
+// 두 상자가 파고든 깊이 (분리축 검사, 떨어져 있으면 0)
+function sunk(A, B) {
+  const d = B.c.clone().sub(A.c), axes = [...A.a, ...B.a].map((x) => x.u);
+  for (const p of A.a) for (const q of B.a) { const n = p.u.clone().cross(q.u); if (n.lengthSq() > 1e-6) axes.push(n.normalize()); }
+  let best = Infinity;
+  for (const n of axes) {
+    const gap = [...A.a, ...B.a].reduce((r, p) => r + Math.abs(p.u.dot(n)) * p.h, 0) - Math.abs(d.dot(n));
+    if (gap <= 0) return 0;
+    best = Math.min(best, gap);
+  }
+  return best;
+}
+// 아바타가 물건을 든 모습을 엔진과 같은 순서로 놓는다
+function held(avatar, kind, level, use, kick, model) {
+  const body = VOX.buildCharacter(avatar), st = VOX.holdPose(VOX.createHoldState(), VOX.holdOf(kind, level), use, kick), joints = {};
+  for (const [name, p] of Object.entries(body.joints)) {
+    const o = joints[name] = new THREE.Object3D();
+    o.position.set(p.x, p.y, p.z);
+    if (name === 'armR' || (name === 'armL' && st.two)) o.rotation.set(...st[name]);
+    o.updateMatrixWorld();
+  }
+  const node = new THREE.Object3D();
+  node.position.fromArray(st.pos); node.quaternion.fromArray(st.quat);
+  joints[VOX.HOLD.joint].add(node); node.updateWorldMatrix(true, false);
+  const at = (o, p) => obb(new THREE.Matrix4().fromArray(p.m).premultiply(o ? o.matrixWorld : new THREE.Matrix4()));
+  return { node, item: model.parts.map((p) => at(node, p)), body: body.parts.filter((p) => p.joint !== 'armR' && !(st.two && p.joint === 'armL')).map((p) => at(joints[p.joint], p)) };
+}
+
+test('불꽃총 다섯 단계는 색을 빼고 봐도 다르고, 단계가 오를수록 길어진다', () => {
+  const outline = (m) => JSON.stringify(m.parts.map((p) => [p.shape, p.m]));
+  const guns = GUN_LEVELS.map((l) => VOX.buildGun(l));
+  assert.equal(new Set(guns.map(outline)).size, 5);
+  guns.forEach((g, i) => {
+    const { min, max } = g.bbox;
+    assert.ok(Math.abs(g.muzzle.z - max[2]) < 0.06 && Math.abs(g.muzzle.x) < 1e-6, `${i + 1}단계: 총구가 맨 앞 가운데에 있다`);
+    assert.ok(min[1] < 0 && max[1] > 0, '손잡이가 원점이다');
+    if (i) assert.ok(g.muzzle.z > guns[i - 1].muzzle.z, `${i + 1}단계가 더 길다`);
+    const gold = VOX.buildGun(i + 1, { golden: true });
+    assert.ok(gold.parts.length > g.parts.length && gold.parts.length <= 26, '황금 총은 모양도 다르다');
+    assert.deepEqual(gold.muzzle, g.muzzle);
+  });
+  assert.deepEqual(VOX.buildGun(9).parts, guns[4].parts);
+  assert.deepEqual(VOX.buildGun(undefined).parts, guns[0].parts);
+});
+
+test('겨눈 총은 오른손(-X)에서 정면(+Z)을 가슴 높이로 향하고, 반동은 뒤로 밀린다', () => {
+  for (const l of GUN_LEVELS) {
+    const gun = VOX.buildGun(l), muzzle = (r) => r.node.localToWorld(new THREE.Vector3(gun.muzzle.x, gun.muzzle.y, gun.muzzle.z));
+    const aim = held('fox', 'gun', l, 1, 0, gun), m = muzzle(aim), dir = new THREE.Vector3(0, 0, 1).transformDirection(aim.node.matrixWorld);
+    assert.ok(dir.z > 0.9999, `${l}단계 총열 방향 ${dir.z}`);
+    assert.ok(m.x < -0.4 && m.y > 0.6 && m.y < 1.1 && m.z > 0.5, `${l}단계 총구 ${m.toArray()}`);
+    const back = muzzle(held('fox', 'gun', l, 1, 1, gun));
+    assert.ok(back.z < m.z - 0.02 && back.y > m.y, `${l}단계 반동`);
+  }
+  const body = VOX.buildCharacter('fox').joints;
+  assert.ok(body.armR.x < 0 && body.armL.x > 0 && body.legR.x < 0 && body.legL.x > 0);
+});
+
+test('든 물건은 어떤 아바타의 몸에도 파묻히지 않는다', () => {
+  for (const avatar of Object.keys(VOX.AVATAR_LOOKS)) {
+    const clear = (kind, level, use, kick, model) => {
+      const r = held(avatar, kind, level, use, kick, model);
+      for (const a of r.item) for (const b of r.body) { const d = sunk(a, b); assert.ok(d <= 0.03, `${avatar} ${kind}${level} (${use}, ${kick}): ${d.toFixed(3)}`); }
+    };
+    for (const l of GUN_LEVELS) { const gun = VOX.buildGun(l, { golden: true }); for (const [use, kick] of [[0, 0], [0.5, 0], [1, 0], [1, 1]]) clear('gun', l, use, kick, gun); }
+    for (const k of TOOLS) { const tool = VOX.buildTool(k); for (let use = 0; use <= 1; use += 0.1) clear(k, 1, use, 0, tool); }
+  }
+});
+
+test('도구 동작은 쉬는 자세에서 시작해 쉬는 자세로 끊김 없이 돌아온다', () => {
+  for (const k of TOOLS) {
+    const at = (use) => { const s = VOX.holdPose(VOX.createHoldState(), VOX.holdOf(k), use); return [...s.armR, ...s.pos, ...s.quat]; };
+    const near = (a, b, e, why) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < e, `${k} ${why}`));
+    near(at(0), at(1), 1e-6, '처음과 끝');
+    for (let i = 0; i < 100; i++) near(at(i / 100), at((i + 1) / 100), 0.25, `${i}% 에서 튄다`);
+    assert.ok([-1, 2].every((u) => at(u).every(Number.isFinite)));
+  }
+  assert.equal(VOX.holdOf('없는 도구'), null);
+  assert.equal(VOX.buildTool('없는 도구'), null);
+});
+
+test('1인칭에서는 오른쪽 아래에 보이고 가로·세로 화면 모두 잘리지 않는다', () => {
+  for (const aspect of [1.6, 2.1, 0.46]) {
+    const camera = new THREE.PerspectiveCamera(70, aspect, 0.1, 100), node = new THREE.Object3D();
+    camera.add(node); camera.updateMatrixWorld();
+    for (const [kind, level] of [...GUN_LEVELS.map((l) => ['gun', l]), ...TOOLS.map((k) => [k, 1])]) {
+      const s = VOX.holdView(VOX.createHoldState(), VOX.holdOf(kind, level), aspect), model = kind === 'gun' ? VOX.buildGun(level) : VOX.buildTool(kind);
+      node.position.fromArray(s.pos); node.quaternion.fromArray(s.quat); node.scale.setScalar(s.scale); node.updateMatrixWorld(true);
+      const why = `${kind}${level} @${aspect}`, grip = node.getWorldPosition(new THREE.Vector3()).project(camera);
+      assert.ok(grip.x > 0.1 && grip.y < -0.3, `${why} 손 ${grip.x.toFixed(2)}, ${grip.y.toFixed(2)}`);
+      const right = Math.max(...model.parts.map((p) => new THREE.Vector3(p.m[12], p.m[13], p.m[14]).applyMatrix4(node.matrixWorld).project(camera).x));
+      assert.ok(right < 0.95, `${why} 오른쪽 ${right.toFixed(2)}`);
+      for (const p of model.parts) assert.ok(new THREE.Vector3(p.m[12], p.m[13], p.m[14]).applyMatrix4(node.matrixWorld).z < -0.12, `${why} 카메라에 너무 가깝다`);
+    }
+  }
+});
+
+test('든 블록은 고른 색을, 제트팩은 등 뒤 분사구 두 개를 알려 준다', () => {
+  assert.equal(VOX.buildTool('block', { color: 0x123456 }).parts[0].color, 0x123456);
+  assert.ok(VOX.buildTool('block', { color: 0x96704e, top: 0x7db274 }).parts.some((p) => p.color === 0x7db274));
+  for (const avatar of Object.keys(VOX.AVATAR_LOOKS)) {
+    const { nozzles, bbox } = VOX.buildJetpack(avatar);
+    assert.equal(nozzles.length, 2);
+    for (const n of nozzles) assert.ok(n.z < -0.3 && Math.abs(n.y - bbox.min[1]) < 0.05, avatar);
+  }
+});
+
+test('좀비의 몸 크기는 맞힘 판정과 같게 그대로다', () => {
+  const size = [[1.23, 2.1], [1.17, 2.04], [1.02, 2.36], [1.49, 2.11], [1.02, 1.66]];
+  size.forEach(([w, h], i) => { const { min, max } = VOX.buildZombie(i + 1).bbox; assert.ok(Math.abs(max[0] - min[0] - w) < 0.02 && Math.abs(max[1] - min[1] - h) < 0.02, `${i + 1}: ${max[0] - min[0]}, ${max[1] - min[1]}`); });
+});

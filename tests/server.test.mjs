@@ -572,7 +572,12 @@ test('월드 소켓: 입장·이동·블록·장식 재고·폭탄·꾸미기', 
   sa.s.emit('p:move', { x: 5, y: 1, z: 0, yaw: 0, anim: 'idle' });
   assert.equal((await sb.wait('p:move')).x, 5);
   sa.s.emit('p:shoot', { x: 1, y: 1, z: 1, dx: 1, dy: 0, dz: 0 });
-  assert.equal((await sb.wait('p:shoot')).id, a.student.id);
+  // 총 단계·황금 총알은 있을 때만 전하고, 옛 화면이 보낸 여섯 값은 그대로 전한다
+  assert.deepEqual(await sb.wait('p:shoot'), { id: a.student.id, x: 1, y: 1, z: 1, dx: 1, dy: 0, dz: 0 });
+  sa.s.emit('p:shoot', { x: 1, y: 1, z: 1, dx: 1, dy: 0, dz: 0, level: 4, golden: true });
+  assert.deepEqual(await sb.wait('p:shoot'), { id: a.student.id, x: 1, y: 1, z: 1, dx: 1, dy: 0, dz: 0, level: 4, golden: true });
+  sa.s.emit('p:shoot', { x: 1, y: 1, z: 1, dx: 1, dy: 0, dz: 0, level: '<b>', golden: 'yes' });
+  assert.deepEqual(await sb.wait('p:shoot'), { id: a.student.id, x: 1, y: 1, z: 1, dx: 1, dy: 0, dz: 0 });
   sa.s.emit('p:emote', { e: '👍' });
   assert.equal((await sb.wait('p:emote')).e, '👍');
   sa.s.emit('w:break', { key: '1,0,1' });

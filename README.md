@@ -147,10 +147,11 @@ GPU나 인터넷 없이 채점 규칙, 자동 생성 문항의 질, 서버의 �
 | 서버 | Node.js + Express 5 + Socket.IO (실시간), JSON 파일 영속화 (`data/db.json`) |
 | 3D 월드 | three.js(로컬 서빙) + 커스텀 복셀 물리(AABB·이중 점프·자동 계단 오르기·DDA 레이캐스트) |
 | 복셀 렌더링 | 지형은 24칸 청크로 나눠 **보이는 면만** 메시로 만들고(`terrain.js`), 캐릭터·좀비·동물·아이템은 상자·원기둥·원뿔·사각뿔 4가지 도형의 **인스턴스 묶음**으로 그린다(`voxel.js`, `voxel-batch.js`) — 텍스처·그림자맵 없이 단색 블록 + 햇빛·하늘빛 조명 |
+| 이펙트 | 총구 불꽃·불꽃 줄기·폭발·보상은 미리 만든 조각을 돌려 쓰는 `vfx.js`가 그린다(그리기 2번). 판정과 그림의 끝점을 맞추는 총알은 `shots.js`, 손에 든 도구는 `hands.js`, 십자선·피해 숫자는 `combat-hud.js`, 별·안개는 `atmosphere.js` |
 | 월드 동기화 | 학급별 지형 diff 저장(늦게 입장해도 동일 지형), 이동/파괴/설치/폭탄 브로드캐스트, 레이트리밋·지형 보호 검증 |
 | 자료 추출 | pdf-parse(PDF), JSZip(PPTX/DOCX/HWPX), SheetJS(XLSX/CSV), 기사·유튜브 설명 읽기 — 학교·서버 내부 주소는 막음 (`server/safe-fetch.js`), 파일은 25MB까지 |
 | AI | `@anthropic-ai/sdk` — Claude Messages API + JSON schema structured outputs, 키가 없거나 실패하면 자동 규칙(`public/js/quiz-gen.js`) |
-| 프론트 | 바닐라 JS + 캔버스 픽셀 텍스처/복셀 아바타/파티클/8비트 사운드(WebAudio), 반응형(태블릿 최적화) |
+| 프론트 | 바닐라 JS + 캔버스 픽셀 텍스처/복셀 아바타/파티클/효과음(WebAudio), 반응형(태블릿 최적화) |
 | 시각화 | 경량 SVG 차트 (접근성 검증 팔레트, 색+기호 이중 표기) |
 
 ## 배포

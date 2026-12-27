@@ -216,6 +216,8 @@ const PAINT = {
     const a = wrap(y + Math.round(Math.sin((x / TILE) * Math.PI * 2) * 1.5)), b = wrap(y * 2 + Math.round(Math.cos((x / TILE) * Math.PI * 4) * 2));
     return [a === 3 && x % 16 > 3 && x < 13 ? 1.14 : a === 11 && (x < 6 || x > 10) ? 1.1 : b === 1 ? 0.95 : 1];
   },
+  // 물 윗면: 변형 1·2에는 네모난 햇빛 조각이 떠 있다
+  waveTop: (x, y, v) => (v === 1 && ((y === 7 && x > 3 && x < 8) || (y === 8 && x > 5 && x < 10)) || (v === 2 && y === 13 && x > 9 && x < 13) ? [1, 0xd9f6ff] : PAINT.wave(x, y)),
   lava: (() => { const f = stones(3, 211); return (x, y) => { const c = f(x, y); return c.gap < 1.1 ? [1, 0xffd35c] : c.gap < 2 ? [1, 0xff9a3c] : [0.88 + hash2(c.id, 5, 212) * 0.14]; }; })(),
   // 갈라진 틈으로 불빛이 새는 식은 용암
   ember: (() => { const f = stones(3, 211); return (x, y) => { const c = f(x, y); return c.gap < 0.75 ? [1, 0xffb347] : c.gap < 1.4 ? [1, 0xe8602c] : [0.86 + hash2(c.id, 5, 212) * 0.3]; }; })(),
@@ -269,6 +271,9 @@ export const DECOR = {
   gemlet: [[-0.1, -0.5, -0.1, 0.1, -0.05, 0.1, 0x9fd4ff], [0.12, -0.5, 0.02, 0.24, -0.26, 0.14, 0xcfeaff]],
 };
 
+const SWAY = new Set(['tuft', 'reed', 'flowerR', 'flowerY', 'flowerW', 'flowerP']); // 바람에 흔들리는 장식
+const FOAM = 0xf2fcff; // 물거품 색
+
 // 모든 무늬를 한 번에 그린다 → { data(sRGB RGBA), layers, faceLayers: 타입 이름 → {side, top, bottom, variants} }
 export function buildTiles(blockTypes) {
   const jobs = [], byKey = new Map();
@@ -290,7 +295,7 @@ export function buildTiles(blockTypes) {
     }
     faceLayers[name] = { side, top, bottom };
   }
-  const flats = {};
+  const flats = { [FOAM]: layerOf('flat', FOAM, 0, {}) };
   for (const boxes of Object.values(DECOR)) for (const b of boxes) flats[b[6]] = layerOf('flat', b[6], 0, {});
   const data = new Uint8Array(jobs.length * TILE * TILE * 4);
   jobs.forEach(([fn, base, v, def], l) => {
@@ -331,6 +336,13 @@ const SHADE_STEPS = 11, SHADE_TONE = [0.6, 0.66, 0.74]; // 가까운 것에 가�
 const SHADE_PATH = [];
 for (let k = 1; k <= SHADE_STEPS; k++) SHADE_PATH.push([Math.round((SUN_DIR[0] / SUN_DIR[1]) * k), k, Math.round((SUN_DIR[2] / SUN_DIR[1]) * k)]);
 const SHADE_REACH = 7;
+
+// 둘레를 밝히는 블록: [따뜻한 빛, 찬 빛] 단계 — 빈칸을 한 칸 지날 때마다 1씩 약해진다 (블록 속으로는 지나가지 못한다)
+export const LIGHT_BLOCKS = { lamp: [10, 0], lava: [8, 0], ember: [5, 0], crystal: [0, 6] };
+const LIGHT_MAX = 10, LIGHT_SCALE = 255 / LIGHT_MAX, LIGHT_WALL = 255; // LIGHT_WALL = 격자 바깥 (빛이 나가지 않는다)
+// 물가까지 거리별 물 밝기: 얕은 곳은 밝고 먼바다는 짙다. 셰이더가 이 밝기로 물빛(청록 ↔ 남색)도 정한다
+const SHOAL = [1.14, 1.08, 1.02, 0.96, 0.9];
+const FOAM_CUTS = 4, FOAM_TONE = 204; // 한 칸 가장자리를 몇 조각으로 나눌지, 물거품 밝기(204 = 1배)
 
 // 자라는 정점 버퍼 — 청크마다 다시 써서 배열을 새로 만들지 않는다
 function newBuf(quads) {
@@ -376,6 +388,7 @@ export function createVoxelStore({ R, yMin, yMax, chunk = 24, blockTypes, seed =
     const f = tiles.faceLayers[nm];
     return [f.side, f.side, f.top, f.bottom, f.side, f.side];
   });
+  const glow = new Uint8Array(nT); // 아래 4비트 = 따뜻한 빛, 위 4비트 = 찬 빛
   const tracked = new Map(); // id → { list: [index], pos: Map(index → i) } (반짝이 광물 등 빠른 무작위 추첨용)
   for (let i = 1; i < nT; i++) {
     const def = blockTypes[names[i]];
@@ -385,6 +398,8 @@ export function createVoxelStore({ R, yMin, yMax, chunk = 24, blockTypes, seed =
     solid[i] = isLiquid ? 0 : 1;
     unlit[i] = def.unlit ? 1 : 0;
     vary[i] = def.vary === undefined ? 0.03 : def.vary;
+    const lit = LIGHT_BLOCKS[names[i]];
+    if (lit) glow[i] = lit[0] | (lit[1] << 4);
     if (def.sparkle) tracked.set(i, { list: [], pos: new Map() });
   }
 
@@ -411,6 +426,9 @@ export function createVoxelStore({ R, yMin, yMax, chunk = 24, blockTypes, seed =
     if (prev === id) return prev;
     grid[i] = id;
     if (prev === 0) size++; else if (id === 0) size--;
+    if (glow[prev]) lamps.delete(i);
+    if (glow[id]) lamps.add(i);
+    if (light) relight(x, z, i, glow[prev], glow[id]);
     const tp = tracked.get(prev);
     if (tp) {
       const at = tp.pos.get(i), last = tp.list.pop();
@@ -451,6 +469,87 @@ export function createVoxelStore({ R, yMin, yMax, chunk = 24, blockTypes, seed =
     return decode(t.list[Math.min(t.list.length - 1, Math.floor(r01 * t.list.length))]);
   }
 
+  // ---------- 블록 빛 (등불·용암·불씨·수정이 둘레의 빈칸을 물들인다) ----------
+  const lamps = new Set(); // 빛나는 블록의 자리
+  let light = null; // 칸마다 빛의 단계 — 처음 메시를 만들 때 한꺼번에 채운다
+  const changed = []; // 빛을 다시 채울 자리
+  const flood = Array.from({ length: 16 }, () => []);
+  const STEP6 = [SX, -SX, SZ, -SZ, 1, -1];
+  // 단계가 높은 칸부터 퍼뜨린다 → 칸마다 한 번만 지나간다
+  function spread(shift) {
+    for (let l = 15; l > 0; l--) {
+      const q = flood[l], n1 = l - 1;
+      if (n1) for (let k = 0; k < q.length; k++) {
+        const i = q[k];
+        if (((light[i] >> shift) & 15) !== l) continue;
+        for (let d = 0; d < 6; d++) {
+          const n = i + STEP6[d], c = light[n];
+          if (((c >> shift) & 15) >= n1 || occl[grid[n]]) continue;
+          light[n] = (c & (240 >> shift)) | (n1 << shift);
+          flood[n1].push(n);
+        }
+      }
+      q.length = 0;
+    }
+  }
+  function fillLight() {
+    if (light) light.fill(0); else light = new Uint8Array(grid.length);
+    changed.length = 0;
+    for (let x = 0; x < NX + 2; x++) for (let z = 0; z < PZ; z++) {
+      const i = x * SX + z * SZ;
+      if (x === 0 || z === 0 || x === NX + 1 || z === PZ - 1) light.fill(LIGHT_WALL, i, i + SZ);
+      else light[i] = light[i + SZ - 1] = LIGHT_WALL;
+    }
+    for (const shift of [0, 4]) {
+      for (const i of lamps) {
+        const l = (glow[grid[i]] >> shift) & 15;
+        if (l) { light[i] |= l << shift; flood[l].push(i); }
+      }
+      spread(shift);
+    }
+  }
+  // 블록이 바뀌어 빛이 달라질 자리를 적어 두고, 빛이 닿던 이웃 청크도 다시 만들게 한다
+  function relight(x, z, i, was, now) {
+    let far = Math.max(was & 15, was >> 4, now & 15, now >> 4);
+    for (const d of STEP6) { const c = light[i + d]; if (c !== LIGHT_WALL) far = Math.max(far, (c & 15) - 1, (c >> 4) - 1); }
+    if (far < 1) return;
+    changed.push(i);
+    const lo = (v) => Math.floor(Math.max(0, v + R - far) / chunk), hi = (v) => Math.floor(Math.min(NX - 1, v + R + far) / chunk);
+    for (let cx = lo(x); cx <= hi(x); cx++) for (let cz = lo(z); cz <= hi(z); cz++) later.add(cx * NCZ + cz);
+  }
+  // 바뀐 자리 둘레의 상자만 비우고 다시 채운다. 상자 바로 바깥 칸의 빛은 그대로 맞으므로 거기서부터 이어 퍼뜨린다
+  function patchLight() {
+    const boxes = [];
+    for (const i of changed) {
+      const y = i % SZ, z = ((i - y) / SZ) % PZ, x = Math.floor(i / SX), p = [x, y, z];
+      const b = boxes.find((c) => p.every((v, k) => v >= c[k] - 4 && v <= c[k + 3] + 4));
+      if (b) p.forEach((v, k) => { b[k] = Math.min(b[k], v); b[k + 3] = Math.max(b[k + 3], v); });
+      else boxes.push([x, y, z, x, y, z]);
+    }
+    changed.length = 0;
+    const top = [NX, NY, NZ];
+    for (const b of boxes) {
+      const a = [0, 1, 2].map((k) => Math.max(1, b[k] - LIGHT_MAX)), e = [0, 1, 2].map((k) => Math.min(top[k], b[k + 3] + LIGHT_MAX));
+      for (let x = a[0]; x <= e[0]; x++) for (let z = a[2]; z <= e[2]; z++) { const i = x * SX + z * SZ; light.fill(0, i + a[1], i + e[1] + 1); }
+      for (const shift of [0, 4]) {
+        for (let x = a[0] - 1; x <= e[0] + 1; x++) for (let z = a[2] - 1; z <= e[2] + 1; z++) {
+          const side = x < a[0] || x > e[0] || z < a[2] || z > e[2];
+          for (let y = a[1] - 1, i = x * SX + z * SZ + y; y <= e[1] + 1; y++, i++) {
+            const out = side || y < a[1] || y > e[1], l = ((out ? (light[i] === LIGHT_WALL ? 0 : light[i]) : glow[grid[i]]) >> shift) & 15;
+            if (!l) continue;
+            if (!out) light[i] |= l << shift;
+            flood[l].push(i);
+          }
+        }
+        spread(shift);
+      }
+    }
+  }
+  const lightAt = (x, y, z) => { // 모델·효과가 물어보는 용도: [따뜻한 빛, 찬 빛] 0~1
+    const c = light && inb(x, y, z) ? light[idx(x, y, z)] : 0;
+    return [(c & 15) / LIGHT_MAX, (c >> 4) / LIGHT_MAX];
+  };
+
   // ---------- 장식 (블록이 아니다: 부딪히지 않고, 받치던 블록이 사라지거나 그 칸이 차면 그리지 않는다) ----------
   const decorKinds = Object.keys(DECOR);
   const decor = Array.from({ length: NCX * NCZ }, () => []);
@@ -475,11 +574,11 @@ export function createVoxelStore({ R, yMin, yMax, chunk = 24, blockTypes, seed =
     return (patch[k] * (1 - tx) + patch[k + 1] * tx) * (1 - tz) + (patch[k + PN] * (1 - tx) + patch[k + PN + 1] * tx) * tz;
   }
 
-  const aoStep = FACES.map((F) => F.ao.map((s) => s.map((o) => o[0] * SX + o[2] * SZ + o[1])));
   const faceStep = FACES.map((F) => F.n[0] * SX + F.n[2] * SZ + F.n[1]);
+  const aoStep = FACES.map((F, f) => F.ao.map((s) => s.map((o) => o[0] * SX + o[2] * SZ + o[1] - faceStep[f]))); // 면 바깥 칸에서 잰 거리
   const shadeStep = SHADE_PATH.map(([dx, dy, dz]) => dx * SX + dz * SZ + dy);
   const bufs = [newBuf(4096), newBuf(256)]; // 0 = 빛 받는 면, 1 = 스스로 빛나는 면
-  const ao = [3, 3, 3, 3];
+  const ao = [3, 3, 3, 3], warms = new Float32Array(4), cools = new Float32Array(4);
 
   // 바깥 칸(i, 높이 y)에서 해가 가려지는 정도: 1 = 햇빛
   function sunTone(i, y, edge) {
@@ -491,19 +590,35 @@ export function createVoxelStore({ R, yMin, yMax, chunk = 24, blockTypes, seed =
     return 1;
   }
 
+  // 물가까지 몇 칸인지 (0 = 바로 곁, 4 = 먼바다)
+  function shoalOf(i, id) {
+    for (let k = 1; k < SHOAL.length; k++) {
+      const x = k * SX, z = k * SZ;
+      if (grid[i + x] !== id || grid[i - x] !== id || grid[i + z] !== id || grid[i - z] !== id) return k - 1;
+    }
+    return SHOAL.length - 1;
+  }
+
   // 한 청크의 보이는 면을 모아 정점 배열로 반환
+  // 정점 자료: color = [밝기, 밝기, 밝기, 찬 빛], tile = [무늬 층, 움직임, 스스로 빛남, 따뜻한 빛]
+  // 움직임: 0 없음 · 1 물 윗면 · 2 물 옆면 · 3~6 물거품 바깥 끝(+x −x +z −z) · 10 이상 바람에 흔들리는 풀(클수록 크게)
   function meshChunk(ci) {
+    // 많이 바뀌었으면(반에 처음 들어와 쌓인 변경을 받을 때) 한 상자씩 고치는 것보다 통째로 다시 채우는 게 빠르다
+    if (!light || changed.length > 24) fillLight(); else if (changed.length) patchLight();
     const cx = Math.floor(ci / NCZ), cz = ci % NCZ;
     const x0 = cx * chunk - R, z0 = cz * chunk - R;
     const x1 = Math.min(R, x0 + chunk - 1), z1 = Math.min(R, z0 + chunk - 1);
     for (const b of bufs) { b.count = 0; b.faces = 0; }
+    let shore = 0;
     for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
       const top = colMax[(x + R) * NZ + (z + R)], edge = x < -R + SHADE_REACH || z < -R + SHADE_REACH;
       let wide = 9;
       for (let y = yMin, i = idx(x, yMin, z); y <= top; y++, i++) {
         const id = grid[i];
         if (!id) continue;
-        let h = 0, tone = -1, lowTop = false, buf = null;
+        // 사방이 막힌 땅속 블록은 바로 넘긴다 (세상의 대부분)
+        if (occl[grid[i + 1]] && occl[grid[i + SX]] && occl[grid[i - SX]] && occl[grid[i + SZ]] && occl[grid[i - SZ]] && (y === yMin || occl[grid[i - 1]])) continue;
+        let h = 0, tone = -1, lowTop = false, buf = null, self = 0;
         const isLiq = liquid[id] === 1;
         for (let f = 0; f < 6; f++) {
           if (f === 3 && y === yMin) continue; // 세계 바닥 아랫면은 보이지 않는다
@@ -514,30 +629,41 @@ export function createVoxelStore({ R, yMin, yMax, chunk = 24, blockTypes, seed =
             if (wide === 9) wide = broad(x + R, z + R);
             tone = 1 + vary[id] * TONES[h % 5] + (vary[id] ? wide * 0.16 : 0);
             lowTop = isLiq && grid[i + 1] !== id;
+            self = glow[id];
             buf = bufs[oneMesh ? 0 : unlit[id]];
           }
           if (buf.count >= buf.quads) growBuf(buf);
           const F = FACES[f], layers = faceLayer[id][f], layer = layers.length > 1 ? layers[(h >>> 8) % layers.length] : layers[0];
-          let t = tone, sum = 0;
-          const st = aoStep[f];
-          for (let v = 0; v < 4; v++) {
-            const s = st[v], a1 = occl[grid[ni + s[0] - faceStep[f]]], a2 = occl[grid[ni + s[1] - faceStep[f]]], a3 = occl[grid[ni + s[2] - faceStep[f]]];
-            ao[v] = a1 && a2 ? 0 : 3 - (a1 + a2 + a3); sum += ao[v];
+          const st = aoStep[f], near = light[ni], isLit = near > 0 && near !== LIGHT_WALL;
+          let t = tone, sum = 0, warm = self & 15, cool = self >> 4;
+          for (let v = 0; v < 4; v++) { // 꼭짓점을 둘러싼 바깥 칸 셋: 막힌 칸은 모서리 음영, 빈칸은 블록 빛
+            const s = st[v], b1 = ni + s[0], b2 = ni + s[1], b3 = ni + s[2], a1 = occl[grid[b1]], a2 = occl[grid[b2]], a3 = occl[grid[b3]];
+            sum += ao[v] = a1 && a2 ? 0 : 3 - (a1 + a2 + a3);
+            if (isLit) { // 빈칸들의 평균 → 이웃 면과 부드럽게 이어진다
+              let n = 1, w = near & 15, c = near >> 4;
+              if (!a1 && light[b1] !== LIGHT_WALL) { n++; w += light[b1] & 15; c += light[b1] >> 4; }
+              if (!a2 && light[b2] !== LIGHT_WALL) { n++; w += light[b2] & 15; c += light[b2] >> 4; }
+              if (!a3 && ao[v] && light[b3] !== LIGHT_WALL) { n++; w += light[b3] & 15; c += light[b3] >> 4; }
+              warms[v] = Math.max(warm, w / n) * LIGHT_SCALE; cools[v] = Math.max(cool, c / n) * LIGHT_SCALE;
+            }
           }
           if (!isLiq && (f === 1 || f === 2 || f === 5)) t *= sunTone(ni, y + F.n[1], edge);
-          const q = buf.count++, p = q * 12, c = q * 16;
+          else if (isLiq && f === 2 && !unlit[id]) { t *= SHOAL[shoalOf(i, id)]; if (lowTop) shore = i; }
+          warm *= LIGHT_SCALE; cool *= LIGHT_SCALE;
+          const { pos, nor, col, tile } = buf, q = buf.count++, move = isLiq ? (f === 2 ? 1 : 2) : 0, nx = F.n[0], ny = F.n[1], nz = F.n[2];
           buf.faces++;
-          for (let v = 0; v < 4; v++) {
-            const V = F.v[v], o = p + v * 3, u = c + v * 4;
-            buf.pos[o] = x + V[0]; buf.pos[o + 1] = y + (lowTop && V[1] > 0 ? V[1] - LIQUID_DROP : V[1]); buf.pos[o + 2] = z + V[2];
-            buf.nor[u] = F.n[0]; buf.nor[u + 1] = F.n[1]; buf.nor[u + 2] = F.n[2];
+          for (let v = 0, o = q * 12, u = q * 16; v < 4; v++, o += 3, u += 4) {
+            const V = F.v[v];
+            pos[o] = x + V[0]; pos[o + 1] = y + (lowTop && V[1] > 0 ? V[1] - LIQUID_DROP : V[1]); pos[o + 2] = z + V[2];
+            nor[u] = nx; nor[u + 1] = ny; nor[u + 2] = nz;
             // 물가는 오히려 밝다(얕은 물·물거품), 나머지는 구석이 어둡다
             const k = Math.min(255, t * (isLiq ? (f === 2 ? 1 + (3 - ao[v]) * 0.08 : 1) : AO_LEVELS[ao[v]]) * (255 / TONE_MAX));
-            buf.col[u] = k; buf.col[u + 1] = k; buf.col[u + 2] = k; buf.col[u + 3] = 255;
-            buf.tile[u] = layer; buf.tile[u + 1] = isLiq ? (f === 2 ? 1 : 2) : 0; buf.tile[u + 2] = unlit[id];
+            col[u] = k; col[u + 1] = k; col[u + 2] = k; col[u + 3] = isLit ? cools[v] : cool;
+            tile[u] = layer; tile[u + 1] = move; tile[u + 2] = unlit[id]; tile[u + 3] = isLit ? warms[v] : warm;
           }
           buf.flip[q] = sum < 12 && ao[0] + ao[2] < ao[1] + ao[3] ? 1 : 0;
         }
+        if (shore) { meshFoam(shore, x, y, z, buf); shore = 0; }
       }
     }
     const decorFrom = bufs[0].count; // 장식은 맨 뒤에 모아 둔다 → 멀리서는 앞부분만 그린다
@@ -546,12 +672,36 @@ export function createVoxelStore({ R, yMin, yMax, chunk = 24, blockTypes, seed =
     if (lit) lit.decorFrom = decorFrom;
     return { lit, unlit: packBuf(bufs[1]) };
   }
+  // 물거품: 땅에 닿은 물 가장자리에 놓는 흰 조각 — 폭이 들쭉날쭉한 계단 모양 띠
+  function meshFoam(i, x, y, z, buf) {
+    const layer = tiles.flats[FOAM], top = y + 0.5 - LIQUID_DROP + 0.02, near = light[i + 1] === LIGHT_WALL ? 0 : light[i + 1];
+    for (let d = 0; d < 4; d++) {
+      if (!occl[grid[i + STEP6[d]]]) continue;
+      const alongZ = d < 2, sign = d % 2 ? -1 : 1, h = hash3(x * 4 + d, y, z), wide = (k) => 1 + ((h >>> (k * 3 + 4)) & 3);
+      for (let k = 0; k < FOAM_CUTS;) {
+        const w = wide(k), from = k;
+        while (++k < FOAM_CUTS && wide(k) === w); // 폭이 같은 이웃 조각은 하나로 잇는다
+        if (buf.count >= buf.quads) growBuf(buf);
+        const q = buf.count++, a = from / FOAM_CUTS - 0.5, b = k / FOAM_CUTS - 0.5, turn = alongZ === sign > 0;
+        for (let v = 0, p = q * 12, u = q * 16; v < 4; v++, p += 3, u += 4) {
+          // 꼭짓점 0·1 = 땅 쪽, 2·3 = 물 쪽 — 위에서 볼 때 반시계 방향이 되도록 돈다
+          const out = v > 1, across = sign * (out ? 0.5 - w / 16 : 0.5), along = (v === 0 || v === 3) === turn ? b : a;
+          buf.pos[p] = x + (alongZ ? across : along); buf.pos[p + 1] = top; buf.pos[p + 2] = z + (alongZ ? along : across);
+          buf.nor[u] = 0; buf.nor[u + 1] = 1; buf.nor[u + 2] = 0;
+          buf.col[u] = buf.col[u + 1] = buf.col[u + 2] = FOAM_TONE; buf.col[u + 3] = (near >> 4) * LIGHT_SCALE;
+          buf.tile[u] = layer; buf.tile[u + 1] = out ? 3 + (d ^ 1) : 0; buf.tile[u + 2] = 0; buf.tile[u + 3] = (near & 15) * LIGHT_SCALE;
+        }
+        buf.flip[q] = 0;
+      }
+    }
+  }
   function meshDecor(ci, buf) {
     for (const [x, y, z, k] of decor[ci]) {
       const i = idx(x, y, z);
       if (grid[i] !== 0 || !occl[grid[i - 1]]) continue;
       const h = hash3(x, y, z), ox = ((h & 15) - 7.5) * 0.022, oz = (((h >>> 4) & 15) - 7.5) * 0.022, s = 0.85 + ((h >>> 8) & 7) * 0.06, turn = (h >>> 11) & 1;
       const tone = (0.96 + ((h >>> 12) & 7) * 0.012) * sunTone(i, y, x < -R + SHADE_REACH || z < -R + SHADE_REACH);
+      const warm = (light[i] & 15) * LIGHT_SCALE, cool = (light[i] >> 4) * LIGHT_SCALE, sway = SWAY.has(decorKinds[k]);
       for (const b of DECOR[decorKinds[k]]) {
         const cx = (b[0] + b[3]) / 2, cy = (b[1] + b[4]) / 2, cz = (b[2] + b[5]) / 2, w = b[3] - b[0], hh = (b[4] - b[1]) * s, d = b[5] - b[2];
         const px = x + ox + (turn ? cz : cx) * s, pz = z + oz + (turn ? -cx : cz) * s, py = y - 0.5 + (cy + 0.5) * s, sw = (turn ? d : w) * s, sd = (turn ? w : d) * s;
@@ -563,8 +713,8 @@ export function createVoxelStore({ R, yMin, yMax, chunk = 24, blockTypes, seed =
             const V = F.v[v], o = p + v * 3, u = c + v * 4, kk = Math.min(255, tone * (V[1] < 0 && b[1] <= -0.5 ? 0.75 : 1) * (255 / TONE_MAX));
             buf.pos[o] = px + V[0] * sw; buf.pos[o + 1] = py + V[1] * hh; buf.pos[o + 2] = pz + V[2] * sd;
             buf.nor[u] = F.n[0]; buf.nor[u + 1] = F.n[1]; buf.nor[u + 2] = F.n[2];
-            buf.col[u] = kk; buf.col[u + 1] = kk; buf.col[u + 2] = kk; buf.col[u + 3] = 255;
-            buf.tile[u] = tiles.flats[b[6]]; buf.tile[u + 1] = 0; buf.tile[u + 2] = 0;
+            buf.col[u] = kk; buf.col[u + 1] = kk; buf.col[u + 2] = kk; buf.col[u + 3] = cool;
+            buf.tile[u] = tiles.flats[b[6]]; buf.tile[u + 1] = sway ? 10 + Math.round((py + V[1] * hh - y + 0.5) * 40) : 0; buf.tile[u + 2] = 0; buf.tile[u + 3] = warm;
           }
           buf.flip[q] = 0;
         }
@@ -574,9 +724,111 @@ export function createVoxelStore({ R, yMin, yMax, chunk = 24, blockTypes, seed =
 
   return {
     R, yMin, yMax, chunk, NCX, NCZ, chunkCount: NCX * NCZ, names, idOf, solid, occl, liquid, tiles,
-    get, set, inb, topY, forEach, decode, randomTracked, meshChunk, dirty, later, addDecor,
+    get, set, inb, topY, forEach, decode, randomTracked, meshChunk, dirty, later, addDecor, lightAt,
     get size() { return size; },
     isSolid(x, y, z) { return solid[get(x, y, z)] === 1; },
     markAllDirty() { for (let i = 0; i < NCX * NCZ; i++) dirty.add(i); later.clear(); },
   };
 }
+
+// ---------- 순간 불빛: 총구·폭발·폭죽이 둘레를 잠깐 밝힌다 ----------
+export const GLOWS = 3; // 한꺼번에 켜지는 불빛 수 (셰이더가 꼭짓점마다 이만큼 돈다)
+// 지형 셰이더와 모델 재질이 함께 쓰는 계산: p = 월드 위치, n = 월드 법선 → 더할 빛
+export const GLOW_GLSL = `uniform vec4 uGlowAt[${GLOWS}]; uniform vec3 uGlowTone[${GLOWS}]; uniform float uGlowOn;
+      vec3 glowLight(vec3 p, vec3 n) {
+        vec3 sum = vec3(0.0);
+        if (uGlowOn > 0.5) for (int i = 0; i < ${GLOWS}; i++) {
+          vec3 d = uGlowAt[i].xyz - p; float far = length(d), k = max(0.0, 1.0 - far * uGlowAt[i].w);
+          sum += uGlowTone[i] * k * k * (0.45 + 0.55 * max(dot(n, d) / (far + 0.01), 0.0));
+        }
+        return sum;
+      }
+`;
+export function createGlow() {
+  const at = new Float32Array(GLOWS * 4), tone = new Float32Array(GLOWS * 3), on = { value: 0 };
+  const uniforms = { uGlowAt: { value: at }, uGlowTone: { value: tone }, uGlowOn: on };
+  // 캐릭터가 선 자리의 블록 빛: 등불 곁에 서면 캐릭터(와 바로 곁의 모델)도 따뜻하게 밝아진다 — 모델 재질에만 쓴다
+  const here = new Float32Array(3), hereTone = new Float32Array(3), hereGoal = [0, 0, 0];
+  const night = { value: 0 }; // 달빛 (0=낮, 1=한밤) — 모델에만 더한다
+  function stand(x, y, z, [warm, cool], lamp) {
+    here[0] = x; here[1] = y; here[2] = z;
+    const w = warm * warm * 1.1 * lamp, c = cool * cool * lamp;
+    hereGoal[0] = w + c * 0.35; hereGoal[1] = w * (0.3 + 0.42 * warm) + c * 0.75; hereGoal[2] = w * (0.07 + 0.29 * warm) + c;
+  }
+  // now = 지금 밝기, peak = 목표 밝기, hold = 그 밝기를 지키는 남은 시간, fade = 꺼지는 데 걸리는 시간 (초)
+  const lights = Array.from({ length: GLOWS }, () => ({ now: 0, peak: 0, hold: 0, fade: 1, r: 0, g: 0, b: 0 }));
+  let calm = false;
+  const near = (i, x, y, z) => Math.hypot(at[i * 4] - x, at[i * 4 + 1] - y, at[i * 4 + 2] - z) < 5;
+  // power 1 = 총 한 발, 3 = 폭탄. 같은 곳에서 되풀이하면 껐다 켜지 않고 켜 둔 채로 이어 간다 (깜빡임 방지)
+  function add(x, y, z, hex, power = 1, ms = 300) {
+    let i = lights.findIndex((l, k) => l.now > 0.02 && near(k, x, y, z));
+    if (i < 0) { i = 0; for (let k = 1; k < GLOWS; k++) if (lights[k].now < lights[i].now) i = k; lights[i].now = 0; lights[i].peak = 0; }
+    const l = lights[i], p = Math.min(3, Math.max(0, power));
+    at[i * 4] = x; at[i * 4 + 1] = y; at[i * 4 + 2] = z;
+    at[i * 4 + 3] = l.now > 0.02 ? Math.min(at[i * 4 + 3], 1 / (3 + p * 3)) : 1 / (3 + p * 3);
+    l.r = srgbToLinear(((hex >> 16) & 255) / 255); l.g = srgbToLinear(((hex >> 8) & 255) / 255); l.b = srgbToLinear((hex & 255) / 255);
+    l.peak = Math.max(l.now, (0.7 + p * 0.9) * (calm ? 0.5 : 1));
+    l.hold = Math.max(ms, 0) * 0.0004; l.fade = Math.max(0.25, ms * 0.0006); // 빨리 꺼져도 0.25초에 걸쳐 스러진다
+  }
+  function update(dt) {
+    let any = 0;
+    for (let k = 0; k < 3; k++) hereTone[k] += (hereGoal[k] - hereTone[k]) * Math.min(1, dt * 6);
+    for (let i = 0; i < GLOWS; i++) {
+      const l = lights[i];
+      if (l.hold > 0) { l.hold -= dt; l.now += (l.peak - l.now) * Math.min(1, dt * (calm ? 8 : 24)); }
+      else if (l.now > 0) l.now = Math.max(0, l.now - (l.peak * dt) / l.fade);
+      tone[i * 3] = l.r * l.now; tone[i * 3 + 1] = l.g * l.now; tone[i * 3 + 2] = l.b * l.now;
+      if (l.now > 0) any = 1;
+    }
+    on.value = any;
+  }
+  // 모델 배치의 램버트 재질에도 같은 불빛을 더한다 (재질을 처음 그리기 전에 한 번만 부른다)
+  function attach(material) {
+    material.onBeforeCompile = (s) => {
+      Object.assign(s.uniforms, uniforms, { uHereAt: { value: here }, uHereTone: { value: hereTone }, uNight: night });
+      s.vertexShader = s.vertexShader.replace('void main() {', `varying vec3 vGlow; uniform vec3 uHereAt, uHereTone; uniform float uNight; ${GLOW_GLSL} void main() {`).replace('#include <project_vertex>', `#include <project_vertex>
+        mat4 glowM = modelMatrix;
+        #ifdef USE_INSTANCING
+          glowM = modelMatrix * instanceMatrix;
+        #endif
+        vec3 glowP = (glowM * vec4(transformed, 1.0)).xyz;
+        vec3 glowN = normalize(mat3(glowM) * objectNormal);
+        // 달빛: 보는 쪽 면은 환하게, 옆면은 푸르게 어두워져 블록 모양이 남는다
+        vGlow = uNight * mix(vec3(0.2, 0.24, 0.46), vec3(0.68, 0.66, 0.8), max(dot(glowN, normalize(cameraPosition + vec3(0.0, 4.0, 0.0) - glowP)), 0.0));
+        vGlow += uHereTone * smoothstep(5.0, 1.5, distance(glowP, uHereAt)) + (uGlowOn > 0.5 ? glowLight(glowP, glowN) : vec3(0.0));`);
+      s.fragmentShader = s.fragmentShader.replace('void main() {', 'varying vec3 vGlow; void main() {').replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directDiffuse += vGlow * diffuseColor.rgb;');
+    };
+  }
+  return { uniforms, add, stand, update, attach, setNight(v) { night.value = v * v; }, setCalm(v) { calm = !!v; }, clear() { for (const l of lights) { l.now = 0; l.hold = 0; } update(0); }, get on() { return on.value > 0; } };
+}
+
+// ---------- 지형 셰이더 (글자일 뿐이라 여기 둔다 — 재질은 엔진이 만든다) ----------
+// uTime = 바람·물결 시간(0~20π에서 되돌아온다), uMove = 움직임 세기(움직임 줄이기에서는 0), uLamp = 블록 빛의 세기(밤 1, 낮에는 조금)
+export const TERRAIN_VERT = `attribute vec4 tile; uniform float uFlow, uTime, uMove, uLamp; uniform vec3 uBase, uSunDir, uSun, uSky, uGround;
+      varying vec2 vTile; varying vec3 vLight; varying float vDepth; flat varying float vLayer;
+      ${GLOW_GLSL}
+      void main() {
+        vec3 at = position; float tone = color.r;
+        vTile = (abs(normal.y) > 0.5 ? at.xz : abs(normal.x) > 0.5 ? at.zy : at.xy) + 0.5;
+        vLayer = tile.x;
+        vec3 light = mix(uGround, uSky, 0.5 * normal.y + 0.5) + uSun * max(dot(normal, uSunDir), 0.0);
+        light *= mix(vec3(0.86, 0.95, 1.12), vec3(1.0), smoothstep(0.35, 0.72, tone)); // 그늘은 푸르스름하게
+        light += mix(vec3(1.0, 0.3, 0.07), vec3(1.0, 0.72, 0.36), tile.w * 0.004) * (tile.w * tile.w * 2.1e-5 * uLamp) + vec3(0.35, 0.75, 1.0) * (color.a * color.a * uLamp);
+        if (tile.y > 0.5) { // 물·물거품·풀만 움직인다
+          float beat = at.x * 0.7 + at.z * 0.9;
+          if (tile.y < 1.5) {
+            vTile.y += uFlow;
+            light *= mix(vec3(0.62, 0.86, 1.08), vec3(1.25, 1.16, 0.98), smoothstep(0.7, 0.92, tone)); // 먼바다는 짙은 남색, 물가는 밝은 청록
+          } else if (tile.y < 2.5) vTile.y += uFlow * 6.0;
+          else if (tile.y < 6.5) { // 물거품이 한 칸의 1/16씩 밀려왔다 물러난다
+            float push = floor(sin(uTime * 1.4 + beat) * 1.5 + 0.5) * 0.0625 * uMove * (mod(tile.y, 2.0) > 0.5 ? 1.0 : -1.0);
+            if (tile.y < 4.5) at.x += push; else at.z += push;
+          } else at.xz += vec2(sin(uTime * 1.6 + beat), cos(uTime * 1.1 + beat)) * ((tile.y - 10.0) * 0.0028 * uMove);
+        }
+        light += glowLight(at, normal);
+        if (tile.z > 0.5) light = vec3(tile.y > 0.5 ? 0.9 + 0.16 * sin(uTime * 1.2 + at.x * 0.9 + at.z * 0.6) * uMove : 1.0); // 등불은 늘 밝고 용암은 천천히 숨 쉰다
+        vec4 p = viewMatrix * vec4(at, 1.0);
+        vLight = uBase * tone * light;
+        vDepth = -p.z;
+        gl_Position = projectionMatrix * p;
+      }`;
