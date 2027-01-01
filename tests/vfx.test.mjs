@@ -1,6 +1,8 @@
 // 이펙트 엔진 검사 (GPU 없이 실행) — 모든 연출이 끝나는지, 총알이 곧은지, 풀이 넘치지 않는지
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
 import * as THREE from 'three';
 import { createVfx } from '../public/js/game/vfx.js';
 
@@ -32,14 +34,26 @@ const EFFECTS = {
   quizCorrect: (f) => f.quizCorrect(at()), quizFixed: (f) => f.quizFixed(at()), quizMove: (f) => f.quizMove(at(), at(30, 4, -12)), quizMoveSame: (f) => f.quizMove(at(), at()),
   pickup: (f) => f.pickup(at(), 0xffcf59), levelUp: (f) => f.levelUp(at()), portal: (f) => f.portal(at(), 0x5597ac), portalIdle: (f) => f.portal(at(), 0x5597ac, { idle: true }),
   gunUpgrade: (f, l) => f.gunUpgrade(at(), l), burst: (f) => f.burst(at(), 0xf6ac3e, 14), burstSmall: (f) => f.burst(at(), 0xf6ac3e, 1, 0.2),
+  chain: (f) => f.chain(at(0, 1, 4), at(3, 1, 9)), chainSame: (f) => f.chain(at(), at()), freeze: (f, l) => f.freeze(at(0, 0), l * 0.6), rocketFlame: (f) => f.rocketFlame(at(), at(0, 0, 1)),
+  roll: (f) => f.roll(at(0, 0), at(1, 0, 0)), rollStill: (f) => f.roll(at(0, 0), at(0, 0, 0)), dash: (f) => f.dash(at(0, 0, 0), at(0, 0, 7)), dashSame: (f) => f.dash(at(), at()), dashUp: (f) => f.dash(at(0, 0), at(0, 6)),
+  fly: (f) => f.fly(at(0, 5)), tired: (f) => f.tired(at(0, 0)), evolve: (f, l) => f.evolve(at(0, 0), l * 2), auraIdle: (f, l) => f.aura(at(0, 0), l * 2, 0.05),
+  meteorLand: (f, l) => f.meteorLand(at(0, 0), l * 0.3), bossLand: (f) => f.bossLand(at(0, 0), 6), ring: (f) => f.ring(at(0, 0), 1, 9, 0.6, 0xf0642a), ringMark: (f) => f.ring(at(0, 0), 4, 4, 1, 0xe03e46),
+  boulderTrail: (f) => f.boulderTrail(at(0, 5)), bossPop: (f) => f.bossPop(at(0, 0), [0x6b4b99, 0x8f6fd6]), bossPopPlain: (f) => f.bossPop(at(0, 0)), smite: (f) => f.smite(at(0, 0), 10.5), dazzle: (f) => f.dazzle(at(0, 2)), festival: (f) => f.festival(at(0, 0), 24),
+  popAlong: (f) => f.zombiePop(at(), { color: 0x609a43, scale: 1.1, dir: at(0, 0, 1) }),
 };
+for (let gun = 2; gun <= 8; gun++) {
+  EFFECTS['muzzleGun' + gun] = (f, level, golden) => f.muzzle(at(), at(0, 0, 1), { level, golden, gun });
+  EFFECTS['impactGun' + gun] = (f, level, golden) => f.impact(at(), at(0, 0, -1), { level, golden, gun, color: 0xbdb39e });
+  EFFECTS['hitGun' + gun] = (f, level, golden) => f.zombieHit(at(), at(0, 0, 1), { level, golden, gun, crit: golden });
+  EFFECTS['boltGun' + gun] = (f, level, golden) => f.bolt({ from: at(0, 1, 0), to: at(0, 1, 60), level, golden, gun });
+}
 
 for (const calm of [false, true]) test(`every effect is drawable, finite and ends (calm=${calm})`, () => {
   const { fx, solid, quad, run } = setup({ calm });
   for (const [name, play] of Object.entries(EFFECTS)) for (let level = 1; level <= 5; level++) {
     play(fx, level, level % 2 === 0);
     let seen = 0;
-    run(4.5, () => {
+    run(6.5, () => {
       const s = fx.stats();
       seen = Math.max(seen, s.live);
       assert.ok(s.drawCalls <= 2);
@@ -47,7 +61,7 @@ for (const calm of [false, true]) test(`every effect is drawable, finite and end
       for (let i = 0; i < solid.count * 16; i++) if (!Number.isFinite(solid.instanceMatrix.array[i])) assert.fail(`${name} ${level}: broken matrix`);
       for (let i = 0; i < quad.geometry.instanceCount * 20; i++) if (!Number.isFinite(data[i])) assert.fail(`${name} ${level}: broken light quad`);
     });
-    if (!/fuse|rocketTrail|speed|Idle|jet/.test(name)) assert.ok(seen > 0, `${name} shows nothing`);
+    if (!/fuse|rocketTrail|rocketFlame|boulderTrail|speed|Idle|jet|dashSame|fly/.test(name)) assert.ok(seen > 0, `${name} shows nothing`);
     assert.deepEqual(fx.stats(), { live: 0, pieces: 0, flashes: 0, bolts: 0, drawCalls: 0 }, `${name} ${level} did not end`);
     assert.ok(!solid.visible && !quad.visible, 'idle layer is still drawn');
   }
@@ -183,4 +197,134 @@ test('bolts that flew out of sight free their place', () => {
   const { fx, run } = setup();
   fx.bolt({ from: at(0, 1, 0), to: at(0, 1, 580) }); run(3);
   assert.equal(fx.stats().bolts, 0);
+});
+
+// ---------- 총마다 다른 모습, 땅의 고리, 타격 멈춤 ----------
+const STRIDE = 20;
+const quadsOf = (quad) => Array.from({ length: quad.geometry.instanceCount }, (_, k) => quad.geometry.attributes.iPos.data.array.subarray(k * STRIDE, (k + 1) * STRIDE));
+
+test('the seven guns each have their own muzzle, bolt, impact and hit silhouette', () => {
+  const { fx, solid, quad, run } = setup();
+  for (const what of ['muzzleGun', 'boltGun', 'impactGun', 'hitGun']) {
+    const looks = new Set();
+    for (let gun = 2; gun <= 8; gun++) {
+      run(1); fx.clear(); EFFECTS[what + gun](fx, 1, false); run(what === 'boltGun' ? 0.2 : 2 * DT);
+      looks.add(quadsOf(quad).map((q) => Math.floor(q[3]) + ':' + q[7]).sort().join() + '|' + solid.count);
+    }
+    assert.equal(looks.size, 7, what);
+  }
+});
+
+test('bolts of every gun keep to the line and never show past the end point', () => {
+  const { fx, solid, run } = setup();
+  const speed = { 5: 260, 7: 70 };
+  for (let gun = 2; gun <= 8; gun++) for (const level of [1, 5]) {
+    const v = speed[gun] || 140;
+    fx.bolt({ from: at(0, 2, 0), to: at(0, 2, 50), gun, level, speed: v });
+    let t = 0, far = 0;
+    run(1.2, () => {
+      if (solid.visible) for (let k = 0; k < solid.count; k++) {
+        const [x, y, z] = solid.instanceMatrix.array.subarray(k * 16 + 12, k * 16 + 15);
+        assert.ok(Math.hypot(x, y - 2) < 1.4, `gun ${gun}: ${Math.hypot(x, y - 2).toFixed(2)} off the line`);
+        assert.ok(z <= Math.min(50, t * v) + 0.7, `gun ${gun}: a piece at ${z.toFixed(1)} is ahead of the bolt`);
+        far = Math.max(far, z);
+      }
+      t += DT;
+    });
+    assert.ok(far > 20 || gun === 6, `gun ${gun}: nothing flew`); // 번개총은 몸통 전체가 빛줄기다
+    assert.equal(fx.stats().bolts, 0);
+  }
+});
+
+test('a ground ring is drawn exactly at r0→r1 over its time; equal radii stand still as a mark', () => {
+  const { fx, solid, quad } = setup();
+  const radius = () => {
+    const edge = [];
+    for (let k = 0; k < solid.count; k++) { const o = k * 16 + 12; edge.push(Math.hypot(solid.instanceMatrix.array[o], solid.instanceMatrix.array[o + 2] - 6)); }
+    const disc = quadsOf(quad).find((q) => Math.floor(q[3]) === 6);
+    return { edge: edge.length ? edge.reduce((a, b) => a + b) / edge.length : null, disc: disc && Math.hypot(disc[4], disc[5], disc[6]) };
+  };
+  fx.ring(at(0, 0), 1, 9, 0.8, 0xf0642a);
+  for (let i = 1; i <= 42; i++) {
+    fx.update(DT, camera);
+    const want = 1 + 8 * i * DT / 0.8, got = radius();
+    assert.ok(Math.abs(got.disc - want) < 0.3, `disc ${got.disc} want ${want.toFixed(2)}`);
+    assert.ok(Math.abs(got.edge - want) < 0.5, `blocks ${got.edge} want ${want.toFixed(2)}`);
+  }
+  fx.clear(); fx.ring(at(0, 0), 4, 4, 1, 0xe03e46);
+  for (let i = 1; i <= 50; i++) { fx.update(DT, camera); assert.ok(Math.abs(radius().disc - 4) < 0.05); }
+});
+
+test('hit-stop: setSlow nearly freezes effects, lets go by itself, and calm mode never stops', () => {
+  const moved = (calm, slow, wait = 0) => {
+    const { fx, solid, run } = setup({ calm });
+    fx.blockBreak(at(0, 3), 0xbe7747); run(0.05);
+    if (slow) fx.setSlow(slow);
+    run(wait);
+    const before = solid.instanceMatrix.array.slice(0, 16); run(DT);
+    return Math.hypot(...[12, 13, 14].map((i) => solid.instanceMatrix.array[i] - before[i]));
+  };
+  assert.ok(moved(false, 0.05) < moved(false, 0) * 0.35);
+  assert.ok(moved(true, 0.05) > 0.005, 'calm mode stopped');
+  assert.ok(moved(false, 0.05, 0.4) > 0.005, 'a forgotten setSlow froze the effects');
+});
+
+test('big bright flashes come at most three times a second, whatever goes off', () => {
+  const { fx, lights, run } = setup();
+  const times = [];
+  let t = 0;
+  const acts = [(p) => fx.explosion(p, { radius: 2.6 }), (p) => fx.meteorLand(p, 1), (p) => fx.smite(p, 10), (p) => fx.bossPop(p, [0x6b4b99])];
+  run(6, (i) => { // 0.1초마다 무언가 크게 터진다
+    const n = lights.length;
+    if (i % 6 === 0) acts[(i / 6) % 4](at(i % 5, 0));
+    if (lights.length > n) times.push(t);
+    t += DT;
+  });
+  assert.ok(times.length > 6, 'nothing lit up');
+  for (const t0 of times) assert.ok(times.filter((x) => x >= t0 && x < t0 + 1 - 1e-6).length <= 3, `more than three flashes in the second after ${t0.toFixed(2)}`);
+});
+
+test('an explosion is layered: flash, dirt thrown high, then small fires and smoke that outlast it', () => {
+  const { fx, solid, run } = setup();
+  fx.explosion(at(0, 0.5), { radius: 2.6 });
+  let top = 0;
+  run(1.2, () => { for (let k = 0; k < solid.count; k++) top = Math.max(top, solid.instanceMatrix.array[k * 16 + 13]); });
+  assert.ok(top > 5, `dirt only reached ${top.toFixed(1)}`);
+  run(2.3); assert.ok(fx.stats().pieces > 0, 'nothing left after 3.5 s');
+  run(2.5); assert.equal(fx.stats().live, 0);
+});
+
+test('a kill bursts along the shot; dazzle called every frame stays small', () => {
+  const { fx, solid, quad, run } = setup();
+  const mean = () => { let z = 0; for (let k = 0; k < solid.count; k++) z += solid.instanceMatrix.array[k * 16 + 14]; return z / solid.count - 6; };
+  EFFECTS.popAlong(fx); run(0.3); const along = mean();
+  fx.clear(); EFFECTS.zombiePop(fx); run(0.3);
+  assert.ok(along > mean() + 0.5, `${along} ${mean()}`);
+  fx.clear();
+  run(3, () => { fx.dazzle(at(0, 2)); assert.ok(quad.geometry.instanceCount < 30); });
+});
+
+// ---------- 소리 ----------
+test('sounds: every new name plays, and opts.pitch raises the tone within limits', () => {
+  const src = fs.readFileSync(new URL('../public/js/theme.js', import.meta.url), 'utf8');
+  const tones = [], clock = { t: 0 }, heard = {};
+  const param = (on) => ({ value: 0, setValueAtTime(v) { on?.(v); }, linearRampToValueAtTime() {}, exponentialRampToValueAtTime(v) { assert.ok(v > 0); }, setTargetAtTime() {} });
+  const node = (on) => ({ gain: param(), frequency: param(on), Q: param(), connect: (n) => n, disconnect() {}, start() { clock.starts++; }, stop() {} });
+  class AudioContext {
+    state = 'running'; sampleRate = 8000; destination = {};
+    get currentTime() { return clock.t; }
+    createGain() { return node(); } createOscillator() { return node((v) => tones.push(v)); } createBiquadFilter() { return node(); }
+    createBufferSource() { return node(); } createWaveShaper() { return node(); } createBuffer(_, n) { return { getChannelData: () => new Float32Array(n) }; }
+  }
+  const el = () => ({ classList: { toggle() {} }, appendChild() {}, style: {} });
+  const win = { AudioContext, CustomEvent: class {}, dispatchEvent() {}, performance, setTimeout() {}, clearTimeout() {}, addEventListener: (e, f) => { heard[e] = f; },
+    localStorage: { getItem: () => null, setItem() {} }, document: { documentElement: el(), head: el(), createElement: el, body: el() } };
+  win.window = win; vm.runInNewContext(src, win); heard.pointerdown({});
+  const play = (name, opts) => { clock.t += 5; clock.starts = 0; tones.length = 0; win.BQ.sound(name, opts); return tones[0]; };
+  for (const name of ['lock', 'crit', 'combo', 'roll', 'dash', 'fly', 'tired', 'gun2', 'gun3', 'gun4', 'gun5', 'gun6', 'gun7', 'gun8', 'rocketBoom', 'freeze', 'zap', 'bossStep', 'bossLeap', 'bossLand', 'bossRoar', 'smite', 'festival', 'evolve', 'buy']) {
+    play(name); assert.ok(clock.starts > 0, name);
+  }
+  const base = play('lock');
+  assert.equal(play('lock', { pitch: 1.5 }), base * 1.5);
+  assert.deepEqual([play('lock', { pitch: 99 }), play('lock', { pitch: 0.01 }), play('lock', { pitch: NaN })], [base * 2.5, base * 0.5, base]);
 });

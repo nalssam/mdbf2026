@@ -13,7 +13,7 @@ function setup() {
   const hands = createHands(batch, inst.joints, camera);
   return { scene, batch, camera, inst, hands, count: () => batch.stats().models };
 }
-const LOOKS = [['gun', { level: 1 }], ['gun', { level: 5, golden: true }], ['pickaxe'], ['bomb'], ['firework'], ['block', { color: 0x123456 }], ['block', { color: 0x654321, top: 0x7db274 }]];
+const LOOKS = [['gun', { level: 1 }], ['gun', { gun: 7, level: 5 }], ['gun', { gun: 8, level: 3, golden: true }], ['gun', { level: 5, golden: true }], ['pickaxe'], ['bomb'], ['firework'], ['block', { color: 0x123456 }], ['block', { color: 0x654321, top: 0x7db274 }]];
 
 test('도구를 수백 번 바꿔도 배치에 남는 모델은 늘지 않는다', () => {
   const { hands, count, camera, inst } = setup(), bare = count();
@@ -59,4 +59,25 @@ test('반동과 쓰는 동작은 끝나면 쉬는 자세로 돌아온다', () =>
   assert.notDeepEqual(arm.rotation.toArray().slice(0, 3), rest);
   pose(1); pose(0);
   arm.rotation.toArray().slice(0, 3).forEach((v, i) => assert.ok(Math.abs(v - rest[i]) < 1e-6));
+});
+
+test('총을 바꾸면 그 총의 모델과 자세로 든다 — 번호가 없으면 첫 총', () => {
+  const { hands, inst, scene } = setup(), out = new THREE.Vector3(), seen = new Set(), held = () => inst.joints.armR.children.at(-1).userData.voxInst.model;
+  hands.set('gun', { level: 2 });
+  assert.deepEqual(held().parts, VOX.buildGun(2).parts);
+  const same = inst.joints.armR.children.at(-1);
+  hands.set('gun', { gun: 1, level: 2, golden: false });
+  assert.equal(inst.joints.armR.children.at(-1), same);
+  for (let gun = 1; gun <= 8; gun++) for (let level = 1; level <= 5; level++) {
+    hands.set('gun', { gun, level });
+    hands.pose(0, 1, false); scene.updateMatrixWorld(true);
+    assert.ok(hands.muzzle(out) && out.z > 0.5 && out.y > 0.6, `${gun}번 ${level}단계 ${out.toArray()}`);
+    seen.add(held());
+  }
+  assert.equal(seen.size, 40);
+  // 두 손 총에서 한 손 총으로 바꾸면 왼팔을 내린다
+  hands.set('gun', { gun: 7, level: 1 }); hands.pose(0, 1);
+  assert.notEqual(inst.joints.armL.rotation.z, 0);
+  hands.set('gun', { gun: 4, level: 1 });
+  assert.equal(inst.joints.armL.rotation.z, 0);
 });

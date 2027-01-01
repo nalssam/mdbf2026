@@ -3,8 +3,11 @@
 // 화면 요소(겹쳐 뜨는 창·토스트·타이머·목표 칩·첫 안내)는 hud.js, 채점 규칙은 bq-core.js가 맡는다.
 import { createEngine, BLOCK_TYPES, HAT_DEFS, PET_DEFS } from './engine.js';
 import { createControls } from './controls.js';
-import { $, ANSWER_GUARD_MS, answerKeyIndex, createOverlays, createToasts, createTimers, createNotice, createNetChip, createObjective, createHints, slotIcon, paintSlot } from './hud.js';
+import { $, ANSWER_GUARD_MS, answerKeyIndex, createOverlays, createToasts, createTimers, createNotice, createNetChip, createObjective, createHints, createTips, slotIcon, paintSlot } from './hud.js';
 import { createCombatHud } from './combat-hud.js';
+import { createArmory } from './armory.js';
+import { GUNS, gunOf, stepCost, cleanGuns, buyBlock, canUpgrade, lendGuns, nextGunOf } from './guns.js';
+import { RANKS, rankOf } from './growth.js';
 
 const readStore = (key, dflt) => { try { return JSON.parse(localStorage.getItem(key)) || dflt; } catch { return dflt; } };
 const writeStore = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* 저장 공간이 없어도 놀이는 계속된다 */ } };
@@ -42,19 +45,21 @@ let stateLoaded = false;
 let moveHeld = false;       // 지금 걷기 조작을 하고 있는지
 
 // ---------- 전투(좀비/총/방어력) ----------
-let gunLevel = 1;         // 총 단계 1~5
+let arms = cleanGuns(null); // 가진 총 { owned: {총 번호: 단계}, now: 든 총 }
+let lent = null;          // 성장 미리보기에서 빌려 쓰는 총 (저장하지 않는다)
+let ammoPart = 0;         // 기관총처럼 탄약 하나로 여러 발 쏠 때 쓰다 남은 몫
 let killCount = 0;
-let coinsSpent = 0;       // 총 강화에 쓴 코인 (표시값에서 뺀다)
+let coinsSpent = 0;       // 총을 사고 강화하는 데 쓴 코인 (표시값에서 뺀다)
 let chests = { map: '', day: '', opened: [] }; // 오늘 이 맵에서 연 보물상자 — 새로고침해도 다시 차지 않는다
 let oldCombatRecord = false; // 주운 코인을 저장하지 않던 예전 기록인지
-const GUN_COSTS = { 2: 20, 3: 45, 4: 80, 5: 140 };
+const BOSS_COINS = 60, BOSS_FIREWORKS = 2, MAX_FIREWORKS = 9; // 정답으로 받는 폭죽은 9개까지만 모인다
 const KILL_COINS = { 1: 10, 2: 7, 3: 5, 4: 3, 5: 2 }; // 강한 좀비일수록 많이
 const combatKey = () => 'bq_combat_' + ((session && session.studentId) || 'me');
 const count = (v, dflt) => (Number.isFinite(v) && v >= 0 ? Math.floor(v) : dflt);
 (function loadCombat() {
   const c = readStore(combatKey(), null);
   if (!c) return;
-  gunLevel = Math.min(5, Math.max(1, count(c.gunLevel, 1)));
+  arms = cleanGuns(c.guns, c.gunLevel); // 예전 기록의 총 단계는 불꽃 소총의 단계가 된다
   killCount = count(c.killCount, 0);
   coinsSpent = count(c.coinsSpent, 0);
   oldCombatRecord = c.localCoins === undefined;
@@ -65,11 +70,11 @@ const count = (v, dflt) => (Number.isFinite(v) && v >= 0 ? Math.floor(v) : dflt)
 let persistT = null;
 function persistCombat() {
   clearTimeout(persistT); persistT = null;
-  writeStore(combatKey(), { gunLevel, killCount, coinsSpent, localCoins, inv, chests });
+  writeStore(combatKey(), { guns: arms, gunLevel: arms.owned[1], killCount, coinsSpent, localCoins, inv, chests });
 }
 function persistSoon() { if (!persistT) persistT = setTimeout(persistCombat, 800); }
 addEventListener('pagehide', () => { if (stateLoaded) persistCombat(); });
-// 코인 = 서버 저장 코인 + 주운 코인 − 강화에 쓴 코인
+// 코인 = 서버 저장 코인 + 주운 코인 − 총에 쓴 코인
 function coinBalance() { return Math.max(0, inventory.coins + localCoins - coinsSpent); }
 function currentArmor() { return Math.min(24, (me && me.defense) || 0); }
 
@@ -91,6 +96,7 @@ const overlays = createOverlays({
   onChange(id, opened) {
     if (!opened && id === 'quiz-overlay') graceMs = FULL_SAFE_MS; // 가방·메뉴를 여닫아 무적이 되지는 않게 퀴즈에만 준다
     syncControlLock();
+    tellLevel();
   },
 });
 // 창이 하나라도 열려 있으면 조작을 잠그고 좀비가 물지 못하게 한다
@@ -98,7 +104,7 @@ function syncControlLock() {
   if (!controls || !engine) return;
   const locked = overlays.any();
   controls.setEnabled(!locked);
-  if (locked) combat.clear(); // 창 뒤에서 전투 표시가 움직이지 않게
+  combat.hold(locked); // 창 뒤에서 전투 표시가 움직이지 않게. 새 칭호 알림은 닫힌 뒤로 미룬다
   showCrosshair();
   if (locked) {
     engine.setMove(0, 0);
@@ -167,10 +173,12 @@ const SLOTS = [
   { id: 'pickaxe', icon: '⛏️', name: '곡괭이', count: null },
   { id: 'block', icon: '🧱', name: '블록', count: () => inv.blocks },
   { id: 'decor', icon: '🎨', name: '장식 블록', count: () => (selectedDecor ? inventory.decors[selectedDecor] || 0 : 0) },
-  { id: 'gun', icon: '🔫', name: '불꽃총', count: () => inv.ammo },
+  { id: 'gun', icon: '🔫', get name() { return gunOf(guns().now).name; }, count: () => inv.ammo },
   { id: 'bomb', icon: '💣', name: '폭탄', count: () => inv.bombs },
-  { id: 'firework', icon: '🎆', name: '폭죽', count: () => inv.fireworks },
+  { id: 'firework', icon: '🎆', name: '축제 폭죽', about: '좀비를 멈추고 우리 편에게 힘을 줘요', count: () => inv.fireworks },
 ];
+const GUN_SLOT = SLOTS.findIndex((s) => s.id === 'gun');
+const guns = () => lent || arms;
 const slotEls = SLOTS.map((s, i) => {
   const el = document.createElement('button');
   el.type = 'button';
@@ -182,8 +190,8 @@ const slotEls = SLOTS.map((s, i) => {
   return el;
 });
 const isGolden = () => Boolean(engine) && engine.getBulletBoost() > 0;
-// 칸마다 지금 모습: 장식 칸은 고른 블록, 총 칸은 총 단계와 황금 총알
-const slotLook = (s) => ({ type: s.id === 'decor' ? selectedDecor : null, level: s.id === 'gun' ? gunLevel : 0, golden: s.id === 'gun' && isGolden() });
+// 칸마다 지금 모습: 장식 칸은 고른 블록, 총 칸은 든 총과 단계와 황금 총알
+const slotLook = (s) => (s.id === 'gun' ? { gun: guns().now, level: guns().owned[guns().now], golden: isGolden() } : { type: s.id === 'decor' ? selectedDecor : null });
 function renderHotbar() {
   SLOTS.forEach((s, i) => paintSlot(slotEls[i], i, { id: s.id, name: s.name, count: s.count ? s.count() : null, selected: i === selectedSlot, ...slotLook(s) }));
   const s = SLOTS[selectedSlot], btn = $('btn-act'), icon = slotIcon(s.id, slotLook(s));
@@ -192,7 +200,7 @@ function renderHotbar() {
   showCrosshair();
   holdTool();
 }
-function showCrosshair() { combat.crosshair({ visible: SLOTS[selectedSlot].id === 'gun' && !overlays.any(), level: gunLevel, golden: isGolden() }); }
+function showCrosshair() { combat.crosshair({ visible: SLOTS[selectedSlot].id === 'gun' && !overlays.any(), level: guns().owned[guns().now], golden: isGolden() }); }
 // 고른 도구를 캐릭터 손에 쥐여 준다. 다 쓴 물건은 빈손이 된다
 function holdTool() {
   if (!engine) return;
@@ -209,21 +217,45 @@ function cycleDecor() {
   BQ.sound('click');
   toast(`${DECOR_INFO[selectedDecor].emoji} ${DECOR_INFO[selectedDecor].label} 블록`, 900, { key: 'tool' });
 }
-function selectSlot(i) {
+// 든 총이 바뀌었다 (무기고·총 바꾸기·미리보기)
+function holdGun(show = false) {
+  const { now, owned } = guns();
+  engine.setGun(now, owned[now], { show });
+  slotEls[GUN_SLOT].title = `${gunOf(now).name} (${GUN_SLOT + 1})`;
+  renderHotbar();
+}
+// 가진 총을 차례로 바꿔 든다 (R 키, 또는 고른 총 칸을 한 번 더 누르기)
+function nextGun() {
+  if (SLOTS[selectedSlot].id !== 'gun') { selectSlot(GUN_SLOT); return; }
+  const next = nextGunOf(guns());
+  if (next === guns().now) { toast('🔫 메뉴의 무기고에서 새 총을 살 수 있어요', 1800, { key: 'tool' }); return; }
+  guns().now = next;
+  holdGun();
+  persistSoon();
+  BQ.sound('click');
+  toast(`🔫 ${gunOf(next).name}`, 900, { key: 'tool' });
+}
+function selectSlot(i, quiet = false) {
   if (SLOTS[i].id === 'decor') {
     if (selectedSlot === i) { cycleDecor(); return; }
     if (!selectedDecor || !(inventory.decors[selectedDecor] > 0)) selectedDecor = ownedDecorTypes()[0] || null;
   }
+  if (i === GUN_SLOT && selectedSlot === i && !quiet && nextGunOf(guns()) !== guns().now) { nextGun(); return; }
   selectedSlot = i;
   if (engine) engine.setAimMode(SLOTS[i].id === 'gun');
   renderHotbar();
+  if (quiet) return;
   BQ.sound('click');
-  toast(`${SLOTS[i].icon} ${SLOTS[i].name}`, 900, { key: 'tool' });
+  const { icon, name, about } = SLOTS[i];
+  toast(`${icon} ${name}` + (about ? ` — ${about}` : ''), about ? 2000 : 900, { key: 'tool' });
 }
 renderHotbar();
 
 // ---------- 상태 띠 (레벨·점수·코인·체력·사냥 점수) ----------
 let shownLevel = 0;
+let preview = 0;   // 성장 미리보기로 고른 레벨 (혼자 체험에서만. 0이면 내 레벨)
+let newsFrom = 0;  // 아직 알리지 않은 레벨 업이 시작된 레벨
+const nowLevel = () => preview || BQ.level(me.points, me.battlePoints);
 function storageFull() {
   toast('💾 이 기기에 저장할 자리가 없어요. 오늘은 이 창을 닫지 말고 선생님께 말해 주세요.', 8000, { key: 'storage', quest: true });
 }
@@ -232,16 +264,38 @@ function renderClassName({ className, teacherName }) {
   $('me-class').textContent = [className, teacher].filter(Boolean).join(' · ');
 }
 function renderTop() {
-  const lv = BQ.level(me.points);
+  const lv = nowLevel();
   $('me-level').textContent = 'Lv.' + lv;
+  $('me-rank').textContent = RANKS[rankOf(lv)].name;
   $('me-points').textContent = BQ.fmt(me.points);
   $('battle-count').textContent = '⚔️' + BQ.fmt(me.battlePoints);
+  if (lv === shownLevel) return;
+  const { rankUp } = engine.setLevel(lv, { show: shownLevel > 0 }); // 칭호가 바뀌면 엔진이 진화를 보여 주고 'rankUp'을 알린다
   if (shownLevel && lv > shownLevel) {
-    toast(`🎉 레벨 ${lv}이 됐어요!`, 2600, { key: 'level', quest: true });
-    BQ.sound('levelup');
-    engine.showLevelUp();
+    newsFrom = newsFrom || shownLevel;
+    if (!rankUp) { BQ.sound('levelup'); engine.showLevelUp(); }
   }
   shownLevel = lv;
+  tellLevel();
+}
+// 레벨 업 알림. 문제 창이 열려 있으면 가려지므로 닫힌 뒤에 한꺼번에 알린다
+function tellLevel() {
+  if (!newsFrom || overlays.any()) return;
+  const open = GUNS.filter((g) => g.unlock > newsFrom && g.unlock <= shownLevel && !arms.owned[g.id]);
+  newsFrom = 0;
+  toast(`🎉 레벨 ${shownLevel} 달성!` + (open.length ? ` 무기고에 새 총: ${open.map((g) => g.name).join(', ')}` : ''), open.length ? 4200 : 2600, { key: 'level', quest: true });
+}
+// 미리보기: 고른 레벨의 모습·능력·총을 빌려 본다. 레벨과 총은 저장하지 않고,
+// 빌린 힘으로 물리친 좀비와 대왕은 점수와 코인을 주지 않는다 (문제를 푼 점수는 그대로 받는다)
+function setPreview(lv) {
+  preview = solo ? lv : 0;
+  lent = preview ? lendGuns(preview) : null;
+  shownLevel = nowLevel();
+  engine.setLevel(shownLevel, { show: true });
+  renderTop();
+  renderCombat();
+  holdGun();
+  setTimer('preview', preview ? `🌱 레벨 ${preview} 미리보기 중` : null);
 }
 function renderCoins() { $('coin-count').textContent = '⭐' + BQ.fmt(coinBalance()); }
 function renderCombat() {
@@ -265,22 +319,40 @@ function takeStudent(data) {
   renderTop(); renderCoins(); renderHotbar(); renderCombat();
 }
 
-// ---------- 총 강화 ----------
-function renderGunBtn() {
-  $('btn-gun-up').textContent = gunLevel >= 5 ? '🔫 총 5단계 (최고)' : `🔫 총 ${gunLevel}단계 → ⭐${GUN_COSTS[gunLevel + 1]}`;
-}
-function upgradeGun() {
-  if (gunLevel >= 5) { setMenuMsg('🔫 벌써 가장 센 총이에요!'); return; }
-  const cost = GUN_COSTS[gunLevel + 1];
-  if (coinBalance() < cost) { setMenuMsg(`⭐ 코인이 ${cost - coinBalance()}개 더 필요해요. 문제를 풀면 모을 수 있어요`); return; }
-  coinsSpent += cost;
-  gunLevel += 1;
-  engine.setGunLevel(gunLevel, { show: true });
+// ---------- 무기고 (총 사기·강화하기·바꿔 들기) ----------
+const eul = (word) => word + ((word.charCodeAt(word.length - 1) - 0xac00) % 28 ? '을' : '를'); // 받침에 맞춘 조사
+function takeGun(id, show) {
+  guns().now = id;
+  holdGun(show);
+  selectSlot(GUN_SLOT, true); // 창을 닫으면 바로 손에 들려 있게
   persistCombat();
-  renderCoins(); renderGunBtn(); renderHotbar();
-  BQ.sound('gunUp');
-  setMenuMsg(`🔫 총이 ${gunLevel}단계가 됐어요!`);
+  renderCoins();
 }
+const armory = createArmory($('armory-overlay'), {
+  overlays,
+  getState: () => ({ ...guns(), level: nowLevel(), coins: coinBalance(), golden: isGolden() }),
+  buy(id) {
+    if (buyBlock(guns(), id, nowLevel(), coinBalance())) return '';
+    coinsSpent += gunOf(id).price;
+    arms.owned[id] = 1;
+    takeGun(id, true);
+    BQ.sound('buy');
+    return `🎉 ${eul(gunOf(id).name)} 샀어요! 바로 손에 들었어요`;
+  },
+  upgrade(id) {
+    if (lent) return '🌱 미리보기로 빌린 총이에요. 내 레벨로 돌아가면 진짜 총을 강화할 수 있어요';
+    if (!canUpgrade(arms, id, coinBalance())) return '';
+    const step = arms.owned[id] + 1;
+    coinsSpent += stepCost(id, step);
+    arms.owned[id] = step;
+    if (id === arms.now) holdGun(true);
+    persistCombat();
+    renderCoins();
+    BQ.sound('gunUp');
+    return `🔫 ${step}단계가 됐어요!`;
+  },
+  equip(id) { takeGun(id, false); BQ.sound('click'); return `🔫 ${eul(gunOf(id).name)} 들었어요`; },
+});
 
 // 응답이 12초 안에 오지 않으면 끊긴 것으로 본다 (클래식 화면과 같다)
 async function request(path, options) {
@@ -405,19 +477,31 @@ function doPlace(hit) {
   }
 }
 
+let shotSentAt = 0;
 // 화면을 눌러 쏘면 그 자리로, 버튼·F 키로 쏘면 십자선(자동 조준 보조)으로 날아간다
-function doShoot(x, y) {
-  if (inv.ammo <= 0) { toast('🔫 탄약을 채우는 중이에요. 문제를 풀면 바로 받아요', 1800, { key: 'tool' }); return; }
-  inv.ammo -= 1;
-  renderHotbar();
-  persistSoon();
-  const { origin, dir } = engine.shoot(x, y);
-  combat.crosshair({ spread: 1 });
-  if (socket.connected) {
-    const msg = { x: origin.x, y: origin.y, z: origin.z, dx: dir.x, dy: dir.y, dz: dir.z, level: gunLevel };
-    if (isGolden()) msg.golden = true;
-    socket.emit('p:shoot', msg);
+function doShoot(x, y, hold = false) {
+  if (!engine.canShoot(hold)) return; // 구르는 중이거나 다음 발이 아직이면 탄약도 그대로
+  const need = Math.ceil(engine.getGun().stats.ammo);
+  if (inv.ammo < need) {
+    toast(need > 1 ? `🔫 이 총은 한 발에 탄약이 ${need}개 필요해요. 채우는 중이에요` : '🔫 탄약을 채우는 중이에요. 문제를 풀면 바로 받아요', 1800, { key: 'tool' });
+    return;
   }
+  const { origin, dir, gun, level, golden, ammo } = engine.shoot(x, y, { hold });
+  const used = Math.floor((ammoPart += ammo) + 1e-6);
+  if (used) {
+    ammoPart = Math.max(0, ammoPart - used);
+    inv.ammo -= used;
+    renderHotbar();
+    persistSoon();
+  }
+  combat.crosshair({ spread: 1 });
+  // 친구 화면에는 1초에 네 발까지만 보낸다 (기관총은 아홉 발까지 나간다)
+  const now = Date.now();
+  if (!socket.connected || now - shotSentAt < 250) return;
+  shotSentAt = now;
+  const msg = { x: origin.x, y: origin.y, z: origin.z, dx: dir.x, dy: dir.y, dz: dir.z, level, gun };
+  if (golden) msg.golden = true;
+  socket.emit('p:shoot', msg);
 }
 
 function doBomb() {
@@ -432,12 +516,16 @@ function doBomb() {
 }
 
 function doFirework() {
-  if (inv.fireworks <= 0) { toast('🎆 폭죽이 없어요. 보물상자에서 찾아봐요', 1600, { key: 'tool' }); return; }
+  if (!engine.canFirework()) { toast('🎆 조금만 기다렸다가 또 쏴요', 1200, { key: 'tool' }); return; }
+  if (inv.fireworks <= 0) { toast('🎆 폭죽이 없어요. 문제를 한 번에 맞히면 받아요', 1800, { key: 'tool' }); return; }
+  const at = engine.useFirework();
+  if (!at) return;
+  if (socket.connected) socket.emit('p:fest', at); // 가까운 친구도 함께 힘이 난다
   inv.fireworks -= 1;
   engine.useHeld();
   renderHotbar();
   persistSoon();
-  engine.launchFirework();
+  tips.did('firework');
 }
 
 function useToolAt(x, y) {
@@ -683,21 +771,26 @@ async function recheckAnswer(o) {
 function rewardText(r) {
   if (!r) return '';
   // \u2060: 숫자와 그림이 다른 줄로 갈라지지 않게 붙인다
-  return [r.coins && `+${r.coins}\u2060⭐`, r.blocks && `+${r.blocks}\u2060🧱`, r.ammo && `+${r.ammo}\u2060🔫`].filter(Boolean).join(' ');
+  return [r.coins && `+${r.coins}\u2060⭐`, r.blocks && `+${r.blocks}\u2060🧱`, r.ammo && `+${r.ammo}\u2060🔫`, r.fireworks && `+${r.fireworks}\u2060🎆`].filter(Boolean).join(' ');
 }
 function grantReward(r) {
   if (!r) return;
   inv.blocks += r.blocks || 0;
   inv.ammo += r.ammo || 0;
+  inv.fireworks += r.fireworks || 0;
   if (r.boostSec) engine.setBulletBoost(r.boostSec);
   renderHotbar();
   persistSoon();
 }
 
+// 정답의 힘: 기운이 가득 차고, 쿵쿵 대왕이 와 있으면 창을 닫을 때 정답 번개가 떨어진다
+const THUNDER = '<br/><b>⚡ 정답 번개! 창을 닫으면 쿵쿵 대왕에게 떨어져요</b>';
+
 async function submitAnswer(choiceIndex) {
   const o = openQ;
   const { quiz: qz, index } = o;
   if (myAnswers[index]) return;
+  const wasLevel = nowLevel(); // 점수판 소식이 답보다 먼저 와도 오른 만큼을 안다
   lockChoices(true);
   try {
     const data = await api('api/answer', {
@@ -713,7 +806,11 @@ async function submitAnswer(choiceIndex) {
       if (stillOpen(o)) showRetry();
       return;
     }
-    grantReward(data.reward);
+    // 한 번에 맞히면 축제 폭죽도 하나 (이 기기에 모인다)
+    const reward = data.correct && data.tries === 1 && inv.fireworks < MAX_FIREWORKS ? { ...data.reward, fireworks: 1 } : data.reward;
+    grantReward(reward);
+    if (data.correct) engine.refillStamina();
+    const thunder = data.correct && engine.smiteBoss();
     if (same) {
       delete myPending[index];
       myAnswers[index] = {
@@ -728,13 +825,14 @@ async function submitAnswer(choiceIndex) {
     o.done = true;
     const q = qz.questions[index];
     revealChoices(data.answerIndex, choiceIndex);
-    const got = rewardText(data.reward);
+    const got = rewardText(reward);
     const why = data.explanation ? `<br/>${BQ.esc(data.explanation)}` : '';
     const label = allAnswered() ? '결과 보기 🏁' : '확인 ▶';
     if (data.correct) {
       const head = data.tries === 1 ? `✅ 정답! +${data.points}점` : `✅ 힌트를 보고 해냈어요! +${data.points}점`;
       const combo = data.streak >= 3 ? ` · 🔥 ${data.streak}문제 연속` : '';
-      showFeedback('good', `<b>${head}</b>${combo}${why}${got ? `<br/><span class="rw">받은 것 ${got}</span>` : ''}`, label);
+      showFeedback('good', `<b>${head}</b>${combo}${why}${got ? `<br/><span class="rw">받은 것 ${got}</span>` : ''}`
+        + (nowLevel() > wasLevel ? `<br/><b>🎉 레벨 ${wasLevel} → ${nowLevel()}</b>` : '') + (thunder ? THUNDER : ''), label);
     } else {
       showFeedback('bad', `<b>괜찮아요! 정답은 ${BQ.esc(choiceName(q, data.answerIndex))}</b>${why}<br/>복습에서 다시 풀면 점수를 받을 수 있어요.${got ? `<br/><span class="rw">끝까지 읽은 선물 ${got}</span>` : ''}`, label);
     }
@@ -788,6 +886,9 @@ async function submitPractice(choiceIndex) {
       updateBlock(index);
     }
     BQ.sound(data.correct ? (data.reward ? 'reward' : 'correct') : 'wrong');
+    // 복습 번개는 오늘의 선물이 남은 문제만 — 아는 문제를 되풀이해 대왕을 잡지 않게
+    if (data.correct) engine.refillStamina();
+    const thunder = Boolean(data.correct && data.reward) && engine.smiteBoss();
     if (!stillOpen(o)) return;
     o.done = true;
     revealChoices(data.answerIndex, choiceIndex);
@@ -797,7 +898,7 @@ async function submitPractice(choiceIndex) {
       const more = got
         ? `<br/><span class="rw">받은 것 ${BQ.esc(got)}</span>${data.bonus && data.bonus.kind === 'cosmetic' ? '' : `<br/>${data.nextCosmeticIn}번 더 복습하면 꾸미기 선물이 나와요.`}`
         : '<br/>오늘 이 문제의 선물은 다 받았어요. 내일 또 받을 수 있어요.';
-      showFeedback('good', `<b>${data.repaired ? '🔧 고쳤어요! 이제 알게 됐네요' : '✅ 잘 기억하고 있어요!'}</b>${why}${more}`, '확인 ▶');
+      showFeedback('good', `<b>${data.repaired ? '🔧 고쳤어요! 이제 알게 됐네요' : '✅ 잘 기억하고 있어요!'}</b>${why}${more}${thunder ? THUNDER : ''}`, '확인 ▶');
       if (data.repaired && !calm()) engine.launchFirework();
     } else {
       showFeedback('bad', `<b>정답은 ${BQ.esc(choiceName(qz.questions[index], data.answerIndex))}</b>${why}<br/>읽어 보고 한 번 더 풀어 봐요.`, '확인 ▶');
@@ -1011,7 +1112,8 @@ function noteInput(kind) {
   inputKind = kind;
   document.documentElement.classList.toggle('in-key', kind !== 'touch');
   if (kind === 'touch') document.documentElement.classList.remove('keys-move');
-  if (hints.active()) hints.refresh();
+  hints.refresh();
+  tips.refresh();
 }
 const helpSeenKey = () => 'bq_help_seen_' + session.studentId; // 태블릿을 같이 써도 학생마다 처음 한 번
 const hints = createHints({
@@ -1027,6 +1129,20 @@ function startHintsIfFirst() {
     { key: 'quiz', text: () => (quiz ? '❓ 위쪽 화살표를 따라가 황금 블록을 찾아요' : '❓ 퀴즈가 시작되면 위쪽 화살표를 따라가요') },
   ]);
 }
+// 새 기술과 폭죽은 첫 안내가 끝난 뒤 조용할 때 하나씩, 학생마다 한 번만 알려 준다
+const tipsKey = () => 'bq_tips_' + session.studentId;
+let dangerAt = 0; // 좀비가 덤벼든 시각
+const savedTips = readStore(tipsKey(), []);
+const tips = createTips({
+  box: $('hint'), text: $('hint-text'), skip: $('hint-skip'),
+  seen: Array.isArray(savedTips) ? savedTips : [], save: (list) => writeStore(tipsKey(), list),
+  list: [
+    { key: 'roll', urgent: () => Date.now() - dangerAt < 4000, when: () => true, text: () => (byTouch() ? '굴러서 피해요! 둥근 화살표 버튼을 눌러요' : '굴러서 피해요! C 키를 눌러요') },
+    { key: 'dash', when: () => moveHeld, text: () => (byTouch() ? '💨 겹화살표 버튼을 누르면 휙 나가요' : '💨 Shift 키를 누르면 휙 나가요') },
+    { key: 'fly', when: () => true, text: () => (byTouch() ? '🕊️ 점프 버튼을 꾹 누르면 하늘을 날아요' : '🕊️ 스페이스를 꾹 누르면 하늘을 날아요') },
+    { key: 'firework', when: () => inv.fireworks > 0, text: () => '🎆 폭죽을 쏘면 좀비가 멈추고 우리 편이 힘이 나요' },
+  ],
+});
 noteInput(inputKind);
 
 // ---------- 메뉴 서랍 ----------
@@ -1034,7 +1150,6 @@ function setMenuMsg(text) { $('menu-msg').textContent = text; }
 function openMenu() {
   if (!stateLoaded || overlays.any()) return;
   setMenuMsg('');
-  renderGunBtn();
   renderGoal();
   renderSettings();
   $('me-armor').textContent = `🛡 방어력 ${currentArmor()} — 문제를 풀고 복습할수록 튼튼해져요.`;
@@ -1048,7 +1163,8 @@ $('menu-close').addEventListener('click', closeMenu);
 $('menu-overlay').addEventListener('click', (e) => { if (e.target === $('menu-overlay')) closeMenu(); }); // 바깥을 눌러도 닫힌다
 overlays.define('menu-overlay', { close: closeMenu, key: (e) => { if (e.code !== 'KeyM') return false; closeMenu(); return true; } });
 $('btn-review').addEventListener('click', () => { closeMenu(); showResult(); });
-$('btn-gun-up').addEventListener('click', upgradeGun);
+$('btn-armory').addEventListener('click', () => { closeMenu(); armory.open(); });
+$('preview-level').addEventListener('change', () => setPreview(Number($('preview-level').value) || 0));
 
 // 표정
 document.querySelectorAll('#emote-picker .em').forEach((b) => {
@@ -1293,6 +1409,7 @@ function applyState(data, { silent } = {}) {
   me = data.student;
   settings = { ...settings, ...data.settings };
   solo = Boolean(data.solo);
+  $('solo-preview').classList.toggle('hidden', !solo);
   takeInventory(data.inventory);
   if (oldCombatRecord) {
     // 주운 코인을 저장하지 않던 예전 기록: 쓴 코인이 가진 코인보다 많으면 영영 0개가 되므로 한 번만 맞춘다
@@ -1378,10 +1495,12 @@ function startGame(data) {
     knobEl: $('joy-knob'),
     jumpBtn: $('btn-jump'),
     actionBtn: $('btn-act'),
+    rollBtn: $('btn-roll'),
+    dashBtn: $('btn-dash'),
     callbacks: {
       move: (x, y) => { engine.setMove(x, y); moveHeld = Boolean(x || y); },
       jump: () => engine.jump(),
-      jumpHold: (v) => engine.setJumpHeld(v), // 꾹 누르면 제트팩 (연료 있을 때)
+      jumpHold: (v) => engine.setJumpHeld(v), // 꾹 누르면 난다 (제트팩 연료, 기운 차례로 쓴다)
       drag: (dx, dy) => {
         engine.rotateCamera(dx, dy);
         looked += Math.abs(dx) + Math.abs(dy);
@@ -1396,6 +1515,10 @@ function startGame(data) {
         else if (slot === 'block' || slot === 'decor') doPlace(null); // 버튼 = 정면에 놓기
         else useToolAt(innerWidth / 2, innerHeight / 2);
       },
+      actionHold: (on) => engine.setFiring(on && SLOTS[selectedSlot].id === 'gun'), // 누르고 있으면 이어서 쏜다
+      roll: () => engine.roll(),
+      dash: () => engine.dash(),
+      nextGun,
       slot: (i) => selectSlot(i),
       interact: openNear,
       menu: openMenu,
@@ -1459,9 +1582,11 @@ function startGame(data) {
   engine.on('meteor', () => toast('🌠 유성이 떨어졌어요!', 2400));
 
   // ---------- 전투: 좀비 처치 / 피격 / 쓰러짐 ----------
-  engine.setGunLevel(gunLevel);
+  holdGun();
   engine.setArmor(currentArmor());
+  engine.on('trigger', () => doShoot(undefined, undefined, true));
   engine.on('zombieKilled', ({ level, points, name }) => {
+    if (preview) return;
     killCount += 1;
     // 물리치면 코인도 준다 (강한 좀비일수록 많이) → 코인으로 총을 강화한다
     const coinGain = KILL_COINS[level] || 2;
@@ -1473,6 +1598,7 @@ function startGame(data) {
   });
   let warnedAt = 0;
   engine.on('zombieWarning', () => {
+    dangerAt = Date.now();
     if (Date.now() - warnedAt < 8000) return;
     warnedAt = Date.now();
     toast('⚠️ 좀비가 달려들어요! 옆으로 피해요', 1600, { key: 'fight' });
@@ -1486,6 +1612,34 @@ function startGame(data) {
     toast('💫 쓰러졌어요. 안전한 곳에서 다시 시작해요', 2400, { key: 'fight' });
     BQ.sound('wrong');
     renderCombat();
+  });
+  engine.on('combo', ({ n, word }) => { combat.combo(n); if (word) combat.word(word); });
+  engine.on('dodged', () => combat.word('회피 성공!'));
+  engine.on('counter', () => combat.word('반격! ×2'));
+  engine.on('rankUp', (up) => combat.rankUp(up));
+  let festToldAt = 0;
+  engine.on('festival', ({ near }) => {
+    if (!near) return;
+    renderCombat();
+    if (Date.now() - festToldAt < 15000) return; // 여럿이 이어서 쏘면 한 번만 알린다
+    festToldAt = Date.now();
+    toast('🎆 축제 힘! 체력이 차고 15초 동안 세져요', 2600, { key: 'fest' });
+  });
+  // ---------- 쿵쿵 대왕 ----------
+  engine.on('bossWarn', ({ name }) => toast(`👣 쿵… 쿵… ${name}이 오고 있어요!`, 4000, { key: 'boss', quest: true }));
+  engine.on('bossArrive', () => toast('👑 바닥 동그라미를 피해요! 왕관이 약해요', 4000, { key: 'boss', quest: true }));
+  engine.on('bossLeave', ({ reason }) => { if (reason === 'down') toast('👣 쿵쿵 대왕이 돌아갔어요. 곧 다시 올 거예요', 2600, { key: 'boss', quest: true }); });
+  engine.on('bossDefeat', () => {
+    if (preview) { toast('🏆 쿵쿵 대왕을 물리쳤어요!', 3000, { key: 'boss', quest: true }); return; }
+    localCoins += BOSS_COINS;
+    inv.fireworks += BOSS_FIREWORKS;
+    renderCoins();
+    renderHotbar();
+    persistCombat();
+    BQ.sound('reward');
+    toast(`🏆 쿵쿵 대왕을 물리쳤어요! 코인 +${BOSS_COINS}, 폭죽 +${BOSS_FIREWORKS}`, 5000, { key: 'boss', quest: true });
+    if (!calm()) engine.launchFirework();
+    awardKill(BQCore.BOSS_LEVEL, BQCore.KILL_POINTS[BQCore.BOSS_LEVEL]);
   });
   renderCombat();
   // 탄약은 조금씩 다시 찬다 (최대 50) — 아이템과 문제 보상은 바로 채워진다
@@ -1576,6 +1730,8 @@ function startGame(data) {
     if (id === session.studentId) return;
     engine.showEmote(id, e);
   });
+  socket.on('p:level', ({ id, lv }) => engine.setRemoteLevel(id, lv));
+  socket.on('p:fest', ({ id, x, y, z }) => { if (id !== session.studentId) engine.friendFirework({ x, y, z }); });
   socket.on('p:style', ({ id, hat, pet }) => {
     if (id === session.studentId) return;
     engine.setStyle(id, { hat: hat || null, pet: pet || null });
@@ -1612,7 +1768,7 @@ function startGame(data) {
   });
   socket.on('p:shoot', (s) => {
     if (s.id === session.studentId) return;
-    engine.shootFrom(new engine.THREE.Vector3(s.x, s.y, s.z), new engine.THREE.Vector3(s.dx, s.dy, s.dz), { remote: true, id: s.id, level: s.level || 1, golden: s.golden === true });
+    engine.shootFrom(new engine.THREE.Vector3(s.x, s.y, s.z), new engine.THREE.Vector3(s.dx, s.dy, s.dz), { remote: true, id: s.id, level: s.level || 1, golden: s.golden === true, gun: s.gun || 1 });
   });
 
   // ---------- 퀴즈 알림 ----------
@@ -1722,6 +1878,19 @@ function startGame(data) {
     socket.emit('p:move', last);
   }, 50);
 
+  // ---------- 매 프레임: 기운·겨눔 괄호·쿵쿵 대왕 ----------
+  engine.onTick(() => {
+    if (overlays.any()) return;
+    const moves = engine.getMoves(), b = engine.bossInfo();
+    combat.stamina(moves);
+    const held = engine.lockInfo();
+    if (held && held.boss) { held.name = ''; held.maxHp = 0; } // 대왕의 이름과 체력은 위쪽 막대가 이미 보여 준다
+    combat.lock(held);
+    combat.boss(b);
+    combat.bossArrow(b && !b.seen ? b.bearing : null);
+    if (moves.state !== 'none') tips.did(moves.state);
+  });
+
   // ---------- 화면 갱신 (체력·목표 화살표·문제 버튼·타이머) ----------
   let walkFrom = null, goldenShown = false;
   setInterval(() => {
@@ -1737,6 +1906,7 @@ function startGame(data) {
       if (!walkFrom) walkFrom = { x: p.x, z: p.z };
       else if (Math.hypot(p.x - walkFrom.x, p.z - walkFrom.z) > 1.8) hints.did('move');
     }
+    if (!overlays.any()) tips.tick(100, !hints.active() && nearQuiz === null && !engine.bossInfo());
     const fuel = engine.getJetFuel();
     $('fuel-bar').classList.toggle('hidden', fuel <= 0.05);
     $('fuel-fill').style.width = `${Math.min(100, (fuel / 12) * 100)}%`;
@@ -1745,6 +1915,8 @@ function startGame(data) {
     const boost = engine.getBulletBoost();
     if (boost > 0 !== goldenShown) { goldenShown = boost > 0; renderHotbar(); }
     setTimer('boost', boost > 0 ? `✨ 황금 총알 ${Math.ceil(boost)}초` : null);
+    const party = engine.getParty();
+    setTimer('party', party > 0 ? `🎆 축제 힘 ${Math.ceil(party)}초` : null);
     setTimer('golden', goldenUntil > now ? `⭐ 코인 2배 ${Math.ceil((goldenUntil - now) / 1000)}초` : null);
   }, 100);
 
@@ -1769,6 +1941,7 @@ function startGame(data) {
     get quiz() { return quiz; },
     get inv() { return inv; },
     get inventory() { return inventory; },
+    get guns() { return guns(); },
     get socket() { return socket; },
     openQuiz: (i) => tryOpenQuiz(i),
   };

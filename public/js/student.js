@@ -128,15 +128,15 @@
     $('me-points').textContent = BQ.fmt(me.points);
     toggle('streak', me.streak >= 2);
     $('streak').textContent = `🔥 ${me.streak}번 연속`;
-    const p = BQ.levelProgress(me.points);
+    const p = BQ.levelProgress(me.points, me.battlePoints); // 게임 화면과 같은 레벨이 나오게 사냥 점수도 함께 넣는다
     $('xp-fill').style.width = p.pct + '%';
-    $('xp-lbl').textContent = `레벨 ${p.lv}`;
+    $('xp-lbl').textContent = p.need ? `레벨 ${p.level} · 다음까지 ${BQ.fmt(p.need)}` : `레벨 ${p.level} · 최고 레벨!`;
   }
   // 포인트는 줄어들지 않는다 — 늦게 온 옛 값으로 덮어쓰지 않는다
   function mergeMe(patch) {
-    const before = me ? me.points : 0;
-    me = { ...(me || {}), ...patch };
-    me.points = Math.max(before || 0, Number(me.points) || 0);
+    const before = me || {};
+    me = { ...before, ...patch };
+    for (const k of ['points', 'battlePoints']) me[k] = Math.max(before[k] || 0, Number(me[k]) || 0);
     renderTop();
   }
 
@@ -378,7 +378,7 @@
       return;
     }
     const d = r.data;
-    mergeMe({ points: d.totalPoints, streak: d.streak });
+    mergeMe({ points: d.totalPoints, battlePoints: d.battlePoints, streak: d.streak });
     if (d.retry) {
       if (quiz && quiz.id === at.quiz.id) pending[at.index] = { firstChoice: ci, eliminated: d.eliminated || [ci], hint: d.hint };
       if (cur !== at) return;

@@ -133,8 +133,41 @@ const DECOR_ART = {
   ruby: gem('#a08e90', '#e23a52', C.milk, [[6, 7, 5, 5], [5, 8, 7, 3]]),
   amethyst: gem('#928aa6', '#b070ea', C.milk, [[4, 9, 2, 4], [7, 6, 2, 7], [10, 8, 2, 5]]),
 };
-// 총은 단계마다 부품이 늘어난다: 2 아랫총열 · 3 조준경 · 4 개머리판 · 5 넓은 불꽃 총구
-function gunArt(level, golden) {
+// 총 그림. 종류마다 겉모양이 다르고 단계마다 부품이 늘어난다: [처음 모양, 2단계에 붙는 것, 3, 4, 5단계]
+// 불꽃 소총은 2 아랫총열 · 3 조준경 · 4 개머리판 · 5 넓은 불꽃 총구
+const GUN_ART = {
+  2: [
+    [[1, 8, 3, 3, 'wood'], [4, 6, 5, 4, 'red'], [4, 6, 5, 1, 'brick'], [5, 10, 2, 4, 'wood'], [9, 6, 5, 2, 'slate'], [9, 9, 5, 2, 'slate']],
+    [[8, 11, 4, 2, 'oak']], [[4, 3, 2, 3, 'gold'], [7, 3, 2, 3, 'gold']], [[1, 11, 2, 2, 'umber'], [0, 7, 1, 5, 'umber']], [[13, 4, 2, 9, 'amber'], [13, 6, 2, 1, 'ember'], [13, 9, 2, 1, 'ember']],
+  ],
+  3: [
+    [[2, 5, 6, 4, 'mint'], [2, 5, 6, 1, 'glass'], [3, 9, 2, 4, 'umber'], [6, 9, 4, 4, 'slate'], [7, 10, 2, 2, 'stone'], [8, 5, 6, 1, 'stone'], [8, 7, 6, 1, 'stone']],
+    [[8, 3, 6, 1, 'stone']], [[10, 3, 1, 5, 'slate'], [3, 3, 3, 2, 'slate']], [[0, 5, 2, 5, 'umber']], [[13, 2, 2, 7, 'gold'], [13, 4, 2, 1, 'umber'], [13, 6, 2, 1, 'umber'], [10, 12, 2, 2, 'gold']],
+  ],
+  4: [
+    [[3, 6, 7, 3, 'milk'], [3, 8, 7, 1, 'glass'], [4, 9, 2, 4, 'slate'], [10, 6, 2, 2, 'slate'], [12, 5, 2, 4, 'glass']],
+    [[7, 9, 1, 2, 'glass'], [9, 9, 1, 3, 'glass']], [[5, 2, 2, 4, 'glass'], [8, 3, 2, 3, 'milk']], [[1, 5, 2, 5, 'slate'], [0, 7, 1, 2, 'glass']], [[12, 3, 2, 8, 'milk'], [14, 4, 1, 2, 'glass'], [14, 8, 1, 2, 'glass'], [14, 6, 1, 2, '#3f9fc0']],
+  ],
+  5: [
+    [[0, 7, 3, 4, 'wood'], [3, 7, 5, 3, 'lime'], [3, 7, 5, 1, 'mint'], [4, 10, 2, 3, 'wood'], [8, 8, 7, 1, 'slate']],
+    [[9, 10, 1, 4, 'slate'], [11, 10, 1, 4, 'slate']], [[3, 4, 5, 2, 'slate'], [8, 4, 1, 2, 'glass'], [5, 6, 1, 1, 'slate']], [[0, 5, 3, 2, 'umber'], [6, 10, 2, 2, 'stone']], [[13, 6, 2, 5, 'gold'], [2, 3, 1, 4, 'gold'], [9, 3, 1, 4, 'gold']],
+  ],
+  6: [
+    [[2, 6, 6, 4, '#8f6cc9'], [2, 6, 6, 1, '#b99ae6'], [3, 10, 2, 4, 'slate'], [8, 7, 3, 2, 'slate'], [11, 4, 2, 3, 'gold'], [11, 9, 2, 3, 'gold']],
+    [[5, 11, 3, 2, 'gold']], [[4, 3, 1, 3, 'gold'], [6, 3, 1, 3, 'gold'], [4, 3, 3, 1, 'milk']], [[0, 6, 2, 4, 'slate']], [[13, 2, 2, 3, 'gold'], [13, 11, 2, 3, 'gold'], [12, 7, 3, 1, 'milk'], [11, 8, 2, 1, 'milk']],
+  ],
+  7: [
+    [[1, 5, 11, 5, 'slate'], [1, 5, 11, 1, 'stone'], [4, 10, 2, 4, 'wood'], [8, 10, 2, 3, 'wood'], [12, 4, 2, 7, 'ink'], [13, 6, 2, 3, 'red']],
+    [[3, 5, 1, 5, 'amber'], [10, 5, 1, 5, 'amber']], [[6, 2, 4, 3, 'ink'], [9, 3, 1, 1, 'glass']], [[0, 3, 2, 9, 'umber']], [[11, 3, 3, 1, 'gold'], [11, 11, 3, 1, 'gold'], [14, 7, 1, 1, 'milk'], [5, 7, 4, 1, 'red']],
+  ],
+  8: [
+    [[3, 6, 7, 3, 'milk'], [3, 8, 7, 1, 'pink'], [4, 9, 2, 4, 'slate'], [10, 7, 3, 1, 'gold'], [12, 5, 1, 5, 'gold'], [11, 6, 3, 3, 'gold']],
+    [[6, 10, 4, 1, 'gold']], [[5, 2, 1, 3, 'gold'], [4, 3, 3, 1, 'gold']], [[1, 4, 2, 3, 'milk'], [0, 3, 1, 3, 'milk'], [1, 8, 2, 3, 'milk'], [0, 9, 1, 3, 'milk']], [[12, 3, 1, 9, 'gold'], [10, 7, 5, 1, 'gold'], [11, 6, 3, 3, 'milk'], [12, 7, 1, 1, 'pink'], [9, 3, 1, 1, 'glass'], [8, 12, 1, 1, 'glass']],
+  ],
+};
+function gunArt(id, level, golden) {
+  const star = golden ? [[14, 0, 1, 3, 'milk'], [13, 1, 3, 1, 'milk']] : []; // 반짝 별: 황금 총알은 색만으로 알리지 않는다
+  if (GUN_ART[id]) return [...GUN_ART[id].slice(0, level).flat(), ...star];
   const body = golden ? 'gold' : 'amber', trim = golden ? 'milk' : 'gold';
   return [
     [4, 9, 3, 5, 'wood'], [7, 9, 3, 2, 'slate'],
@@ -144,7 +177,20 @@ function gunArt(level, golden) {
     ...(level >= 2 ? [[9, 9, 4, 1, 'stone']] : []),
     ...(level >= 3 ? [[5, 2, 4, 2, 'slate'], [8, 2, 1, 2, 'glass']] : []),
     ...(level >= 5 ? [[13, 4, 2, 6, golden ? 'milk' : 'ember'], [13, 6, 2, 2, 'gold']] : [[13, 5, 2, 4, golden ? 'milk' : 'red']]),
-    ...(golden ? [[12, 1, 1, 3, 'milk'], [11, 2, 3, 1, 'milk']] : []), // 반짝 별: 황금 총알은 색만으로 알리지 않는다
+    ...star,
+  ];
+}
+// 칭호 문장: 새싹에서 시작해 방패, 왕관, 날개, 별이 차례로 붙는다
+const RANK_TONE = [['lime', 'mint'], ['oak', 'wood'], ['lime', 'mint'], ['stone', 'shade'], ['ember', 'red'], ['glass', 'slate'], ['mint', 'slate'], ['#b99ae6', '#8f6cc9'], ['pink', 'red'], ['gold', 'amber'], ['milk', 'gold']];
+function rankArt(rank) {
+  if (!rank) return [[7, 7, 2, 7, 'mint'], [3, 4, 4, 3, 'lime'], [9, 2, 4, 4, 'lime'], [6, 6, 1, 2, 'lime'], [9, 6, 1, 1, 'lime'], [4, 13, 8, 2, 'wood']];
+  const [light, dark] = RANK_TONE[rank];
+  return [
+    ...(rank >= 7 ? [[1, 5, 2, 4, 'milk'], [0, 4, 1, 3, 'milk'], [13, 5, 2, 4, 'milk'], [15, 4, 1, 3, 'milk']] : []),
+    [3, 4, 10, 6, dark], [4, 10, 8, 2, dark], [6, 12, 4, 2, dark], [4, 5, 8, 4, light], [5, 9, 6, 2, light], [7, 11, 2, 2, light],
+    ...(rank >= 5 ? [[4, 1, 8, 3, 'gold'], [4, 0, 2, 1, 'gold'], [7, 0, 2, 1, 'gold'], [10, 0, 2, 1, 'gold'], [7, 2, 2, 1, 'red']] : [[4, 3, 8, 1, 'stone']]),
+    ...(rank >= 9 ? [[7, 5, 2, 6, 'milk'], [5, 7, 6, 2, 'milk']] : rank >= 3 ? [[7, 5, 2, 5, 'milk']] : [[7, 6, 2, 2, 'milk']]),
+    ...(rank >= 10 ? [[6, 6, 4, 4, 'gold'], [7, 7, 2, 2, 'ember']] : []),
   ];
 }
 const ART = {
@@ -155,7 +201,23 @@ const ART = {
   ],
   block: () => cube('#e2aa72', '#c98a52', [[2, 7, 12, 1, 'wood'], [2, 10, 12, 1, 'wood'], [6, 5, 1, 2, 'wood'], [10, 8, 1, 2, 'wood'], [5, 11, 1, 3, 'wood']]),
   decor: ({ type }) => DECOR_ART[type] || cube(C.ivory, C.stone, [[2, 5, 6, 5, C.pink], [8, 5, 6, 5, C.gold], [2, 10, 6, 4, C.glass], [8, 10, 6, 4, C.lime]]),
-  gun: ({ level, golden }) => gunArt(level, golden),
+  gun: ({ gun, level, golden }) => gunArt(gun, level, golden),
+  rank: ({ level }) => rankArt(level),
+  // 구르기: 네모난 몸을 감싸고 도는 화살표
+  roll: () => [
+    [4, 1, 7, 2, 'milk'], [2, 3, 3, 2, 'milk'], [1, 5, 2, 6, 'milk'], [2, 11, 3, 2, 'milk'], [4, 13, 6, 2, 'milk'],
+    [10, 3, 3, 3, 'milk'], [8, 6, 7, 2, 'milk'], [9, 8, 5, 1, 'milk'], [10, 9, 3, 1, 'milk'], [11, 10, 1, 1, 'milk'], [4, 7, 4, 4, 'gold'],
+  ],
+  // 대시: 바람 줄을 끄는 화살촉 두 개
+  dash: () => [
+    [0, 4, 3, 1, 'milk'], [0, 8, 5, 1, 'milk'], [0, 12, 3, 1, 'milk'],
+    ...[[4, 'glass'], [9, 'milk']].flatMap(([x, c]) => [0, 1, 2, 3, 2, 1, 0].map((o, i) => [x + o, 1 + i * 2, 3, 2, c])),
+  ],
+  // 쿵쿵 대왕: 빛나는 왕관 블록을 쓴 네모 머리
+  boss: () => [
+    [5, 1, 6, 3, 'gold'], [7, 0, 2, 1, 'milk'], [2, 4, 12, 10, 'shade'], [2, 4, 12, 2, 'stone'], [4, 7, 3, 2, 'milk'], [9, 7, 3, 2, 'milk'],
+    [5, 7, 2, 2, 'red'], [9, 7, 2, 2, 'red'], [4, 11, 8, 2, 'umber'], [5, 11, 1, 1, 'milk'], [10, 11, 1, 1, 'milk'],
+  ],
   bomb: () => [
     [4, 6, 8, 8, 'slate'], [3, 7, 10, 6, 'slate'], [5, 7, 3, 1, 'glass'], [4, 8, 2, 2, 'glass'], [10, 11, 2, 2, 'ink'], [6, 13, 5, 1, 'ink'],
     [7, 4, 3, 2, 'stone'], [9, 2, 1, 2, 'oak'], [10, 1, 1, 2, 'oak'], [11, 1, 3, 3, 'ember'], [12, 2, 1, 1, 'milk'],
@@ -166,17 +228,21 @@ const ART = {
   ],
 };
 const iconCache = new Map();
-// state: { level: 총 단계, golden: 황금 총알, type: 장식 블록 종류 }
-export function slotIcon(id, { level = 1, golden = false, type = null } = {}) {
-  const key = [id, id === 'gun' && level, id === 'gun' && golden, id === 'decor' && type].join();
-  if (!iconCache.has(key)) iconCache.set(key, pixelSvg(ART[id]({ level, golden, type })));
+// state: { gun: 총 번호 1~8, level: 총 단계(칭호 문장은 0~10), golden: 황금 총알, type: 장식 블록 종류 }
+export function slotIcon(id, { gun = 1, level = 1, golden = false, type = null } = {}) {
+  const isGun = id === 'gun', key = [id, isGun && gun, (isGun || id === 'rank') && level, isGun && golden, id === 'decor' && type].join();
+  if (!iconCache.has(key)) iconCache.set(key, pixelSvg(ART[id]({ gun, level, golden, type })));
   return iconCache.get(key);
 }
+// 화면 파일에서 data-icon="이름"을 단 자리에 그림을 채운다 (구르기·대시 버튼, 도움말)
+export function paintIcons() { document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = slotIcon(el.dataset.icon); }); }
+// 총 단계를 보여 주는 네모 다섯 칸
+export const pips = (level) => `<span class="pips">${[1, 2, 3, 4, 5].map((n) => `<i${n <= level ? ' class="on"' : ''}></i>`).join('')}</span>`;
 const LOW_AMMO = 5;
 // 도구 칸 하나의 내용. 그림·개수·단계·상태가 그대로면 아무것도 건드리지 않는다 (탄약이 찰 때마다 부른다)
-export function paintSlot(el, i, { id, name, count = null, selected = false, level = 0, golden = false, type = null }) {
+export function paintSlot(el, i, { id, name, count = null, selected = false, gun = 1, level = 0, golden = false, type = null }) {
   const low = id === 'gun' && count > 0 && count <= LOW_AMMO;
-  const sig = [id, count, selected, level, golden, type].join();
+  const sig = [id, name, count, selected, gun, level, golden, type].join();
   if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
   el.classList.toggle('sel', selected);
@@ -188,8 +254,8 @@ export function paintSlot(el, i, { id, name, count = null, selected = false, lev
     name + (level ? ` ${level}단계,` : '') + (count === null ? '' : ` ${count}개`),
     golden && '황금 총알', low && '거의 다 썼어요',
   ].filter(Boolean).join(', '));
-  el.innerHTML = `<span class="ic">${slotIcon(id, { level, golden, type })}</span><span class="key only-key">${i + 1}</span>`
-    + (level ? `<span class="pips">${[1, 2, 3, 4, 5].map((n) => `<i${n <= level ? ' class="on"' : ''}></i>`).join('')}</span>` : '')
+  el.innerHTML = `<span class="ic">${slotIcon(id, { gun, level, golden, type })}</span><span class="key only-key">${i + 1}</span>`
+    + (level ? pips(level) : '')
     + `<span class="cnt">${count === null ? '' : count > 999 ? '999+' : count}</span>`;
 }
 
@@ -320,7 +386,7 @@ export function createHints({ box, text, skip, onDone, nudge }) {
     nudge(h ? h.key : null);
   }
   function finish() { list = []; at = -1; render(); onDone(); }
-  skip.addEventListener('click', finish);
+  skip.addEventListener('click', () => { if (at >= 0) finish(); }); // 같은 상자를 쓰는 기술 안내와 섞이지 않게
   return {
     start(items) { list = items; at = 0; render(); },
     // 순서보다 먼저 해 버린 것도 한 것으로 친다
@@ -332,6 +398,38 @@ export function createHints({ box, text, skip, onDone, nudge }) {
       if (at >= list.length) finish(); else render();
     },
     active: () => at >= 0,
-    refresh: render,
+    refresh() { if (at >= 0) render(); },
+  };
+}
+
+// ---------- 기술 안내: 알맞은 때에 하나씩, 한 번만 ----------
+// list = [{ key, when(), text(), urgent() }]. 해 보거나, 닫거나, show(ms)가 지나면 다시 나오지 않는다.
+// 안내 사이에는 gap(ms)만큼 쉰다. urgent()면 쉬는 중이라도 바로 나온다 (달려드는 좀비를 피하는 법)
+export function createTips({ box, text, skip, list, seen = [], save, gap = 20000, show = 10000 }) {
+  const done = new Set(seen);
+  let now = null, left = 0, rest = gap;
+  const render = () => { if (now) text.textContent = now.text(); };
+  function did(key) {
+    if (done.has(key) || !list.some((t) => t.key === key)) return;
+    done.add(key);
+    save([...done]);
+    if (!now || now.key !== key) return;
+    now = null; rest = gap;
+    box.classList.toggle('hidden', true);
+  }
+  skip.addEventListener('click', () => { if (now) did(now.key); });
+  return {
+    did, refresh: render,
+    // 창이 열려 있지 않을 때만 부른다. free = 새 안내를 띄워도 되는 때
+    tick(ms, free) {
+      if (now) { if ((left -= ms) <= 0) did(now.key); return; }
+      rest -= ms;
+      if (!free) return;
+      now = list.find((t) => !done.has(t.key) && (rest <= 0 || (t.urgent && t.urgent())) && t.when()) || null;
+      if (!now) return;
+      left = show;
+      render();
+      box.classList.toggle('hidden', false);
+    },
   };
 }

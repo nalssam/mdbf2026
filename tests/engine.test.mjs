@@ -5,6 +5,7 @@ import {
   rayCapsule, planQuizSpots, PLAN_COUNT, courseLayout, steerZombie, patrolCorner, pickZombieKind, zombieTrio,
   ZOMBIE_MOVES, CHARGE, GUARD, MAX_KINDS, createQuality, QUALITY,
 } from '../public/js/game/engine.js';
+import { COMBO, FEST, LOCK, SQUASH_SEC, STOP, ASSIST_TOP, critAt, createCombo, createTrigger, hitDamage, knockOf, pickLock, squashAt, stopFor, tumbleAt } from '../public/js/game/feel.js';
 
 // ---------- 총알 판정 ----------
 const cap = (o, d, x = 0, z = 5) => rayCapsule(...o, ...d, x, z, 0.5, 1.35, 0.5);
@@ -212,4 +213,77 @@ test('자동 화질: 가벼워지면 올리되, 올릴 때마다 두 배로 기�
   // 처음 잠깐 느렸던 좋은 기기는 원래 화질로 돌아온다
   const g = warmed(1.5); play(g, 45, 25); play(g, 16.7, 180);
   assert.deepEqual(g.now(), { ratio: 1.5, short: false });
+});
+
+// ---------- 타격감 ----------
+const foe = (id, deg, dist, more = {}) => ({ id, angle: deg * Math.PI / 180, side: Math.sin(deg * Math.PI / 180) * dist, dist, far: LOCK.range, ...more });
+
+test('겨눔 붙이기: 가운데에 가까운 적을 고르고, 조금 벗어나도 놓지 않는다', () => {
+  const list = [foe('a', 9, 12), foe('b', 3, 12)];
+  assert.equal(pickLock(list, null), 'b');
+  assert.equal(pickLock(list, 'a'), 'a'); // 이미 붙잡은 적은 더 가까운 적이 있어도 그대로
+  assert.equal(pickLock([foe('a', 15, 12), foe('b', 3, 12)], 'a'), 'a'); // 12도를 넘어도 16도까지는 버틴다
+  assert.equal(pickLock([foe('a', 17, 12), foe('b', 3, 12)], 'a'), 'b');
+  assert.equal(pickLock([foe('a', 15, 12)], null), null); // 새로 붙잡을 때는 12도 안이어야 한다
+});
+
+test('겨눔 붙이기: 벽 뒤, 너무 먼 적, 등 뒤의 적은 붙잡지 않는다', () => {
+  assert.equal(pickLock([foe('a', 2, 10), foe('b', 8, 10)], null, (id) => id !== 'a'), 'b');
+  assert.equal(pickLock([foe('a', 2, 10)], 'a', () => false), null); // 붙잡은 적도 벽 뒤로 숨으면 놓는다
+  assert.equal(pickLock([foe('a', 0, LOCK.range + 1)], null), null);
+  assert.equal(pickLock([foe('a', 0, 40, { far: LOCK.boss })], null), 'a'); // 거대 보스는 멀리서도
+  assert.equal(pickLock([foe('a', 180, 2)], null), null);
+});
+
+test('급소는 몸의 위쪽 셋째 칸이고, 겨눔 도움은 급소에 닿지 않는다', () => {
+  for (const scale of [0.95, 1.3, 1.9]) {
+    assert.equal(critAt(5 + ASSIST_TOP * scale, 5, scale), false);
+    assert.equal(critAt(5 + 1.5 * scale, 5, scale), true);
+  }
+});
+
+test('피해는 레벨·황금·축제·급소·얼음·반격 배수를 모두 곱한 정수다', () => {
+  assert.equal(hitDamage(12), 12);
+  assert.equal(hitDamage(12, { power: 2.5 }), 30);
+  assert.equal(hitDamage(12, { golden: true, party: true, crit: 1.5, boost: 2 }), Math.round(12 * 2 * FEST.power * 1.5 * 2));
+  assert.equal(hitDamage(0.1), 1);
+});
+
+test('콤보는 2.5초 안에 이어 맞혀야 쌓이고 10·25·50번째에 한마디가 나온다', () => {
+  const c = createCombo(), words = [];
+  for (let i = 1; i <= 50; i++) { const w = c.hit(); if (w) words.push(i); c.update(COMBO.sec - 0.1); }
+  assert.deepEqual(words, [10, 25, 50]);
+  c.update(0.2);
+  assert.equal(c.n, 0);
+  assert.equal(c.pitch, 1);
+});
+
+test('이어 쏘기: 느린 기기에서도 1초에 나가는 수가 같다', () => {
+  const count = (fps) => { const t = createTrigger(); let n = 0; for (let i = 0; i < fps * 10; i++) { t.tick(1 / fps); for (let k = 0; k < 2 && t.ready(0.11); k++) { t.fire(0.11); n++; } } return n; };
+  assert.ok(Math.abs(count(60) - 91) <= 2, String(count(60)));
+  assert.ok(Math.abs(count(20) - count(60)) <= 2);
+  const rested = createTrigger(); rested.tick(5); rested.fire(0.11); assert.equal(rested.ready(0.11), false); // 오래 쉬었어도 한 번에 한 발
+  const t = createTrigger(); t.fire(); assert.equal(t.ready(0.3), false); t.tick(0.3); assert.equal(t.ready(0.3), true);
+});
+
+test('멈칫은 45~90ms이고, 산탄은 반 넘게 맞아야 걸린다', () => {
+  assert.equal(stopFor({}), 0);
+  assert.equal(stopFor({ stop: 10 }), STOP.min);
+  assert.equal(stopFor({ stop: 500 }), STOP.max);
+  assert.equal(stopFor({ stop: 70, share: 0.2 }), 0);
+  assert.ok(stopFor({ kill: true }) >= STOP.min);
+});
+
+test('큰 좀비는 덜 밀리고, 아무리 세게 맞아도 네 칸까지다', () => {
+  assert.ok(knockOf(2, 1.9) < knockOf(2, 1));
+  assert.equal(knockOf(99, 1), 4);
+});
+
+test('납작 눌림과 구르기는 제자리로 돌아온다', () => {
+  assert.ok(squashAt(0) < 0.75);
+  assert.equal(squashAt(SQUASH_SEC), 1);
+  assert.equal(tumbleAt(0).turn, 0);
+  assert.ok(Math.abs(tumbleAt(1).turn - Math.PI * 2) < 1e-9 && tumbleAt(1).tuck === 0);
+  let last = -1;
+  for (let p = 0; p <= 1; p += 0.05) { const { turn } = tumbleAt(p); assert.ok(turn > last); last = turn; } // 거꾸로 돌지 않는다
 });

@@ -27,16 +27,25 @@
     #hud-top { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: start; }
     #hud-status {
       justify-self: start; min-width: 0; max-width: 100%; min-height: 48px;
-      display: grid; grid-template-columns: auto auto; gap: 3px 10px; align-items: center;
-      padding: 5px 10px; color: #fff; background: var(--hud-bg); border: 3px solid var(--ink);
+      display: grid; grid-template-columns: auto auto; gap: 2px 10px; align-items: center;
+      padding: 4px 10px 5px; color: #fff; background: var(--hud-bg); border: 3px solid var(--ink);
       font-size: 14px; font-weight: 700; line-height: 1.2; white-space: nowrap;
       font-variant-numeric: tabular-nums;
     }
     #hud-status .lv { color: var(--gold); }
+    #me-rank { font-size: 13px; }
+    #hud-status .pt { text-align: right; }
     #hud-status .bt { font-size: 12px; opacity: 0.92; }
-    #hp-bar { position: relative; width: 112px; height: 18px; border: 2px solid var(--ink); background: #4a1513; overflow: hidden; }
+    #hp-bar { position: relative; width: 124px; height: 18px; border: 2px solid var(--ink); background: #4a1513; overflow: hidden; }
     #hp-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: #b93434; transition: width 0.18s; }
     #hp-text { position: relative; display: block; line-height: 14px; text-align: center; font-size: 12px; color: #fff; }
+    /* 기운: 체력 바로 아래. 지치면 빗금이 생기고 글이 '지쳤어요'로 바뀐다 (색만으로 알리지 않는다) */
+    #st-bar { position: relative; width: 124px; height: 15px; margin-top: -4px; border: 2px solid var(--ink); background: #26343b; overflow: hidden; }
+    #st-fill { position: absolute; inset: 0; transform-origin: 0 0; background: #2f8f86; }
+    #st-text { position: relative; display: block; line-height: 11px; text-align: center; font-size: 11px; color: #fff; }
+    #st-bar.fly #st-fill { background: #2f7fb5; }
+    #st-bar.tired { background: #4a3413; }
+    #st-bar.tired #st-fill { background: repeating-linear-gradient(135deg, #a8641a 0 6px, #7d4812 6px 12px); }
     #hud-actions { justify-self: end; display: flex; gap: 6px; pointer-events: auto; }
     .hud-btn {
       min-width: 48px; height: 48px; padding: 0 10px;
@@ -54,7 +63,7 @@
       justify-self: center; pointer-events: auto; cursor: pointer; touch-action: manipulation;
       display: flex; align-items: center; gap: 10px; min-height: 48px; max-width: 100%;
       padding: 4px 14px 4px 10px; text-align: left; color: var(--ink);
-      background: #fdf6e3; border: 3px solid var(--ink); box-shadow: 0 3px 0 rgba(0,0,0,.35);
+      background: #fdf6e3; border: 3px solid var(--ink); box-shadow: 0 0 0 3px var(--gold), 0 6px 0 rgba(0,0,0,.35); /* 배움이 먼저: 위쪽에서 가장 또렷하다 */
     }
     #obj-arrow {
       flex: none; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center;
@@ -62,11 +71,25 @@
     }
     #obj-arrow svg { width: 22px; height: 22px; display: block; }
     #obj-text { min-width: 0; line-height: 1.25; }
-    #obj-main { display: block; font-size: 16px; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    #obj-main { display: block; font-size: 17px; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
     #obj-sub { display: block; font-size: 13px; font-weight: 600; color: #5b564c; white-space: nowrap; }
 
     /* 알림 기둥: 연결 상태 · 타이머 · 안내 · 토스트가 차례로 쌓인다 */
     #hud-stack { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    /* 쿵쿵 대왕의 체력 · 새 칭호 (combat-hud.js). 알림과 한 기둥에 두어 서로 덮지 않는다 */
+    #boss-bar { display: flex; align-items: center; gap: 8px; width: min(100%, 400px); padding: 3px 10px 4px 6px; color: #fff; background: var(--hud-bg); border: 2px solid var(--ink); }
+    #boss-bar > svg { flex: none; width: 30px; height: 30px; }
+    #boss-bar .row { justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 800; line-height: 1.25; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .hp-line { position: relative; height: 12px; border: 2px solid var(--ink); background: #33110f; overflow: hidden; }
+    .hp-line i { position: absolute; inset: 0; transform-origin: 0 0; background: #c64937; }
+    .hp-line i:first-child { background: #ffefcf; transition: transform 0.5s 0.15s; } /* 방금 깎인 만큼이 잠깐 남는다 */
+    .hp-line i:only-child { background: #c64937; transition: none; }
+    #boss-bar.dizzy { border-color: var(--gold); }
+    #boss-bar.dizzy .hp-line i:last-child { background: repeating-linear-gradient(135deg, #c64937 0 8px, #ea6a2a 8px 16px); }
+    #rank-banner { display: flex; align-items: center; gap: 12px; padding: 6px 18px 6px 10px; color: #fff; background: #20344c; border: 3px solid var(--ink); box-shadow: inset 0 0 0 2px var(--gold); }
+    #rank-banner svg { flex: none; width: 52px; height: 52px; overflow: visible; }
+    #rank-banner b { display: block; font-size: 22px; font-weight: 900; line-height: 1.2; color: var(--gold); }
+    #rank-banner span { font-size: 14px; font-weight: 700; line-height: 1.3; word-break: keep-all; }
     .chip {
       max-width: min(92vw, 460px); padding: 5px 12px; font-size: calc(14px * var(--fs)); font-weight: 700; line-height: 1.35;
       color: #fff; background: var(--hud-bg); border: 2px solid var(--ink); text-align: center; word-break: keep-all;
@@ -77,7 +100,8 @@
     #hud-timers .chip { font-variant-numeric: tabular-nums; }
     #hint { display: flex; align-items: center; gap: 8px; padding: 0 0 0 14px; background: #fdf6e3; color: var(--ink); pointer-events: auto; }
     #hint-text { padding: 8px 0; text-align: left; }
-    .x-btn { flex: none; width: 44px; height: 44px; border: 0; background: transparent; color: inherit; font-size: 18px; font-weight: 800; cursor: pointer; }
+    .btn.small { min-width: 48px; min-height: 48px; } /* 손가락으로 누르는 곳은 모두 48px 이상 */
+    .x-btn { flex: none; width: 48px; height: 48px; border: 0; background: transparent; color: inherit; font-size: 18px; font-weight: 800; cursor: pointer; }
     #notice {
       max-width: min(94vw, 480px); padding: 8px 8px 10px 14px; pointer-events: auto; touch-action: manipulation;
       color: var(--ink); background: #fdf6e3; border: 3px solid var(--ink); box-shadow: 0 4px 0 rgba(0,0,0,.35);
@@ -108,11 +132,27 @@
       background: #d7d7d7;
     }
     .game-btn:active { transform: scale(0.94); }
-    #btn-jump { right: calc(18px + var(--sr)); bottom: calc(22px + var(--sb)); background: var(--grass); }
-    #btn-act { right: calc(106px + var(--sr)); bottom: calc(40px + var(--sb)); width: 68px; height: 68px; background: var(--gold); }
+    /* 오른손 버튼 묶음: --x·--y는 화면 모서리에서 떨어진 거리. 왼손잡이는 같은 값을 왼쪽에서 잰다 */
+    .pad { right: calc(var(--x) + var(--sr)); bottom: calc(var(--y) + var(--sb)); }
+    html.bq-left .pad { right: auto; left: calc(var(--x) + var(--sl)); }
+    #btn-jump { --x: 18px; --y: 22px; background: var(--grass); }
+    #btn-act { --x: 106px; --y: 40px; width: 68px; height: 68px; background: var(--gold); }
     /* 제트 연료는 점프 버튼 바로 위에 (점프를 꾹 눌러 쓰므로) */
-    #fuel-bar { right: calc(18px + var(--sr)); bottom: calc(106px + var(--sb)); width: 76px; height: 14px; border: 3px solid var(--ink); background: rgba(0,0,0,0.5); pointer-events: none; }
+    #fuel-bar { --x: 18px; --y: 106px; width: 76px; height: 14px; border: 3px solid var(--ink); background: rgba(0,0,0,0.5); pointer-events: none; }
     #fuel-fill { height: 100%; width: 0%; background: #ff8c1a; }
+    #btn-dash { --x: 24px; --y: 128px; }
+    #btn-roll { --x: 98px; --y: 120px; }
+    .move-btn { width: 60px; height: 60px; overflow: hidden; background: #4f86a8; }
+    .move-btn .ic { position: relative; width: 34px; height: 34px; }
+    /* 기운이 모자란 만큼 위에서부터 그늘이 내려온다 */
+    .move-btn .wait { position: absolute; inset: 0; background: rgba(20, 24, 28, 0.62); transform: scaleY(0); transform-origin: 0 0; }
+    .move-btn.off { background: #77716a; }
+    .move-btn.off .ic { opacity: 0.6; }
+    .move-btn.off .wait { background: rgba(20, 24, 28, 0.35); }
+    .move-btn.off::after { content: ''; position: absolute; left: 6px; right: 6px; top: 50%; height: 5px; margin-top: -2px; background: #fffaf0; border: 1px solid var(--ink); transform: rotate(-45deg); }
+    .move-btn.busy { background: #ffe9a0; }
+    .move-btn .key { position: absolute; left: 0; right: 0; bottom: 7px; text-align: center; font-size: 11px; font-weight: 900; line-height: 1; color: #fff; text-shadow: 0 1px 0 #1d1a16, 1px 0 0 #1d1a16, -1px 0 0 #1d1a16, 0 -1px 0 #1d1a16; }
+    html.in-key .move-btn .ic { margin-top: -12px; width: 30px; height: 30px; }
 
     #hotbar { left: 50%; bottom: calc(10px + var(--sb)); transform: translateX(-50%); display: flex; gap: 5px; }
     .slot {
@@ -121,7 +161,7 @@
       box-shadow: inset 3px 3px 0 rgba(255,255,255,.16), inset -3px -3px 0 rgba(0,0,0,.26);
     }
     .slot .ic { width: 32px; height: 32px; margin-top: -8px; }
-    .ic svg { display: block; width: 100%; height: 100%; }
+    .ic svg { display: block; width: 100%; height: 100%; overflow: visible; }
     .slot .cnt {
       position: absolute; right: 3px; bottom: 1px; font-size: 15px; font-weight: 900; line-height: 1.1; color: #fff; font-variant-numeric: tabular-nums;
       text-shadow: -1px -1px 0 #1d1a16, 1px -1px 0 #1d1a16, -1px 1px 0 #1d1a16, 1px 1px 0 #1d1a16, 0 2px 0 #1d1a16, 2px 0 0 #1d1a16;
@@ -187,40 +227,83 @@
     .cb-pick .ic { width: 20px; height: 20px; }
     .cb-pick .ic:empty { display: none; }
 
+    /* 겨눔 괄호: 표적에 철컥 붙고, 이름과 체력을 달고 따라다닌다 */
+    #lock { position: absolute; left: 0; top: 0; visibility: hidden; }
+    #lock.on { visibility: visible; }
+    #lock i { position: absolute; left: 0; top: 0; }
+    #lock i svg { position: absolute; left: -14px; top: -14px; width: 28px; height: 28px; }
+    #lock i:nth-child(2) svg { transform: rotate(90deg); }
+    #lock i:nth-child(3) svg { transform: rotate(180deg); }
+    #lock i:nth-child(4) svg { transform: rotate(270deg); }
+    #combat-hud.locked #crosshair .lock { display: none; }
+    #lock-tag { position: absolute; left: -60px; top: 0; width: 120px; padding: 1px 5px 4px; color: #fff; background: var(--hud-bg); border: 2px solid var(--ink); font-size: 13px; font-weight: 800; line-height: 1.3; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #lock-tag .hp-line { height: 9px; }
+    .cb-mark.crit svg path:nth-child(n+2) { fill: var(--gold); }
+    .cb-num.crit .top { fill: #ffcf59; }
+    .cb-num.crit .bottom { fill: #f6ac3e; }
+    .cb-word > div { left: -160px; top: -24px; width: 320px; text-align: center; font-size: 32px; font-weight: 900; line-height: 48px; color: #ffcf59; white-space: nowrap; paint-order: stroke fill; -webkit-text-stroke: 7px #1d1a16; }
+    .cb-combo > div { left: -60px; top: 0; width: 120px; color: #fff; text-align: center; }
+    .cb-combo svg { width: 120px; height: 40px; }
+    .cb-combo svg .line { fill: #1d1a16; }
+    .cb-combo svg .top { fill: #fffaf0; }
+    .cb-combo svg .bottom { fill: #ffcf59; }
+    .cb-combo b { display: block; margin-top: -4px; font-size: 15px; font-weight: 900; line-height: 18px; paint-order: stroke fill; -webkit-text-stroke: 5px #1d1a16; }
+    .cb-combo u { display: block; width: 64px; height: 7px; margin: 2px auto 0; border: 2px solid var(--ink); background: #ffcf59; transform-origin: 0 0; }
+    #boss-arrow { position: absolute; left: 0; top: 0; visibility: hidden; }
+    #boss-arrow.on { visibility: visible; }
+    #boss-arrow > svg { position: absolute; left: -17px; top: -17px; width: 34px; height: 34px; }
+    #boss-arrow i { position: absolute; left: 0; top: 0; }
+    #boss-arrow i svg { position: absolute; left: -22px; top: -48px; width: 44px; height: 28px; }
+
     #quiz-prompt { left: 50%; bottom: calc(78px + var(--sb)); transform: translateX(-50%); display: none; width: max-content; }
     #quiz-prompt .btn { font-size: 18px; padding: 10px 18px; min-height: 52px; }
 
     /* 세로로 든 휴대폰: 목표 칩을 둘째 줄로, 도구 칸을 화면 폭에 맞추고 조작 버튼을 그 위로 */
-    @media (max-width: 660px) {
+    @media (max-width: 700px) and (min-height: 481px), (max-width: 640px) {
       #hud-top { grid-template-columns: minmax(0, 1fr) auto; }
       #hud-actions { grid-column: 2; grid-row: 1; }
       #objective { grid-column: 1 / -1; grid-row: 2; }
       #hotbar { left: calc(8px + var(--sl)); right: calc(8px + var(--sr)); transform: none; bottom: calc(8px + var(--sb)); }
       .slot { flex: 1; width: auto; min-width: 0; height: 52px; }
       #joy { bottom: calc(76px + var(--sb)); left: calc(12px + var(--sl)); }
-      #btn-jump { bottom: calc(80px + var(--sb)); right: calc(12px + var(--sr)); }
-      #btn-act { bottom: calc(84px + var(--sb)); right: calc(98px + var(--sr)); }
-      #fuel-bar { bottom: calc(164px + var(--sb)); right: calc(12px + var(--sr)); }
-      #quiz-prompt { bottom: calc(216px + var(--sb)); }
+      #btn-jump { --x: 12px; --y: 80px; }
+      #btn-act { --x: 98px; --y: 84px; }
+      #fuel-bar { --x: 12px; --y: 164px; }
+      #btn-dash { --x: 18px; --y: 186px; }
+      #btn-roll { --x: 92px; --y: 164px; }
+      #quiz-prompt { bottom: calc(256px + var(--sb)); }
+    }
+    @media (max-width: 380px) {
+      #hud-status { padding: 4px 6px 5px; gap: 2px 6px; }
+      #hp-bar, #st-bar { width: 108px; }
+      #me-rank { font-size: 12px; }
     }
     /* 가로로 든 휴대폰: 위아래가 좁다 */
-    @media (max-height: 480px) {
+    @media (max-height: 480px) and (min-width: 641px) {
       #joy { width: 112px; height: 112px; bottom: calc(12px + var(--sb)); }
-      #btn-jump { bottom: calc(12px + var(--sb)); }
-      #btn-act { bottom: calc(24px + var(--sb)); }
-      #fuel-bar { bottom: calc(94px + var(--sb)); }
-      .slot { width: 46px; height: 46px; font-size: 17px; }
-      .slot .ic { width: 26px; height: 26px; }
+      #btn-jump { --y: 12px; }
+      #btn-act { --y: 24px; }
+      #fuel-bar { --y: 94px; }
+      #btn-dash { --x: 26px; --y: 114px; }
+      #btn-roll { --x: 104px; --y: 102px; }
+      .move-btn { width: 56px; height: 56px; }
+      #hotbar { gap: 3px; }
+      .slot { width: 48px; height: 48px; font-size: 17px; }
+      .slot .ic { width: 27px; height: 27px; }
       .pips i { height: 6px; }
       html.in-key .slot .key { display: none; } /* 칸이 작아 단계 표시와 겹친다 */
       .slot .cnt { font-size: 13px; }
       #quiz-prompt { bottom: calc(64px + var(--sb)); }
+      #boss-bar { width: min(100%, 340px); }
+      /* 한 줄로 납작하게: 가운데 표적을 가리지 않는다 */
+      #rank-banner { padding: 3px 14px 3px 8px; gap: 8px; }
+      #rank-banner div { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
+      #rank-banner svg { width: 30px; height: 30px; }
+      #rank-banner b { font-size: 17px; }
+      #rank-banner span { font-size: 13px; }
     }
-    /* 왼손잡이: 조이스틱과 버튼의 좌우를 바꾼다 */
+    /* 왼손잡이: 조이스틱도 좌우를 바꾼다 */
     html.bq-left #joy { left: auto; right: calc(18px + var(--sr)); }
-    html.bq-left #btn-jump { right: auto; left: calc(18px + var(--sl)); }
-    html.bq-left #btn-act { right: auto; left: calc(106px + var(--sl)); }
-    html.bq-left #fuel-bar { right: auto; left: calc(18px + var(--sl)); }
 
     /* ---------- 로딩 ---------- */
     #loading-overlay { position: fixed; inset: 0; z-index: 100; background: #3f6fb5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; }
@@ -253,6 +336,8 @@
     .set-row .sw { flex: none; min-width: 58px; padding: 5px 8px; border: 3px solid var(--ink); background: #fff; text-align: center; font-weight: 800; }
     .set-row[aria-checked="true"] .sw { background: #3f7d1f; color: #fff; }
     .set-row:focus-visible, #emote-picker .em:focus-visible, .bag-item:focus-visible, .x-btn:focus-visible { outline: 4px solid #1f5fd0; outline-offset: 2px; }
+    #preview-level { max-width: 62%; min-height: 48px; padding: 0 8px; border: 3px solid var(--ink); background: #fff; color: var(--ink); font: inherit; font-weight: 700; }
+    #preview-level:focus-visible { outline: 4px solid #1f5fd0; outline-offset: 2px; }
     #set-speed { width: 150px; height: 44px; accent-color: #3f7d1f; }
 
     /* ---------- 퀴즈 ---------- */
@@ -278,6 +363,53 @@
     .review-item .q { font-weight: 700; }
     .review-item .btn { margin-top: 8px; }
 
+    /* ---------- 무기고: 위에서 총을 고르면 아래(넓으면 옆)에 자세히 나온다 ---------- */
+    #armory-overlay .block-panel { max-width: 780px; }
+    #armory-coins { font-size: calc(18px * var(--fs)); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    #armory-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin-top: 12px; align-items: start; }
+    #armory-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+    .gun-tile {
+      position: relative; min-width: 0; min-height: 96px; padding: 6px 2px 4px; display: flex; flex-direction: column; align-items: center; gap: 3px;
+      border: 3px solid var(--ink); background: #6d5c49; color: #fff; font-size: calc(12px * var(--fs)); font-weight: 800; line-height: 1.2; word-break: keep-all; cursor: pointer; touch-action: manipulation;
+      box-shadow: inset 3px 3px 0 rgba(255,255,255,.16), inset -3px -3px 0 rgba(0,0,0,.26);
+    }
+    .gun-tile .ic { width: 44px; height: 44px; }
+    .gun-tile .nm { flex: 1; display: flex; align-items: center; }
+    .gun-tile .pips { position: static; flex-direction: row; }
+    .gun-tile .pips i { width: 9px; height: 9px; margin: 0 0 0 -1px; }
+    .gun-tile .st { font-size: calc(12px * var(--fs)); white-space: nowrap; }
+    .gun-tile.lock { background: repeating-linear-gradient(135deg, #57504a 0 8px, #4b4540 8px 16px); }
+    .gun-tile.lock .ic { opacity: 0.5; }
+    .gun-tile[aria-pressed="true"] { background: #fdf6e3; color: var(--ink); outline: 4px solid var(--gold); z-index: 1; }
+    .gun-tile.now::after { content: '✓'; position: absolute; right: 2px; top: 2px; width: 20px; height: 20px; font-size: 14px; line-height: 17px; text-align: center; color: #fff; background: #3f7d1f; border: 2px solid var(--ink); }
+    .gun-tile:focus-visible { outline: 4px solid #1f5fd0; outline-offset: 2px; z-index: 2; }
+    .gun-info { padding: 12px; border: 3px solid var(--ink); background: #fff; font-size: calc(15px * var(--fs)); line-height: 1.4; word-break: keep-all; }
+    .gun-top { display: flex; align-items: center; gap: 12px; }
+    .gun-top .ic { flex: none; width: 84px; height: 84px; padding: 8px; border: 3px solid var(--ink); background: #cfe8ff; }
+    .gun-top h3 { margin: 0 0 2px; font-size: calc(19px * var(--fs)); }
+    .gun-bars { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 10px; align-items: center; margin-top: 10px; font-weight: 700; font-size: calc(14px * var(--fs)); }
+    .gun-bar { position: relative; height: 16px; border: 2px solid var(--ink); background: #e9e2cf; }
+    .gun-bar i { position: absolute; left: 0; top: 0; bottom: 0; background: #3f7d1f; }
+    .gun-bar i.up { background: repeating-linear-gradient(135deg, var(--gold) 0 4px, #1d1a16 4px 5px); } /* 다음 단계에서 늘어날 만큼 */
+    .gun-bar::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 2px), var(--ink) calc(10% - 2px) 10%); }
+    #armory-msg { margin: 10px 0 0; white-space: pre-line; padding: 8px 10px; background: #fff0b8; border: 2px solid var(--ink); font-weight: 700; }
+    #armory-btns { position: sticky; bottom: 0; display: flex; gap: 8px; margin-top: 10px; background: #fff; }
+    #armory-btns small { display: block; font-size: 0.82em; }
+    #armory-btns .btn { flex: 1; min-width: 0; min-height: 52px; padding: 6px 8px; font-size: calc(16px * var(--fs)); line-height: 1.2; border-width: 3px; }
+    #armory-btns .btn[aria-disabled="true"] { background: #d9d4c8; color: #4d473c; box-shadow: none; }
+    @media (max-width: 660px) {
+      #armory-body { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+      .gun-top .ic { width: 68px; height: 68px; padding: 5px; }
+    }
+    @media (max-height: 480px) {
+      .gun-tile { min-height: 84px; }
+      .gun-tile .ic { width: 36px; height: 36px; }
+      .gun-info { padding: 8px 10px; }
+      .gun-top .ic { width: 56px; height: 56px; padding: 4px; }
+      .gun-bars, #armory-msg, #armory-btns { margin-top: 6px; }
+      .gun-bars { grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); }
+    }
+
     /* ---------- 가방 · 도움말 ---------- */
     .bag-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; margin-top: 6px; }
     .bag-item { min-height: 72px; padding: 8px 4px; border: 3px solid var(--ink); background: #fff; color: var(--ink); text-align: center; font-size: 22px; }
@@ -289,6 +421,7 @@
     .bag-chip { display: inline-block; width: 20px; height: 20px; border: 2px solid var(--ink); }
     .help-grid { display: grid; grid-template-columns: 36px 1fr; gap: 12px; font-size: calc(16px * var(--fs)); line-height: 1.5; align-items: center; word-break: keep-all; }
     .help-grid .k { font-size: 26px; text-align: center; }
+    .help-grid .k svg { display: block; width: 32px; height: 32px; margin: 0 auto; overflow: visible; }
     details.more { margin-top: 12px; border: 3px solid var(--ink); background: #fff; }
     details.more summary { min-height: 48px; padding: 12px; font-size: calc(16px * var(--fs)); font-weight: 800; cursor: pointer; }
     details.more .help-grid { padding: 4px 12px 14px; font-size: calc(15px * var(--fs)); }
@@ -323,9 +456,11 @@
   <div id="hud-head" class="hud">
     <div id="hud-top">
       <div id="hud-status">
-        <div><span class="lv" id="me-level">Lv.1</span> <span id="me-points">0</span>점</div>
-        <div id="coin-count" title="코인">⭐0</div>
+        <div><span class="lv" id="me-level">Lv.1</span> <span id="me-rank">새싹 모험가</span></div>
+        <div class="pt"><span id="me-points">0</span>점</div>
         <div id="hp-bar" role="img" aria-label="체력"><div id="hp-fill"></div><span id="hp-text">❤ 100</span></div>
+        <div id="coin-count" title="코인">⭐0</div>
+        <div id="st-bar" role="img" aria-label="기운"><div id="st-fill"></div><span id="st-text">⚡ 100</span></div>
         <div class="bt" id="battle-count" title="사냥 점수">⚔️0</div>
       </div>
       <button id="objective" type="button">
@@ -338,6 +473,8 @@
       </div>
     </div>
     <div id="hud-stack">
+      <div id="boss-bar" class="hidden" role="img"></div>
+      <div id="rank-banner" class="hidden" role="status"></div>
       <div id="net-status" class="chip hidden" role="status"></div>
       <div id="notice" class="hidden" role="status">
         <div class="top"><p id="notice-text"></p><button id="notice-close" class="x-btn" type="button" aria-label="알림 닫기">✕</button></div>
@@ -350,10 +487,12 @@
   </div>
 
   <div id="joy" class="hud" aria-hidden="true"><div id="joy-knob"></div></div>
-  <button id="btn-act" class="hud game-btn" type="button" aria-label="도구 쓰기" title="도구 쓰기 (F)"></button>
-  <button id="btn-jump" class="hud game-btn" type="button" aria-label="점프" title="점프 (스페이스)"><svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path fill="#1d1a16" d="M6 0h4v2h2v2h2v2h2v4h-5v6h-6v-6h-5v-4h2v-2h2v-2h2z"/><path fill="#fffaf0" d="M7 1h2v2h2v2h2v2h2v2h-5v6h-4v-6h-5v-2h2v-2h2v-2h2z"/></svg></button>
+  <button id="btn-roll" class="hud game-btn move-btn pad" type="button" aria-label="구르기" title="구르기 (C)"><span class="ic" data-icon="roll"></span><span class="wait"></span><span class="key only-key">C</span></button>
+  <button id="btn-dash" class="hud game-btn move-btn pad" type="button" aria-label="대시" title="대시 (Shift)"><span class="ic" data-icon="dash"></span><span class="wait"></span><span class="key only-key">Shift</span></button>
+  <button id="btn-act" class="hud game-btn pad" type="button" aria-label="도구 쓰기" title="도구 쓰기 (F)"></button>
+  <button id="btn-jump" class="hud game-btn pad" type="button" aria-label="점프. 꾹 누르면 날아요" title="점프 (스페이스) · 꾹 누르면 날아요"><svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path fill="#1d1a16" d="M6 0h4v2h2v2h2v2h2v4h-5v6h-6v-6h-5v-4h2v-2h2v-2h2z"/><path fill="#fffaf0" d="M7 1h2v2h2v2h2v2h2v2h-5v6h-4v-6h-5v-2h2v-2h2v-2h2z"/></svg></button>
   <div id="hotbar" class="hud" role="toolbar" aria-label="도구 고르기"></div>
-  <div id="fuel-bar" class="hud hidden"><div id="fuel-fill"></div></div>
+  <div id="fuel-bar" class="hud pad hidden"><div id="fuel-fill"></div></div>
   <div id="quiz-prompt" class="hud"><button class="btn gold" type="button">❓ 문제 풀기</button></div>
 
   <!-- ========== 겹쳐 뜨는 화면 (열고 닫기·초점·키보드는 hud.js가 맡는다) ========== -->
@@ -384,7 +523,7 @@
       </div>
       <div class="menu-sec menu-grid">
         <button id="btn-bag" class="btn" type="button">🎒 가방</button>
-        <button id="btn-gun-up" class="btn" type="button">🔫 총 강화</button>
+        <button id="btn-armory" class="btn" type="button">🔫 무기고</button>
         <button id="btn-home" class="btn" type="button">🏠 처음 자리로</button>
         <button id="btn-help" class="btn" type="button">❓ 도움말</button>
         <div id="menu-msg" role="status"></div>
@@ -395,6 +534,14 @@
         <button class="set-row" type="button" role="switch" data-set="bigText"><span>큰 글씨</span><span class="sw"></span></button>
         <button class="set-row" type="button" role="switch" data-set="reduceMotion"><span>화면 흔들림 줄이기</span><span class="sw"></span></button>
         <button class="set-row" type="button" role="switch" data-set="leftHanded"><span>왼손잡이 (버튼 좌우 바꾸기)</span><span class="sw"></span></button>
+        <label id="solo-preview" class="set-row hidden" for="preview-level"><span>성장 미리보기</span>
+          <select id="preview-level">
+            <option value="">내 레벨 그대로</option>
+            <option value="1">Lv.1 새싹 모험가</option><option value="10">Lv.10 견습 모험가</option><option value="20">Lv.20 숲의 전사</option>
+            <option value="30">Lv.30 강철 기사</option><option value="40">Lv.40 불꽃 용사</option><option value="50">Lv.50 영웅</option>
+            <option value="60">Lv.60 대영웅</option><option value="70">Lv.70 전설</option><option value="80">Lv.80 신화</option>
+            <option value="90">Lv.90 반신</option><option value="100">Lv.100 블록의 신</option>
+          </select></label>
         <label class="set-row" for="set-speed"><span>둘러보기 빠르기</span><input id="set-speed" type="range" min="0.5" max="2" step="0.25" /></label>
       </div>
       <div class="menu-sec">
@@ -489,6 +636,22 @@
     </div>
   </div>
 
+  <!-- 무기고 (내용은 armory.js가 그린다) -->
+  <div id="armory-overlay" class="overlay hidden">
+    <div class="block-panel" aria-label="무기고">
+      <div class="row">
+        <h2 style="margin:0">🔫 무기고</h2>
+        <span class="grow"></span>
+        <b id="armory-coins"></b>
+        <button id="armory-close" class="btn small stone" type="button" aria-label="무기고 닫기">✕</button>
+      </div>
+      <div id="armory-body">
+        <div id="armory-list" role="group" aria-label="총 고르기"></div>
+        <div class="gun-info"><div id="armory-gun"></div><p id="armory-msg" role="status"></p><div id="armory-btns"></div></div>
+      </div>
+    </div>
+  </div>
+
   <!-- 도움말: 기본 네 가지 + 더 알아보기 -->
   <div id="help-overlay" class="overlay hidden">
     <div class="block-panel" aria-label="도움말">
@@ -499,7 +662,7 @@
       </div>
       <div class="help-grid mt16">
         <div class="k">🕹️</div>
-        <div><b>움직이기</b> — <span class="only-touch">왼쪽 아래 동그라미를 밀어요. ⬆️ 버튼은 점프예요.</span><span class="only-key"><b>W A S D</b> 또는 화살표 키, 점프는 <b>스페이스</b>예요.</span></div>
+        <div><b>움직이기</b> — <span class="only-touch">왼쪽 아래 동그라미를 밀어요. ⬆️ 버튼은 점프예요.</span><span class="only-key"><b>W A S D</b> 또는 화살표 키, 점프는 <b>스페이스</b>예요.</span> 점프를 꾹 누르면 하늘을 날아요!</div>
         <div class="k">👀</div>
         <div><b>둘러보기</b> — <span class="only-touch">화면 빈 곳을 손가락으로 밀어요.</span><span class="only-key">마우스 버튼을 누른 채로 움직여요.</span></div>
         <div class="k">❓</div>
@@ -508,29 +671,41 @@
         <div><b>도구 쓰기</b> — <span class="only-touch">아래 칸에서 도구를 고르고 블록을 톡 눌러요.</span><span class="only-key"><b>1–6</b>으로 도구를 고르고 클릭하거나 <b>F</b>를 눌러요.</span></div>
       </div>
       <details class="more">
+        <summary>구르기, 대시, 날기</summary>
+        <div class="help-grid">
+          <div class="k" data-icon="roll"></div><div><b>구르기</b><span class="only-key"> (<b>C</b>)</span> — 데굴데굴 굴러 공격을 피해요. 딱 맞춰 피한 뒤 1초 안에 쏘면 두 배로 세요!</div>
+          <div class="k" data-icon="dash"></div><div><b>대시</b><span class="only-key"> (<b>Shift</b>)</span> — 앞으로 휙 나가요. 위험한 자리에서 빠져나올 때 좋아요.</div>
+          <div class="k">🕊️</div><div><b>날기</b><span class="only-key"> (<b>스페이스</b> 꾹)</span> — 점프를 꾹 누르면 떠올라요. 손을 떼면 내려와요.</div>
+          <div class="k">⚡</div><div><b>기운</b> — 구르기, 대시, 날기에 써요. 쉬면 다시 차고, 문제를 맞히면 바로 가득 차요. 다 쓰면 지쳐서 잠깐 쉬어야 해요.</div>
+          <div class="k">🌱</div><div><b>레벨</b> — 문제를 풀수록 1에서 100까지 자라요. 10레벨마다 모습과 칭호가 바뀌어요!</div>
+        </div>
+      </details>
+      <details class="more">
         <summary>도구를 더 알고 싶어요</summary>
         <div class="help-grid">
           <div class="k">⛏️</div><div>벽돌, 상자, 땅을 캐요. 캔 블록은 🧱 칸에 모이고 상자에서는 아이템이 나와요. 맨 아래 기반암은 캘 수 없어요.</div>
           <div class="k">🧱</div><div>누른 곳에 블록을 놓아요. 깊은 구덩이에서는 블록을 쌓아 올라와요.</div>
           <div class="k">🎨</div><div>복습으로 모은 장식 블록을 놓아요. 칸을 다시 누르면 종류가 바뀌어요.</div>
-          <div class="k">🔫</div><div>불꽃 총알이 곧게, 아주 멀리 날아가요. 노리는 곳을 직접 누르면 그쪽으로 쏴요.</div>
+          <div class="k">🔫</div><div>총알이 곧게, 아주 멀리 날아가요. 노리는 곳을 직접 누르면 그쪽으로 쏴요. 머리를 맞히면 더 세요. 총이 여러 자루면 총 칸을 한 번 더 눌러 바꿔 들어요.<span class="only-key"> <b>F</b>를 누르고 있으면 계속 쏘고, <b>R</b>을 누르면 다음 총으로 바꿔요.</span></div>
           <div class="k">💣</div><div>2초 뒤에 터져요. TNT 블록은 총이나 곡괭이로 부수면 터져요.</div>
-          <div class="k">🎆</div><div>하늘에 폭죽을 쏘아 올려요.</div>
+          <div class="k">🎆</div><div><b>축제 폭죽</b> — 가까운 좀비가 넋을 잃고 멈춰요. 나와 친구들은 체력과 기운이 차고 15초 동안 힘이 세져요. 안 푼 문제도 빛기둥으로 알려 줘요! 문제를 한 번에 맞히면 하나 받아요.</div>
         </div>
       </details>
       <details class="more">
-        <summary>좀비가 무서워요</summary>
+        <summary>좀비와 쿵쿵 대왕이 무서워요</summary>
         <div class="help-grid">
           <div class="k">🧟</div><div>좀비는 자기 구역 안에서만 쫓아와요. 높은 곳에는 못 올라오니 블록이나 탑 위로 피해요.</div>
           <div class="k">🛡</div><div>문제를 풀고 복습할수록 튼튼해져서 덜 아파요. 문제를 푸는 동안에는 좀비가 다가오지 않아요.</div>
           <div class="k">⚔️</div><div>좀비를 물리치면 사냥 점수와 코인을 얻어요. 배움 점수는 문제를 풀어야 올라요.</div>
+          <div class="k" data-icon="boss"></div><div><b>쿵쿵 대왕</b>은 어디든 뛰어와요. 바닥에 동그라미가 보이면 얼른 피해요. 머리 위 빛나는 왕관이 약한 곳이에요.</div>
+          <div class="k">⚡</div><div>대왕이 있을 때 문제를 맞히면 <b>정답 번개</b>가 떨어져요. 폭죽을 쏘면 어질어질해져서 두 배로 아파해요.</div>
         </div>
       </details>
       <details class="more">
         <summary>코인, 탈것, 놀거리</summary>
         <div class="help-grid">
-          <div class="k">⭐</div><div>코인을 모으면 메뉴에서 총을 강화할 수 있어요.</div>
-          <div class="k">🚀</div><div>제트팩을 주우면 점프를 꾹 눌러 날 수 있어요. 점프 버튼 위에 남은 연료가 보여요.</div>
+          <div class="k">⭐</div><div>코인을 모으면 메뉴의 🔫 무기고에서 새 총을 사고 강화할 수 있어요.</div>
+          <div class="k">🚀</div><div>제트팩을 주우면 기운을 쓰지 않고 더 오래 날아요. 점프 버튼 위에 남은 연료가 보여요.</div>
           <div class="k">🏁</div><div>초록 고리를 밟으면 달리기 기록 재기가 시작돼요. 금빛 고리까지 달려요.</div>
           <div class="k">📷</div><div>게임에서 튕기면 QR 버튼에 나온 코드로 다시 들어와요.</div>
         </div>

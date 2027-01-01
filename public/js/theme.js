@@ -330,6 +330,36 @@
     firework: [0.7, [['sine', 420, 1250, 0, 0.8, 0.16, '', 0, 0, 0.05], ['noise', 0, 0, 0, 0.8, 0.12, 'bandpass', 900, 2400, 0.08], ['sine', 170, 55, 0.9, 0.3, 0.6], ['noise', 0, 0, 0.9, 0.4, 0.4, 'lowpass', 2200, 400], N(1568, 1.3, 0.14, 0.06, 'triangle'), N(2093, 1.38, 0.14, 0.05, 'triangle'), N(1760, 1.46, 0.2, 0.05, 'triangle')]], // 0.9초 = 폭죽이 하늘에 닿는 때
     pickupTool: [1.2, [['noise', 0, 0, 0, 0.02, 0.25, 'bandpass', 2000, 1400], ['triangle', 392, 784, 0, 0.1, 0.4], N(988, 0.08, 0.16, 0.14, 'triangle')], 0.03],
     gunUp: [1, [['noise', 0, 0, 0, 0.03, 0.4, 'bandpass', 1500, 900], ['triangle', 130, 260, 0, 0.3, 0.35, '', 0, 0, 0.03], ...tune([392, 523, 659, 1047], 0.09, 0.14, 0.34, 0.2, 'triangle'), ['noise', 0, 0, 0.27, 0.35, 0.1, 'bandpass', 2400, 3200, 0.06]]],
+
+    // 겨누기와 맞힌 느낌: combo는 opts.pitch를 올려 가며 쓴다 (연속으로 맞힐수록 높아진다)
+    lock: [0.9, [['square', 1180, 1180, 0, 0.022, 0.12, 'lowpass', 3000, 1800], ['square', 1760, 1760, 0.035, 0.03, 0.12, 'lowpass', 3400, 2000], ['noise', 0, 0, 0, 0.01, 0.16, 'bandpass', 3000, 2200]]],
+    combo: [0.8, [['noise', 0, 0, 0, 0.025, 0.4, 'bandpass', 2000, 1000], ['sine', 165, 82, 0, 0.1, 0.6], ['triangle', 440, 330, 0, 0.07, 0.4], N(660, 0.018, 0.08, 0.12, 'triangle')], 0.02],
+    crit: [0.62, [['noise', 0, 0, 0, 0.05, 0.6, 'bandpass', 2600, 900], ['sine', 190, 60, 0, 0.18, 0.8], ['triangle', 620, 300, 0, 0.1, 0.5], N(1568, 0.02, 0.16, 0.16, 'triangle'), N(2349, 0.05, 0.2, 0.1, 'sine')], 0.03],
+    // 몸놀림
+    roll: [0.85, [['noise', 0, 0, 0, 0.3, 0.5, 'bandpass', 420, 1100, 0.09], ['triangle', 130, 78, 0.06, 0.09, 0.45], ['triangle', 118, 70, 0.21, 0.1, 0.4], ['noise', 0, 0, 0.2, 0.12, 0.25, 'lowpass', 900, 300, 0.02]], 0.07],
+    dash: [0.8, [['noise', 0, 0, 0, 0.24, 0.75, 'bandpass', 2600, 480, 0.012], ['sine', 620, 150, 0, 0.17, 0.3], ['sine', 110, 52, 0, 0.13, 0.5]], 0.05],
+    fly: [0.5, [['noise', 0, 0, 0, 0.26, 0.5, 'bandpass', 520, 760, 0.1], ['sine', 262, 294, 0, 0.24, 0.16, '', 0, 0, 0.08], ['triangle', 131, 147, 0, 0.24, 0.16, '', 0, 0, 0.08]], 0.05],
+    tired: [0.9, [['triangle', 392, 262, 0, 0.15, 0.3, '', 0, 0, 0.02], ['triangle', 294, 165, 0.15, 0.26, 0.34, '', 0, 0, 0.03], ['noise', 0, 0, 0.12, 0.28, 0.16, 'bandpass', 900, 420, 0.09]], 0.03],
+    // 총 일곱 가지: 눈을 감아도 무엇을 쏘는지 안다
+    gun2: [0.5, [['noise', 0, 0, 0, 0.05, 0.7, 'bandpass', 2000, 800], ['triangle', 420, 90, 0, 0.16, 0.7, 'lowpass', 2200, 500], ['sine', 165, 50, 0, 0.24, 0.8], ['noise', 0, 0, 0.01, 0.3, 0.6, 'lowpass', 1900, 300, 0.015], ['noise', 0, 0, 0.34, 0.03, 0.22, 'bandpass', 1700, 1200], ['noise', 0, 0, 0.45, 0.035, 0.26, 'bandpass', 1300, 900]], 0.05], // 쾅 … 철컥
+    gun3: [0.56, [['noise', 0, 0, 0, 0.022, 0.5, 'bandpass', 3000, 1700], ['square', 560, 260, 0, 0.042, 0.28, 'lowpass', 2600, 900], ['triangle', 250, 120, 0, 0.05, 0.5]], 0.09], // 1초에 열 번 울려서 아주 짧게
+    gun4: [0.55, [['noise', 0, 0, 0, 0.16, 0.26, 'bandpass', 4200, 2600, 0.01], ['triangle', 1760, 880, 0, 0.12, 0.3], ['sine', 330, 170, 0, 0.1, 0.5], N(2093, 0.03, 0.14, 0.12, 'sine'), N(2637, 0.07, 0.18, 0.1, 'sine')], 0.05],
+    gun5: [0.5, [['noise', 0, 0, 0, 0.03, 0.8, 'bandpass', 3400, 1200], ['sawtooth', 1500, 130, 0, 0.2, 0.3, 'lowpass', 4200, 500], ['sine', 210, 48, 0, 0.3, 0.8], ['noise', 0, 0, 0.03, 0.5, 0.26, 'bandpass', 1600, 420, 0.03]], 0.03],
+    gun6: [0.48, [['square', 190, 760, 0, 0.05, 0.3, 'lowpass', 3600, 2400], ['square', 900, 150, 0.045, 0.08, 0.3, 'lowpass', 3600, 1200], ['square', 620, 110, 0.12, 0.07, 0.2, 'lowpass', 3000, 900], ['noise', 0, 0, 0, 0.17, 0.4, 'bandpass', 3600, 1800], ['sine', 140, 70, 0, 0.14, 0.5]], 0.08],
+    gun7: [0.55, [['sine', 130, 58, 0, 0.16, 0.9], ['noise', 0, 0, 0, 0.06, 0.5, 'lowpass', 1400, 500], ['noise', 0, 0, 0.05, 0.55, 0.55, 'bandpass', 600, 1900, 0.09], ['triangle', 96, 150, 0.05, 0.4, 0.22, '', 0, 0, 0.06]], 0.04], // 퐁 … 쉬이익
+    gun8: [0.5, [['sine', 196, 98, 0, 0.16, 0.6], ['triangle', 784, 1568, 0, 0.1, 0.32], N(1175, 0.05, 0.12, 0.16, 'triangle'), N(1568, 0.09, 0.14, 0.14, 'triangle'), N(2349, 0.13, 0.26, 0.1, 'sine'), ['noise', 0, 0, 0, 0.14, 0.24, 'bandpass', 3200, 2200]], 0.03],
+    rocketBoom: [0.5, [['noise', 0, 0, 0, 0.06, 0.6, 'lowpass', 3600, 900], ['sine', 175, 40, 0, 0.5, 1], ['triangle', 260, 62, 0, 0.26, 0.55, 'lowpass', 1100, 260], ['noise', 0, 0, 0.01, 0.62, 0.75, 'lowpass', 1900, 220, 0.012], ['noise', 0, 0, 0.3, 0.05, 0.16, 'bandpass', 1500, 900], ['noise', 0, 0, 0.42, 0.05, 0.13, 'bandpass', 1200, 700], ['noise', 0, 0, 0.55, 0.05, 0.1, 'bandpass', 1000, 600]], 0.06], // 뒤에 흙이 후드득
+    freeze: [0.85, [['noise', 0, 0, 0, 0.3, 0.26, 'bandpass', 1800, 4600, 0.05], N(1319, 0, 0.1, 0.14, 'sine'), N(1760, 0.06, 0.12, 0.14, 'sine'), N(2349, 0.12, 0.3, 0.14, 'sine'), ['triangle', 880, 440, 0.02, 0.1, 0.24]], 0.03],
+    zap: [0.6, [['square', 820, 170, 0, 0.06, 0.3, 'lowpass', 3800, 1600], ['square', 560, 940, 0.05, 0.05, 0.22, 'lowpass', 3800, 1800], ['noise', 0, 0, 0, 0.13, 0.5, 'bandpass', 3800, 2200]], 0.14],
+    // 대장: 작은 스피커에서도 들리게 낮은 소리 위에 가운데 소리를 얹는다
+    bossStep: [0.5, [['sine', 92, 40, 0, 0.26, 0.95], ['triangle', 170, 70, 0, 0.13, 0.5, 'lowpass', 700, 240], ['noise', 0, 0, 0, 0.16, 0.5, 'lowpass', 700, 180]], 0.08],
+    bossLeap: [0.75, [['triangle', 82, 230, 0, 0.42, 0.55, 'lowpass', 700, 1500, 0.08], ['noise', 0, 0, 0, 0.5, 0.6, 'bandpass', 320, 1500, 0.16]], 0.05],
+    bossLand: [0.5, [['noise', 0, 0, 0, 0.05, 0.6, 'lowpass', 2400, 700], ['sine', 120, 30, 0, 0.75, 1], ['triangle', 190, 48, 0, 0.34, 0.6, 'lowpass', 800, 200], ['noise', 0, 0, 0.02, 0.9, 0.7, 'lowpass', 1100, 150, 0.02], ['noise', 0, 0, 0.1, 0.5, 0.3, 'bandpass', 500, 1300, 0.18]], 0.05],
+    bossRoar: [0.55, [['sawtooth', 105, 62, 0, 0.95, 0.5, 'lowpass', 900, 380, 0.12], ['sawtooth', 111, 68, 0.02, 0.9, 0.42, 'bandpass', 700, 420, 0.14], ['square', 210, 118, 0.05, 0.6, 0.16, 'lowpass', 1300, 500, 0.1], ['noise', 0, 0, 0, 0.9, 0.35, 'bandpass', 620, 300, 0.16]], 0.05], // 으르렁 — 놀라지 않게 천천히 커진다
+    smite: [0.55, [['noise', 0, 0, 0, 0.07, 0.7, 'bandpass', 3600, 1400], ['square', 1400, 120, 0, 0.16, 0.24, 'lowpass', 4000, 900], ['sine', 140, 42, 0.03, 0.5, 0.95], ['noise', 0, 0, 0.05, 0.6, 0.5, 'lowpass', 1700, 200, 0.02], ...tune([659, 988, 1319], 0.08, 0.14, 0.34, 0.16, 'triangle').map((l) => [...l.slice(0, 3), l[3] + 0.16, ...l.slice(4)])]], // 번개 뒤에 '맞았어요' 세 음
+    festival: [0.95, [...tune([523, 659, 784, 1047, 784, 1047, 1319], 0.1, 0.16, 0.5, 0.17), ...tune([262, 330, 392, 523], 0.2, 0.22, 0.4, 0.22, 'triangle'), ['noise', 0, 0, 0.6, 0.4, 0.12, 'bandpass', 3200, 2200, 0.02]]],
+    evolve: [0.62, [['triangle', 131, 523, 0, 0.44, 0.34, 'lowpass', 900, 3000, 0.1], ['noise', 0, 0, 0, 0.44, 0.22, 'bandpass', 500, 3000, 0.3], ['sine', 150, 45, 0.42, 0.45, 0.8], ['noise', 0, 0, 0.42, 0.25, 0.3, 'bandpass', 3000, 1200], ...[523, 659, 784, 1047].map((f) => N(f, 0.43, 0.5, 0.12, 'triangle')), N(1047, 0.62, 0.14, 0.14), N(1319, 0.74, 0.14, 0.14), N(1568, 0.86, 0.5, 0.15)]], // 0.42초 = 모였던 빛이 터지는 때 (vfx.evolve와 같다)
+    buy: [1, [['noise', 0, 0, 0, 0.03, 0.3, 'bandpass', 2600, 1800], ...tune([784, 1175, 1568], 0.07, 0.08, 0.26, 0.15), ['triangle', 196, 392, 0, 0.14, 0.3]]],
   };
   // 예전 이름도 그대로 쓴다
   SOUNDS.break = SOUNDS.dig; SOUNDS.explosion = SOUNDS.boom; SOUNDS.shoot = SOUNDS.shoot1;
@@ -388,7 +418,7 @@
 
   const MAX_VOICES = 12;
   let voices = []; // 울리는 중인 소리 { name, out, level, start, end }
-  // opts.volume: 0~1 (멀리서 들리는 친구의 소리는 작게)
+  // opts.volume: 0~1 (멀리서 들리는 친구의 소리는 작게), opts.pitch: 음높이 배수 0.5~2.5 (연속으로 맞힐수록 높게)
   BQ.sound = function (name, opts) {
     const def = SOUNDS[name];
     const volume = Math.min(1, Math.max(0, opts && opts.volume !== undefined ? Number(opts.volume) || 0 : 1));
@@ -421,7 +451,8 @@
       const out = audioCtx.createGain();
       out.gain.value = def[0] * volume / Math.sqrt(1 + voices.length * 0.3); // 많이 울릴수록 하나하나는 작게
       out.connect(sfxOut());
-      const rate = 1 + (Math.random() * 2 - 1) * (def[2] || 0);
+      const pitch = Math.min(2.5, Math.max(0.5, Number(opts && opts.pitch) || 1));
+      const rate = pitch * (1 + (Math.random() * 2 - 1) * (def[2] || 0));
       let len = 0;
       for (const l of def[1]) len = Math.max(len, sfxLayer(l, now, rate, out));
       voices.push({ name, out, level: volume, start: now, end: now + len });
@@ -641,12 +672,21 @@
     return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   };
   BQ.fmt = function (n) { return Number(n || 0).toLocaleString('ko-KR'); };
-  BQ.level = function (points) { return Math.floor(Math.sqrt((points || 0) / 100)) + 1; };
-  BQ.levelProgress = function (points) {
-    const lv = BQ.level(points);
-    const cur = (lv - 1) ** 2 * 100;
-    const next = lv ** 2 * 100;
-    return { lv, pct: Math.min(100, Math.round(((points - cur) / (next - cur)) * 100)), next };
+  // 레벨: game/growth.js와 같은 식이에요 (여기는 모듈이 아니라서 따로 둬요 — 어긋나면 tests/growth.test.mjs가 알려 줘요)
+  const xpOf = (points, battle) => { const p = Math.max(0, Number(points) || 0); return p + 0.5 * Math.min(Math.max(0, Number(battle) || 0), p + 400); };
+  const xpFor = (lv) => Math.round(12 * (lv - 1) ** 1.75);
+  BQ.level = function (points, battle = 0) {
+    const xp = xpOf(points, battle);
+    let lv = 1;
+    while (lv < 100 && xpFor(lv + 1) <= xp) lv++;
+    return lv;
+  };
+  // pct = 이번 레벨에서 채운 정도(0~100), need = 다음 레벨까지 남은 경험치
+  BQ.levelProgress = function (points, battle = 0) {
+    const level = BQ.level(points, battle), xp = xpOf(points, battle);
+    if (level >= 100) return { level, pct: 100, need: 0 };
+    const from = xpFor(level), to = xpFor(level + 1);
+    return { level, pct: Math.floor((xp - from) / (to - from) * 100), need: Math.ceil(to - xp) };
   };
 
   applySettings();

@@ -18,9 +18,10 @@ function fakeDom() {
       this.classList = { toggle: (c, on) => { if (on) set.add(c); else set.delete(c); }, contains: (c) => set.has(c) };
     }
     set innerHTML(v) { this.html = v; this.writes += 1; this.kids = []; }
-    get children() { while (this.kids.length < 3) this.kids.push(new El()); return this.kids; }
+    get children() { while (this.kids.length < 5) this.kids.push(new El()); return this.kids; }
     get firstChild() { return this.children[0]; }
     appendChild(e) { (this.added ||= []).push(e); return e; }
+    getBoundingClientRect() { return { top: this.top || 0, bottom: this.bottom || 0 }; }
     setAttribute(k, v) { this.attrs[k] = v; }
     querySelector() { return (this.cross ||= new El()); }
     querySelectorAll() { return (this.arms ||= Array.from({ length: 8 }, () => new El())); }
@@ -31,12 +32,15 @@ function fakeDom() {
     }
   }
   const stack = { offsetTop: 8, offsetHeight: 0 }; // 위쪽 알림 띠
-  globalThis.document = { createElement: () => new El(), getElementById: () => stack };
+  const byId = { 'hud-stack': stack };
+  for (const [id, top] of [['btn-roll', 222], ['btn-dash', 220], ['joy', 266]]) { byId[id] = new El(); byId[id].top = top; }
+  globalThis.document = { createElement: () => new El(), getElementById: (id) => (byId[id] ||= new El()), querySelectorAll: () => [] };
   globalThis.innerWidth = 844; globalThis.innerHeight = 390;
   globalThis.addEventListener = () => {};
   const root = new El();
-  return { El, root, anims, stack, hud: createCombatHud(root) };
+  return { El, root, anims, stack, byId, hud: createCombatHud(root) };
 }
+const xy = (el) => /translate\((-?\d+)px, (-?\d+)px\)/.exec(el.style.transform).slice(1).map(Number);
 const at = (el) => /translate\((-?\d+)px, (-?\d+)px\) rotate\((-?[\d.]+)rad\)/.exec(el.style.transform).slice(1).map(Number);
 
 test('숫자 글자: 가운데에 맞고 위아래 색이 나뉜다', () => {
@@ -137,6 +141,90 @@ test('숫자: 물리친 뒤 따로 오는 점수도 피해 숫자와 겹치지 �
   }
 });
 
+test('급소는 색만이 아니라 느낌표와 크기로도 알리고, 숫자는 피해가 클수록 크다', () => {
+  const scale = (o) => {
+    const { root, anims, hud } = fakeDom();
+    hud.hit({ x: 400, y: 200, ...o });
+    return { size: Number(/scale\(([\d.]+)\)$/.exec(anims.at(-1).frames.at(-1).transform)[1]), cls: root.added.filter((e) => /cb-num (crit|kill)/.test(e.className)).map((e) => e.className) };
+  };
+  const small = scale({ amount: 12 }), large = scale({ amount: 160 }), crit = scale({ amount: 12, crit: true });
+  assert.ok(small.size < large.size && small.size < crit.size && scale({ amount: 9999, crit: true }).size <= 1.5);
+  assert.deepEqual(crit.cls, ['cb cb-num crit']);
+  assert.notEqual(numberPaths('18!').line, numberPaths('18').line);
+});
+
+test('겨눔 괄호: 새 표적에만 철컥 붙고, 같은 표적은 따라만 간다', () => {
+  const { root, anims, hud } = fakeDom(), el = root.added.find((e) => e.id === 'lock');
+  const z = { id: 7, x: 300, y: 180, w: 60, h: 90, name: '좀비', hp: 30, maxHp: 60 };
+  hud.lock(z);
+  assert.ok(el.classList.contains('on') && root.classList.contains('locked'));
+  assert.equal(anims.length, 1);
+  hud.lock({ ...z, x: 320, hp: 10 });
+  assert.equal(anims.length, 1);
+  assert.deepEqual(xy(el), [320, 180]);
+  hud.lock({ ...z, id: 8 });
+  assert.equal(anims.length, 2);
+  hud.setCalm(true); hud.lock({ ...z, id: 9 });
+  assert.equal(anims.length, 2, '움직임 줄이기에서는 바로 붙는다');
+  hud.lock(null);
+  assert.ok(!el.classList.contains('on') && !root.classList.contains('locked'));
+  hud.lock({ ...z, x: NaN });
+  assert.ok(!el.classList.contains('on'));
+});
+
+test('콤보: 두 번째부터 보이고 2.5초 안에 스스로 끝난다', () => {
+  const { anims, hud } = fakeDom();
+  hud.combo(1);
+  assert.equal(anims.length, 0);
+  hud.combo(2); hud.combo(3);
+  assert.deepEqual(anims.map((a) => [a.opts.duration, a.playState]), [[2500, 'idle'], [2500, 'idle'], [2500, 'running'], [2500, 'running']]);
+  hud.combo(0);
+  assert.ok(anims.every((a) => a.playState === 'idle'));
+});
+
+test('기운: 모자라면 그늘만 지고, 지치면 두 버튼이 잠기며 글로도 알린다', () => {
+  const { byId, hud } = fakeDom();
+  for (const id of ['btn-roll', 'btn-dash']) { const shade = byId[id]; shade.querySelector = () => shade; }
+  hud.stamina({ value: 17, max: 100 });
+  const roll = byId['btn-roll'], dash = byId['btn-dash'];
+  assert.equal(byId['st-text'].textContent, '⚡ 17');
+  assert.equal(roll.attrs['aria-disabled'], 'false', '마지막 한 번은 나간다');
+  hud.stamina({ value: 17, max: 100, canDash: false });
+  assert.equal(dash.attrs['aria-disabled'], 'true');
+  hud.stamina({ value: 0, max: 120, tired: true, state: 'none' });
+  assert.ok(roll.classList.contains('off') && dash.classList.contains('off') && byId['st-bar'].classList.contains('tired'));
+  assert.equal(byId['st-text'].textContent, '지쳤어요');
+  hud.stamina({ value: 120, max: 120, state: 'roll' });
+  assert.ok(roll.classList.contains('busy') && !dash.classList.contains('busy') && !roll.classList.contains('off'));
+});
+
+test('쿵쿵 대왕: 체력 띠는 있을 때만 보이고, 방향 표시는 화면 안에서 버튼을 비켜 간다', () => {
+  const { root, byId, hud } = fakeDom(), bar = byId['boss-bar'], arrow = root.added.find((e) => e.id === 'boss-arrow');
+  hud.boss({ name: '쿵쿵 대왕', hp: 450, maxHp: 900, dizzy: true });
+  assert.ok(!bar.classList.contains('hidden') && bar.classList.contains('dizzy'));
+  assert.equal(bar.attrs['aria-label'], '쿵쿵 대왕 체력 50%, 어질어질해요');
+  for (let a = -3.1; a <= 3.1; a += 0.1) {
+    hud.bossArrow(a);
+    const [x, y] = xy(arrow);
+    assert.ok(x >= 50 && x <= 844 - 50 && y >= 74 && y <= 390 - 90, `${a}: ${x}, ${y}`);
+    if (Math.abs(x - 422) > 422 - 230) assert.ok(y <= 220 - 40, `버튼과 겹친다 ${a}: ${x}, ${y}`);
+  }
+  hud.boss(null);
+  assert.ok(bar.classList.contains('hidden') && !arrow.classList.contains('on'));
+});
+
+test('새 칭호: 창이 열려 있으면 닫힌 뒤에 보이고 스스로 사라진다', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { byId, hud } = fakeDom(), box = byId['rank-banner'];
+  box.classList.toggle('hidden', true);
+  hud.hold(true); hud.rankUp({ level: 20, name: '숲의 전사', rank: 2 });
+  assert.ok(box.classList.contains('hidden'));
+  hud.hold(false);
+  assert.ok(!box.classList.contains('hidden'));
+  t.mock.timers.tick(4000);
+  assert.ok(box.classList.contains('hidden'));
+});
+
 test('도구 칸 그림: 총 단계·황금 총알·장식 종류마다 모양이 다르다', () => {
   const shape = (svg) => svg.replace(/fill="[^"]*"/g, '');
   const guns = [1, 2, 3, 4, 5].map((level) => slotIcon('gun', { level }));
@@ -144,7 +232,10 @@ test('도구 칸 그림: 총 단계·황금 총알·장식 종류마다 모양�
   assert.notEqual(shape(guns[0]), shape(slotIcon('gun', { level: 1, golden: true })));
   const decor = [null, 'sand', 'snow', 'ice', 'glass', 'gold', 'tramp', 'fan', 'diamond', 'emerald', 'ruby', 'amethyst'].map((type) => shape(slotIcon('decor', { type })));
   assert.equal(new Set(decor).size, decor.length, '색을 빼도 구별된다');
-  for (const id of ['pickaxe', 'block', 'bomb', 'firework']) assert.match(slotIcon(id), /^<svg[^>]*aria-hidden="true"/);
+  const all = [1, 2, 3, 4, 5, 6, 7, 8].flatMap((gun) => [1, 2, 3, 4, 5].map((level) => shape(slotIcon('gun', { gun, level }))));
+  assert.equal(new Set(all).size, 40, '총 8종 5단계가 모두 다른 모양');
+  assert.equal(new Set(Array.from({ length: 11 }, (_, level) => slotIcon('rank', { level }))).size, 11);
+  for (const id of ['pickaxe', 'block', 'bomb', 'firework', 'roll', 'dash', 'boss']) assert.match(slotIcon(id), /^<svg[^>]*aria-hidden="true"/);
 });
 
 test('도구 칸: 상태를 글로도 알리고, 바뀐 것이 없으면 다시 그리지 않는다', () => {
@@ -273,4 +364,12 @@ test('화면 파일: 전투 표시는 누름을 막지 않고 HUD 아래에 있�
   assert.match(html, /<div id="combat-hud" aria-hidden="true"><div id="crosshair"><\/div><\/div>/);
   assert.match(html, /#combat-hud \{[^}]*z-index: 9;[^}]*pointer-events: none/);
   assert.doesNotMatch(html, /radial-gradient\(transparent 45%, rgba\(200,0,0/, '화면 전체를 붉게 번쩍이지 않는다');
+});
+
+test('화면 파일: 새 버튼과 무기고가 있고, 왼손잡이에서 오른손 버튼이 모두 함께 옮겨 간다', () => {
+  const html = read('world.html');
+  for (const id of ['btn-roll', 'btn-dash', 'btn-act', 'btn-jump', 'fuel-bar']) assert.match(html, new RegExp(`id="${id}" class="hud[^"]* pad\\b`), id);
+  assert.match(html, /html\.bq-left \.pad \{ right: auto; left:/);
+  for (const id of ['armory-overlay', 'armory-list', 'armory-gun', 'armory-msg', 'armory-btns', 'armory-coins', 'armory-close', 'btn-armory', 'st-bar', 'st-fill', 'st-text', 'boss-bar', 'rank-banner', 'me-rank', 'solo-preview']) assert.equal(html.split(`id="${id}"`).length, 2, id);
+  assert.deepEqual([...html.slice(html.indexOf('id="preview-level"')).split('</select>')[0].matchAll(/value="(\d+)"/g)].map((m) => Number(m[1])), [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]);
 });

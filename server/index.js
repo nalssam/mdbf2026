@@ -77,6 +77,7 @@ const leaderboard = (cls) => BQCore.leaderboardFrom(Object.values(cls.students))
 function broadcastLeaderboard(cls) {
   const t = lbTimers.get(cls.id);
   if (t) { clearTimeout(t); lbTimers.delete(cls.id); }
+  syncLevels(cls); // 점수가 바뀌는 길은 모두 여기를 지난다
   io.to(roomClass(cls)).emit('leaderboard:update', leaderboard(cls));
 }
 // 사냥 점수는 자주 바뀌므로 2초에 한 번만 모아 보낸다
@@ -491,7 +492,7 @@ app.post('/api/answer', (req, res) => {
   res.json(response);
 });
 
-// 좀비 처치 — 사냥 점수에만 더한다 (배움 포인트와 별개)
+// 좀비(1~5)·보스(6) 처치 — 사냥 점수에만 더한다 (배움 포인트와 별개)
 app.post('/api/kill', (req, res) => {
   const { cls, student } = requireStudent(req.body || {});
   const { response } = unwrap(BQCore.applyKill({ student, level: (req.body || {}).level }));
@@ -552,7 +553,7 @@ app.use((err, req, res, next) => {
 // ---------- Socket.IO 실시간 ----------
 
 // 3D 월드 상태(블록 변경분)는 학급별 메모리로만 유지한다 — 서버 재시작 시 지형 리셋.
-const worlds = new Map(); // classId → { diffs, diffCount, players: Map<studentId, {id,name,avatar,hat,pet,x?,y?,z?}> }
+const worlds = new Map(); // classId → { diffs, diffCount, players: Map<studentId, {id,name,avatar,hat,pet,lv,x?,y?,z?}> }
 const MAX_WORLD_DIFFS = 40000; // 땅을 캘 수 있게 되어 변경 칸이 늘었다
 // 장식 블록 — 복습 보상으로 얻고, 설치하면 학생 재고에서 차감된다
 const DECOR_SET = new Set(BQCore.DECOR_TYPES);
@@ -592,6 +593,7 @@ function setDiff(world, key, value) {
 }
 
 // 초당 이벤트 상한 (플러딩 방어) — 초과분은 조용히 버린다
+// (총 발사는 보내는 쪽이 초당 4번까지만 보낸다 — 시계가 어긋나도 버려지지 않게 상한은 조금 높다)
 const RATE_LIMITS = { 'p:move': 20, 'p:shoot': 6, 'w:break': 15, 'w:place': 15, 'w:bomb': 12, 'p:style': 2, 'p:emote': 2, join: 5 };
 function allowRate(socket, evt) {
   const now = Math.floor(Date.now() / 1000);
@@ -624,7 +626,20 @@ const studentOf = (classId, studentId) => {
 function playerOf(student, before) {
   const { x, y, z } = before || {};
   const pos = x === undefined ? {} : { x, y, z };
-  return { id: student.id, name: student.name, avatar: student.avatar, hat: student.inventory.hat, pet: student.inventory.pet, ...pos };
+  return { id: student.id, name: student.name, avatar: student.avatar, hat: student.inventory.hat, pet: student.inventory.pet, lv: levelOf(student), ...pos };
+}
+const levelOf = (student) => BQCore.levelOf(student.points, student.battlePoints);
+// 레벨이 바뀐 학생만 월드의 친구들에게 알린다 (저장된 점수로 서버가 계산한다 — 학생이 보낸 값은 쓰지 않는다)
+function syncLevels(cls) {
+  const w = worlds.get(cls.id);
+  if (!w) return;
+  for (const player of w.players.values()) {
+    const student = studentOf(cls.id, player.id);
+    const lv = student ? levelOf(student) : player.lv;
+    if (lv === player.lv) continue;
+    player.lv = lv;
+    io.to(`w:${cls.id}`).except(roomStudent(cls.id, player.id)).emit('p:level', { id: player.id, lv });
+  }
 }
 
 // 소켓 하나가 학급에서 나갈 때의 정리 (연결 끊김·내보내기·다시 참가 공용)
@@ -715,6 +730,7 @@ io.on('connection', (socket) => {
     if (isWorld) {
       socket.join(`w:${classId}`);
       const world = getWorld(classId);
+      syncLevels(cls); // 아래에서 내 기록을 새로 쓰기 전에, 알리지 않은 레벨이 있으면 먼저 알린다
       const before = world.players.get(studentId);
       const player = playerOf(student, before);
       world.players.set(studentId, player);
@@ -830,7 +846,18 @@ io.on('connection', (socket) => {
     // 총 단계·황금 총알은 그림에만 쓴다. 보내지 않는 옛 화면도 있다
     if ([1, 2, 3, 4, 5].includes(shot.level)) msg.level = shot.level;
     if (shot.golden === true) msg.golden = true;
+    if (BQCore.gunId(shot.gun)) msg.gun = shot.gun;
     socket.volatile.to(`w:${classId}`).emit('p:shoot', msg);
+  });
+
+  // 축제 폭죽 — 친구 화면에도 터지고, 가까운 친구는 기운을 받는다 (받는 쪽이 거리를 잰다)
+  safeOn(socket, 'p:fest', (p) => {
+    const { classId, role, studentId, world, festAt } = socket.data || {};
+    if (role !== 'student' || !world) return;
+    const spot = BQCore.festSpot(p), now = Date.now();
+    if (!spot || now - (festAt || 0) < BQCore.FEST_GAP) return;
+    socket.data.festAt = now;
+    socket.to(`w:${classId}`).emit('p:fest', { id: studentId, ...spot });
   });
 
   socket.on('disconnect', () => {

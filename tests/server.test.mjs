@@ -493,6 +493,11 @@ test('수업 한 시간: 시작 → 힌트 → 다시 도전 → 마감 → 복�
   assert.ok(kill.points > 0);
   assert.deepEqual([kill.battlePoints, kill.totalPoints], [kill.points, learn]);
   await bad(400, 'POST', 'kill', { ...me(c, b), level: 'toString' });
+  await bad(400, 'POST', 'kill', { ...me(c, b), level: 7 });
+  // 거대 보스는 200점, 1분에 한 번만
+  const boss = await ok('POST', 'kill', { ...me(c, b), level: 6 });
+  assert.deepEqual([boss.points, boss.battlePoints, boss.totalPoints], [200, kill.points + 200, learn]);
+  assert.equal((await ok('POST', 'kill', { ...me(c, b), level: 6 })).points, 0);
   assert.equal((await sa.wait('leaderboard:update', (d) => d.rankings.some((x) => x.battlePoints > 0))).rankings.find((x) => x.id === b.student.id).points, learn);
   const board = await ok('GET', `leaderboard?classId=${c.classId}`);
   assert.deepEqual(board.rankings.map((x) => x.name), ['하늘', '바다']);
@@ -630,6 +635,56 @@ test('월드 소켓: 입장·이동·블록·장식 재고·폭탄·꾸미기', 
   await join(c, '구름');
   await spy.never('student:joined');
   assert.equal(spy.seen.length, 0);
+});
+
+test('월드 소켓: 총 종류, 친구 레벨, 축제 폭죽', async () => {
+  const c = await newClass();
+  const a = await join(c, '하늘'), b = await join(c, '바다');
+  const sa = await studentSocket(c, a), sb = await studentSocket(c, b);
+  assert.deepEqual(sb.world.players.map((p) => [p.name, p.lv]), [['하늘', 1]]);
+  assert.equal((await sa.wait('p:join')).lv, 1);
+
+  // 총 종류는 1~8만 전한다 (없으면 옛 화면)
+  const shot = { x: 1, y: 1, z: 1, dx: 1, dy: 0, dz: 0 };
+  for (const [gun, want] of [[7, 7], [9, undefined], ['3', undefined], [undefined, undefined]]) {
+    sa.s.emit('p:shoot', { ...shot, level: 2, gun });
+    assert.deepEqual(await sb.wait('p:shoot'), { id: a.student.id, ...shot, level: 2, ...(want ? { gun: want } : {}) });
+  }
+
+  // 레벨은 서버가 저장된 점수로 계산해, 바뀔 때만 친구에게 알린다. 학생이 보낸 값은 쓰지 않는다
+  sa.s.emit('p:level', { id: a.student.id, lv: 100 });
+  await ok('POST', 'kill', { ...me(c, a), level: 1 });
+  assert.deepEqual(await sb.wait('p:level'), { id: a.student.id, lv: 3 }); // 사냥 120점 → 경험치 60
+  await ok('POST', 'kill', { ...me(c, a), level: 5 }); // 레벨은 그대로
+  await sb.never('p:level', 2200);
+  const quiz = await makeQuiz(c);
+  await c.t('POST', `/quizzes/${quiz.id}/launch`);
+  await answer(c, a, quiz.id, 0, 1);
+  const { lv } = await sb.wait('p:level');
+  assert.ok(lv > 3);
+  await sa.never('p:level', 50);
+  // 새로 들어온 친구와 이름이 바뀐 친구도 지금 레벨로 보인다
+  const late = await join(c, '구름');
+  const sl = await studentSocket(c, late);
+  assert.equal(sl.world.players.find((p) => p.id === a.student.id).lv, lv);
+  await c.t('PUT', `/students/${a.student.id}`, { name: '파랑' });
+  assert.equal((await sb.wait('p:join', (p) => p.id === a.student.id)).lv, lv);
+
+  // 폭죽: 자리 확인, 2초에 한 번
+  sa.s.emit('p:fest', { x: 'a', y: 1, z: 1 });
+  sa.s.emit('p:fest', { x: 5000, y: 1, z: 1 });
+  sa.s.emit('p:fest', { x: 3, y: 9.126, z: -4, id: 'fake' });
+  assert.deepEqual(await sb.wait('p:fest'), { id: a.student.id, x: 3, y: 9.13, z: -4 });
+  sa.s.emit('p:fest', { x: 3, y: 9, z: -4 });
+  await sb.never('p:fest');
+  await sa.never('p:fest', 50);
+  await new Promise((r) => { setTimeout(r, 1900); });
+  sa.s.emit('p:fest', { x: 1, y: 2, z: 3 });
+  assert.equal((await sb.wait('p:fest')).x, 1);
+  // 클래식 화면(월드 밖)에서는 쏠 수 없다
+  const out = await studentSocket(c, late, 'classic');
+  out.s.emit('p:fest', { x: 1, y: 2, z: 3 });
+  await sb.never('p:fest');
 });
 
 // ---------- 학생 관리 ----------

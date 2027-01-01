@@ -4,7 +4,8 @@
 // 제공하므로 게임 코드는 거의 그대로 동작한다.
 //
 // - 프레즌스: 접속자 명단(이름·아바타·치장)과 교사의 학급 정보. 갱신 횟수 제한이 있어 점수는 싣지 않는다
-// - 'act' 브로드캐스트: 이동·블록·발사·이모지·점수를 한 묶음으로 보낸다. 인원에 맞춰 보내는 간격을 늘린다
+// - 'act' 브로드캐스트: 이동·블록·발사·폭죽·이모지·점수를 한 묶음으로 보낸다. 인원에 맞춰 보내는 간격을 늘린다
+// - 레벨: 따로 보내지 않는다. 이미 오가는 점수로 받는 쪽이 계산한다(막 들어왔을 때만 프레즌스의 값을 쓴다)
 // - 퀴즈·맵·설정: 교사가 보낸 것만 받는다. 놓치면 교사 프레즌스의 rev를 보고 다시 요청한다
 // - 답안 보고: 교사만 구독하는 'bq:코드:t' 토픽으로 보낸다(친구들에게는 가지 않는다)
 //
@@ -16,6 +17,7 @@
   const MIN_INTERVAL = 125;     // 초당 최대 8번
   const TRACK_GAP = 8000;       // 프레즌스 갱신 최소 간격 (한도: 30초에 5번)
   const SHOT_GAP = 500;         // 발사 연출 공유는 초당 최대 2번
+  const FEST_SPREAD = 1500;     // 큰 방에서 폭죽을 앞당겨 보낼 때 흩뜨리는 시간
   const MAX_MEMBERS = 100;
   const WORLD_Y_MIN = -6;       // 엔진과 같은 값 — 기반암 층은 바꿀 수 없다
   const STAT_KEYS = ['points', 'battlePoints', 'correct', 'answered', 'repaired', 'bestStreak'];
@@ -59,6 +61,8 @@
   const cleanId = (v) => (typeof v === 'string' && /^[\w:.-]{1,60}$/.test(v) && !/^(__proto__|constructor|prototype)$/.test(v) ? v : null);
   const styleKey = (v) => (typeof v === 'string' && /^[a-z]{1,12}$/.test(v) ? v : null);
   const nameOf = (v) => (core() ? core().cleanName(v) : str(v, 16)) || '친구';
+  const levelOf = (s) => (core() ? core().levelOf(s.points, s.battlePoints) : 1);
+  const cleanLevel = (v) => Math.min(100, Math.max(1, Math.floor(n0(v))));
   function avatarOf(v) {
     const known = window.BQ && window.BQ.AVATARS;
     if (core()) v = core().avatarKey(typeof v === 'string' ? v : '');
@@ -217,6 +221,7 @@
           id, role: teacher ? 'teacher' : 'student', name: nameOf(m.name), avatar: avatarOf(m.avatar),
           hat: styleKey(m.hat), pet: styleKey(m.pet), t: n0(m.t), world: !teacher && !(Array.isArray(m.k) && m.k[0] === 0), pos: p,
           rev: Array.isArray(m.k) ? n0(m.k[1]) : 0,
+          lv: cleanLevel(Array.isArray(m.k) ? m.k[2] : 1), // 옛 화면은 레벨을 싣지 않는다
           info: teacher ? { rev: n0(m.rev), mapKey: m.map, showRanking: Boolean(m.rank), className: str(m.cls, 40), teacherName: nameOf(m.name) } : null,
         });
       }
@@ -227,7 +232,7 @@
 
     function rosterRow(id) {
       if (!roster.has(id)) {
-        const row = { id, name: '친구', avatar: 'explorer', online: false };
+        const row = { id, name: '친구', avatar: 'explorer', online: false, lv: 1 };
         for (const k of STAT_KEYS) row[k] = 0;
         roster.set(id, row);
       }
@@ -256,9 +261,20 @@
       boardTimer = setTimeout(() => { boardTimer = 0; if (!closed) app.emit('leaderboard:update', leaderboard()); }, 300);
     }
 
+    // 친구의 레벨: 아는 점수로 계산한 값과 입장할 때 알려 준 값 중 큰 쪽 (점수는 올라가기만 한다)
+    const told = new Map();      // id → 게임에 알려 준 레벨
+    const friendLevel = (id) => { const row = rosterRow(id); return Math.max(row.lv, levelOf(row)); };
+    function tellLevel(id) {
+      const lv = shown.has(id) ? friendLevel(id) : 0;
+      if (!lv || lv === told.get(id)) return;
+      told.set(id, lv);
+      app.emit('p:level', { id, lv });
+    }
     function playerInfo(m) {
       const pos = lastPos.get(m.id) || (m.pos ? { x: m.pos[0], y: m.pos[1], z: m.pos[2], yaw: 0 } : {});
-      return Object.assign({ id: m.id, name: m.name, avatar: m.avatar, hat: m.hat, pet: m.pet }, pos);
+      const lv = friendLevel(m.id);
+      told.set(m.id, lv);
+      return Object.assign({ id: m.id, name: m.name, avatar: m.avatar, hat: m.hat, pet: m.pet, lv }, pos);
     }
     function visiblePlayers(list) {
       return [...(list || members()).values()].filter((m) => m.world && m.id !== myId && !gone.has(m.id));
@@ -273,7 +289,7 @@
         if (gone.has(m.id)) { hook('onMember', m); continue; } // 교사 화면은 다시 내보내기를 알린다
         const row = rosterRow(m.id);
         if (row.name !== m.name || row.avatar !== m.avatar || !row.online) changed = true;
-        row.name = m.name; row.avatar = m.avatar; row.online = true;
+        row.name = m.name; row.avatar = m.avatar; row.online = true; row.lv = Math.max(row.lv, m.lv);
         hook('onMember', m);
       }
       for (const row of roster.values()) {
@@ -301,7 +317,7 @@
     }
     function dropStudent(id) {
       gone.add(id);
-      roster.delete(id); lastPos.delete(id); lastMoveAt.delete(id);
+      roster.delete(id); lastPos.delete(id); lastMoveAt.delete(id); lastFest.delete(id);
       if (worldReady) updateAvatars(members());
       boardSoon();
     }
@@ -316,6 +332,7 @@
       }
       for (const id of shown.keys()) if (!now.has(id)) { lastPos.delete(id); app.emit('p:leave', { id }); }
       shown = now;
+      for (const id of shown.keys()) tellLevel(id);
     }
 
     // ---- 내 프레즌스 (30초에 5번 한도 — 입장할 때와 치장이 바뀔 때만) ----
@@ -325,7 +342,7 @@
         const r = teacherRoom();
         return { id: myId, name: me.name, role: 'teacher', t: joinedAt, cls: r.className, map: r.mapKey, rank: r.showRanking ? 1 : 0, rev: r.rev };
       }
-      const s = { id: myId, name: me.name, avatar: me.avatar, role: 'student', hat: me.hat, pet: me.pet, t: joinedAt, k: [worldMode ? 1 : 0, room.rev] }; // 항목은 10개까지만 실을 수 있다
+      const s = { id: myId, name: me.name, avatar: me.avatar, role: 'student', hat: me.hat, pet: me.pet, t: joinedAt, k: [worldMode ? 1 : 0, room.rev, levelOf(me)] }; // 항목은 10개까지만 실을 수 있어 묶어 넣는다
       const pos = lastPos.get(myId);
       if (pos) s.p = [pos.x, pos.y, pos.z];
       return s;
@@ -358,12 +375,14 @@
     }
     const hasPeers = () => { for (const id of members().keys()) if (id !== myId) return true; return false; };
 
-    // 이동·발사·이모지·점수·블록 변경을 모아 한 메시지로 보낸다.
-    // 블록 변경(ops)은 버리지 않는다. 이동은 마지막 위치, 발사는 마지막 한 발만 남긴다.
-    const out = { mv: null, sh: null, em: null, st: false, stats: false, ops: [] };
-    const outEmpty = () => !out.mv && !out.sh && !out.em && !out.st && !out.stats && !out.ops.length;
+    // 이동·발사·폭죽·이모지·점수·블록 변경을 모아 한 메시지로 보낸다.
+    // 블록 변경(ops)은 버리지 않는다. 이동은 마지막 위치, 발사·폭죽은 마지막 한 발만 남긴다.
+    const out = { mv: null, sh: null, fe: null, em: null, st: false, stats: false, ops: [] };
+    const outEmpty = () => !out.mv && !out.sh && !out.fe && !out.em && !out.st && !out.stats && !out.ops.length;
+    const clearOut = () => { out.mv = out.sh = out.fe = out.em = null; out.st = out.stats = false; };
     let sendTimer = 0, tokens = 4, tokenAt = Date.now(), lastShot = 0;
-    let slotAt = 0;              // 큰 방에서 마지막으로 보낸 시각
+    let slotAt = 0;              // 큰 방에서 마지막으로 쓴 차례의 시각 (앞당겨 썼으면 미래일 수 있다)
+    let slotNext = 0;            // 큰 방에서 기다리는 다음 차례의 시각
     function kick() {
       if (sendTimer || outEmpty()) return;
       if (!main.up || !joined || !presenceSeen) return; // 붙으면 onPresenceSync가 다시 부른다
@@ -380,18 +399,36 @@
       const phase = (Math.max(0, ids.indexOf(myId)) / Math.max(1, ids.length)) * iv;
       let next = Math.floor((now - phase) / iv) * iv + phase;
       while (next <= now || next < slotAt + iv / 2) next += iv;
+      slotNext = next;
       sendTimer = setTimeout(() => { sendTimer = 0; slotAt = Date.now(); tokens = 0; tokenAt = slotAt; flush(); }, Math.max(20, next - now));
+    }
+    // 큰 방에서는 제 차례가 십몇 초 뒤일 수 있어, 폭죽은 다음 차례를 미리 당겨 쓴다 — 메시지 수는 늘지 않는다.
+    // 여럿이 한꺼번에 쏘면 한도를 넘을 수 있으므로 조금씩 흩뜨리고, 그사이 다른 친구의 폭죽이 들리면 제 차례를 기다린다.
+    const lastFest = new Map();  // id → 마지막으로 폭죽을 쏜(받은) 시각
+    let festHeard = 0, festTimer = 0;
+    function hurryFest() {
+      if (!sendTimer || sendInterval() <= 1000 || festTimer) return;
+      festTimer = setTimeout(() => {
+        festTimer = 0;
+        const now = Date.now();
+        // 이미 한 번 당겨 썼으면(slotAt이 미래) 또 당기지 않는다 — 블록 변경이 오래 밀리지 않게
+        if (!out.fe || !sendTimer || slotAt > now || now - festHeard < FEST_SPREAD) return;
+        clearTimeout(sendTimer); sendTimer = 0;
+        slotAt = slotNext;
+        flush();
+      }, Math.random() * FEST_SPREAD);
     }
     function flush() {
       if (!main.up || !joined || !presenceSeen || outEmpty()) return;
       if (!hasPeers()) {
         // 받을 사람이 없다 — 지형은 worldDiffs에 남아 있어 나중에 온 친구가 받아 간다
-        out.mv = out.sh = out.em = null; out.st = out.stats = false; out.ops.length = 0;
+        clearOut(); out.ops.length = 0;
         return;
       }
       const msg = { id: myId };
       if (out.mv) msg.mv = [out.mv.x, out.mv.y, out.mv.z, out.mv.yaw, out.mv.anim === 'walk' ? 1 : 0];
-      if (out.sh && Date.now() - lastShot >= SHOT_GAP) { msg.sh = out.sh; lastShot = Date.now(); }
+      if (out.sh) { msg.sh = out.sh; lastShot = Date.now(); }
+      if (out.fe) msg.fe = out.fe;
       if (out.em) msg.em = out.em;
       if (out.st) msg.st = [me.hat, me.pet];
       if (out.stats) msg.s = STAT_KEYS.map((k) => n0(me[k]));
@@ -400,8 +437,8 @@
         while (n < out.ops.length && (n === 0 || cells < ACT_KEYS)) { cells += out.ops[n].k ? out.ops[n].k.length : 1; n += 1; }
         msg.ops = out.ops.splice(0, n);
       }
-      out.mv = out.sh = out.em = null; out.st = out.stats = false;
-      if (Object.keys(msg).length > 1 && !raw('act', msg) && msg.ops) out.ops.unshift(...msg.ops);
+      clearOut();
+      if (!raw('act', msg) && msg.ops) out.ops.unshift(...msg.ops);
       if (out.ops.length) kick();
     }
 
@@ -412,7 +449,7 @@
       if (Array.isArray(p.s)) {
         const s = {};
         STAT_KEYS.forEach((k, i) => { s[k] = n0(p.s[i]); });
-        if (mergeStats(id, s)) { boardSoon(); hook('onStats', id, s); }
+        if (mergeStats(id, s)) { boardSoon(); tellLevel(id); hook('onStats', id, s); }
       }
       if (Array.isArray(p.st)) {
         const hat = styleKey(p.st[0]), pet = styleKey(p.st[1]);
@@ -452,7 +489,16 @@
         const shot = { id, x: n0(p.sh[0]), y: n0(p.sh[1]), z: n0(p.sh[2]), dx: n0(p.sh[3]), dy: n0(p.sh[4]), dz: n0(p.sh[5]) };
         if ([1, 2, 3, 4, 5].includes(p.sh[6])) shot.level = p.sh[6]; // 옛 화면은 여섯 칸만 보낸다
         if (p.sh[7] === 1) shot.golden = true;
+        if (core() && core().gunId(p.sh[8])) shot.gun = p.sh[8];
         app.emit('p:shoot', shot);
+      }
+      if (Array.isArray(p.fe) && core()) {
+        const spot = core().festSpot({ x: p.fe[0], y: p.fe[1], z: p.fe[2] }), now = Date.now();
+        // 보내는 쪽이 2초를 지켜도 오는 길에 간격이 조금 줄 수 있어 살짝 너그럽게 본다
+        if (spot && now - (lastFest.get(id) || 0) >= core().FEST_GAP * 0.75) {
+          lastFest.set(id, now); festHeard = now;
+          app.emit('p:fest', Object.assign({ id }, spot));
+        }
       }
       if (typeof p.em === 'string') app.emit('p:emote', { id, e: p.em.slice(0, 8) });
     }
@@ -600,7 +646,7 @@
         if (!row.online) { row.name = nameOf(r[1]); row.avatar = avatarOf(r[2]); }
         const s = {};
         STAT_KEYS.forEach((k, i) => { s[k] = n0(r[3 + i]); });
-        mergeStats(id, s);
+        if (mergeStats(id, s)) tellLevel(id);
       }
       boardSoon();
       // 맵을 바꾸는 사이에 온 예전 맵의 지형은 쓰지 않는다
@@ -813,7 +859,18 @@
           lastPos.set(myId, pos);
           out.mv = Object.assign({ anim: p.anim }, pos);
         } else if (evt === 'p:shoot') {
+          // 연발총은 1초에 여러 번 부른다 — 너무 잦은 것은 여기서 버려 이동을 보낼 차례를 쓰지 않는다
+          if (Date.now() - lastShot < SHOT_GAP) return socket;
           out.sh = [r2(p.x), r2(p.y), r2(p.z), ...['dx', 'dy', 'dz'].map((k) => Math.round(n0(p[k]) * 10000) / 10000), n0(p.level), p.golden ? 1 : 0]; // 방향은 멀리까지 곧게 날아가므로 더 자세히. 끝의 둘은 총 단계·황금 총알(그림용)
+          if (core() && core().gunId(p.gun)) out.sh.push(p.gun);
+        } else if (evt === 'p:fest') {
+          const spot = core() && core().festSpot(p), now = Date.now();
+          if (!spot || now - (lastFest.get(myId) || 0) < core().FEST_GAP) return socket;
+          lastFest.set(myId, now);
+          out.fe = [spot.x, spot.y, spot.z];
+          kick();
+          hurryFest();
+          return socket;
         } else if (evt === 'p:emote') out.em = str(p.e, 8);
         else if (evt === 'p:style') {
           me.hat = p.hat || null; me.pet = p.pet || null;
@@ -837,7 +894,7 @@
       if (closed) return;
       closed = true;
       main.shut(); reports.shut();
-      for (const t of [offlineTimer, boardTimer, trackTimer, sendTimer, syncTimer, replyTimer, missedTimer, reportTimer]) clearTimeout(t);
+      for (const t of [offlineTimer, boardTimer, trackTimer, sendTimer, festTimer, syncTimer, replyTimer, missedTimer, reportTimer]) clearTimeout(t);
       try { if (sb && sb.removeAllChannels) Promise.resolve(sb.removeAllChannels()).catch(() => {}); } catch (e) { /* noop */ }
     }
 

@@ -9,6 +9,13 @@ import { createModelBatch } from './voxel-batch.js';
 import { createVfx } from './vfx.js';
 import { createShots } from './shots.js';
 import { createHands } from './hands.js';
+import { createMoves, MOVE } from './moves.js';
+import { MAX_LEVEL, RANKS, rankOf, statsOf } from './growth.js';
+import { wearGear } from './evolve.js';
+import { gunStats, cleanStep, gunOf, FROZEN_DAMAGE } from './guns.js';
+import { createBoss } from './boss.js';
+import { BOSS_SIZE } from './boss-model.js';
+import { LOCK, STOP, FEST, METEOR, AURA, ASSIST_TOP, SQUASH_SEC, critAt, hitDamage, pickLock, createCombo, createTrigger, stopFor, knockOf, squashAt, tumbleAt } from './feel.js';
 import * as VOX from './voxel.js';
 
 // ---------- 상수 ----------
@@ -347,12 +354,44 @@ function buildCharacter(batch, avatarKey, name) {
     inst, body: inst.node, tag,
     armL: inst.joints.armL, armR: inst.joints.armR, legL: inst.joints.legL, legR: inst.joints.legR,
     phase: 0, hatInst: null, petInst: null, petT: 0, emoteSprite: null,
+    avatarKey, size: 1, gear: null, gearT: Math.random() * 9, lean: 0, look: { fly: false, fold: 0, calm: false },
   };
   return g;
+}
+// 레벨에 맞는 몸집과 칭호 장비 (보이는 것만 — 부딪히는 몸은 그대로)
+function dressCharacter(batch, g, level) {
+  const u = g.userData, rank = rankOf(level);
+  u.size = statsOf(level).size;
+  u.body.scale.setScalar(VOX.CHAR_SCALE * u.size);
+  if (!u.gear || u.gear.rank !== rank) {
+    if (u.gear) u.gear.remove();
+    u.gear = wearGear(batch, u.inst, rank, u.avatarKey);
+  }
+  u.tag.position.y = Math.max(2.32, u.gear.top * VOX.CHAR_SCALE * u.size + 0.25); // 투구·날개 위로
+}
+
+const _tumble = { turn: 0, tuck: 0 };
+// 몸짓: 구르기는 몸 가운데를 축으로 한 바퀴, 대시와 비행은 앞으로 기울인다. p = 구르기·대시가 나아간 정도(0~1)
+function poseCharacter(g, state, p, moving, dt) {
+  const u = g.userData, b = u.body, s = VOX.CHAR_SCALE * u.size, half = u.inst.model.size[1] * s / 2;
+  const { turn, tuck } = state === 'roll' ? tumbleAt(p, _tumble) : ((_tumble.turn = _tumble.tuck = 0), _tumble);
+  const to = state === 'dash' ? 0.5 : state === 'fly' ? (moving ? 0.42 : 0.12) : 0;
+  u.lean += (to - u.lean) * Math.min(1, dt * (state === 'dash' ? 30 : 12));
+  const a = turn + u.lean, h = half * (1 - 0.3 * tuck), c = Math.cos(a), n = Math.sin(a);
+  b.scale.set(s * (1 + 0.1 * tuck), s * (1 - 0.3 * tuck), s * (1 + 0.1 * tuck));
+  b.rotation.x = a;
+  // 웅크린 몸이 땅 위를 굴러가게 가운데의 높이를 맞춘다 (서면 키의 절반, 누우면 몸 두께의 절반)
+  const mid = tuck > 0 ? Math.max(h * Math.abs(c) + 0.3 * s * Math.abs(n), 0.34) : h;
+  b.position.set(0, mid - h * c, -h * n);
+  if (tuck > 0) { u.legL.rotation.x = u.legR.rotation.x = -1.7 * tuck; u.armL.rotation.x = u.armR.rotation.x = -1.3 * tuck; }
+  else if (state === 'dash') { u.legL.rotation.x = -0.9; u.legR.rotation.x = 0.9; u.armL.rotation.x = u.armR.rotation.x = 1; }
+  else if (state === 'fly') { const k = Math.sin(u.gearT * 5) * 0.1; u.legL.rotation.x = 0.28 + k; u.legR.rotation.x = 0.28 - k; u.armL.rotation.x = u.armR.rotation.x = 0.5; }
+  u.armL.rotation.z = state === 'fly' ? 0.5 : 0; u.armR.rotation.z = -u.armL.rotation.z; // 총을 든 팔은 뒤이어 hands.pose가 고친다
 }
 
 function animateCharacter(g, moving, dt) {
   const u = g.userData;
+  if (u.gear) { u.gearT += dt; u.gear.animate(u.gearT, u.look); }
   u.phase = moving ? u.phase + dt * 9 : u.phase * 0.8;
   const swing = Math.sin(u.phase) * (moving ? 0.7 : 0.05);
   u.armL.rotation.x = swing; u.armR.rotation.x = -swing;
@@ -1326,6 +1365,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     treasureOpen: [], meteor: [], animalTouch: [],
     courseStart: [], courseEnd: [], courseCancel: [], crowned: [],
     contextLost: [], contextRestored: [], zombieWarning: [], zombieHit: [], playerHurt: [],
+    dodged: [], counter: [], tired: [], combo: [], lock: [], trigger: [], festival: [], meteorLand: [], rankUp: [],
+    bossWarn: [], bossArrive: [], bossAttack: [], bossDefeat: [], bossLeave: [],
   };
   function on(evt, cb) { (listeners[evt] || (listeners[evt] = [])).push(cb); }
   function emit(evt, ...args) { for (const cb of listeners[evt] || []) cb(...args); }
@@ -1400,21 +1441,47 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   scene.add(mesh);
   scene.add(camera); // 1인칭으로 보이는 도구가 카메라에 붙는다
   const hands = createHands(batch, mesh.userData, camera);
+  // 내 발밑의 노란 고리 — 친구가 많아도 나를 바로 찾는다 (내 화면에만 보인다)
+  const footRing = batch.add(VOX.buildRing(0.66, 0.11, 0xffcf59, 0xf6ac3e, 'xz'), { shadow: null });
+  scene.add(footRing.node);
   let heldId = null, heldLook = {};
   // 고른 도구를 손에 든다: 'gun'·'pickaxe'·'bomb'·'firework'·'block'({color, top}) 또는 null(빈손)
   function setHeld(id, look = {}) { heldId = id; heldLook = look; refreshHeld(); }
-  function refreshHeld() { hands.set(heldId, heldId === 'gun' ? { level: gunLevel, golden: boostLeft > 0 } : heldLook); }
+  function refreshHeld() { hands.set(heldId, heldId === 'gun' ? { gun: gunId, level: gunLevel, golden: boostLeft > 0 } : heldLook); }
 
-  // 총 업그레이드 단계 (1~5). 단계가 높을수록 발사체 위력이 세다.
-  let gunLevel = 1;
-  const GUN_DAMAGE = [0, 12, 18, 26, 36, 50]; // index = gunLevel
-  function setGunLevel(lv, { show = false } = {}) {
-    gunLevel = Math.max(1, Math.min(5, lv | 0));
+  // ---------- 성장 ----------
+  const moves = createMoves();
+  let myLevel = 1, grown = statsOf(1);
+  // 레벨이 정하는 것: 최대 체력·기운, 공격력, 몸집, 칭호 장비, 열린 기술. 늘어난 체력은 바로 채워 준다
+  // show면 칭호가 바뀌었을 때 진화 연출을 보여 주고 'rankUp'을 알린다 (문제 창이 열려 있으면 닫힌 뒤에)
+  function setLevel(lv, { show = false } = {}) {
+    const was = rankOf(myLevel);
+    myLevel = Math.max(1, Math.min(MAX_LEVEL, Math.floor(Number(lv) || 1)));
+    grown = statsOf(myLevel);
+    player.hp = Math.min(grown.maxHp, player.hp + Math.max(0, grown.maxHp - player.maxHp));
+    player.maxHp = grown.maxHp;
+    moves.setMax(grown.stamina);
+    dressCharacter(batch, mesh, myLevel);
+    const rank = rankOf(myLevel), level = myLevel;
+    if (show && rank > was) whenSeen(() => { vfx.evolve(player.pos, rank); if (window.BQ) BQ.sound('evolve'); emit('rankUp', { level, rank, name: RANKS[rank].name }); });
+    return { level, rank, rankUp: rank > was };
+  }
+  dressCharacter(batch, mesh, 1);
+
+  // ---------- 든 총 ----------
+  // gunId = 총 번호(1~8), gunLevel = 그 총의 단계(1~5)
+  let gunId = 1, gunLevel = 1, gun = gunStats(1, 1), firing = false;
+  const trigger = createTrigger();
+  function setGun(id, step = 1, { show = false } = {}) {
+    gunId = gunOf(id).id; gunLevel = cleanStep(step); gun = gunStats(gunId, gunLevel);
     refreshHeld();
     if (show) whenSeen(() => vfx.gunUpgrade(player.pos, gunLevel));
   }
+  function setGunLevel(lv, opts) { setGun(gunId, lv, opts); }
   function getGunLevel() { return gunLevel; }
-  function gunDamage() { return GUN_DAMAGE[gunLevel] || 12; }
+  // 지금 쏠 수 있는지. hold = 누르고 있는 중(연사 간격), 아니면 눌러 쏘는 간격. 구르는 동안에는 못 쏜다
+  const canShoot = (hold = false) => !safe && moves.state !== 'roll' && trigger.ready(hold ? gun.cooldown : gun.tap);
+  function setFiring(on) { firing = Boolean(on) && !safe; }
   // 방어력 (학습/복습으로 상승) — 좀비에게 물릴 때 피해를 줄인다
   function setArmor(n) { player.armor = Math.max(0, Math.min(24, Number(n) || 0)); }
   function getPlayerHp() { return player.hp; }
@@ -1461,6 +1528,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     on = !!on;
     if (on === aim.on) return;
     aim.on = on;
+    if (!on) setFiring(false); // 총을 내려놓으면 이어 쏘기도 끝난다
     mesh.userData.tag.visible = !on; // 내 이름표도 겨누는 곳을 가리지 않게 (친구 이름표는 그대로)
     if (on) {
       const rest = skyLeft > 0 ? aim.pitchBack : cam.pitch;
@@ -1471,13 +1539,13 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
 
   // 움직임 줄이기: 화면 흔들림을 끄고 파티클·둥둥 연출을 줄인다
-  function setReducedMotion(on) { calm = !!on; if (calm) shake = kick = 0; move.value = calm ? 0 : 1; glow.setCalm(calm); atmosphere.setCalm(calm); vfx.setCalm(calm); }
+  function setReducedMotion(on) { calm = !!on; if (calm) { shake = kick = punch = stopLeft = 0; } move.value = calm ? 0 : 1; glow.setCalm(calm); atmosphere.setCalm(calm); vfx.setCalm(calm); }
   // 흔들림: 센 일일수록 크게. 겹쳐도 더하지 않고 가장 센 것만 남긴다. 문제를 읽는 동안에는 흔들지 않는다
   function addShake(v) { if (!calm && !safe) shake = Math.max(shake, v); }
   // 멀리서 난 일은 작게 들리고 덜 흔들린다. 문제를 읽는 동안에는 전투 소리를 내지 않는다
-  function soundAt(name, p, gain = 1) {
+  function soundAt(name, p, gain = 1, pitch = 1) {
     const v = safe ? 0 : gain * Math.max(0, 1 - player.pos.distanceTo(p) / 90);
-    if (v > 0.03 && window.BQ) BQ.sound(name, { volume: v });
+    if (v > 0.03 && window.BQ) BQ.sound(name, { volume: v, pitch });
   }
   function boomAt(p, radius) {
     const d = player.pos.distanceTo(p);
@@ -1485,7 +1553,15 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     addShake((radius > 4 ? 0.9 : 0.65) * Math.max(0, 1 - d / 34));
   }
   // 폭발 그림·소리·흔들림만 (친구가 터뜨린 폭탄 알림에도 쓴다)
-  function showExplosion(p, radius = 2.6) { vfx.explosion(p, { radius }); boomAt(p, radius); }
+  // 친구의 로켓은 '쐈다'와 '블록이 부서졌다' 두 소식으로 온다 → 같은 자리에서 막 터졌으면 한 번만 보여 준다
+  const lastBlast = new THREE.Vector3(0, -99, 0);
+  let blastAt = -9999;
+  function showExplosion(p, radius = 2.6) {
+    const now = performance.now();
+    if (now - blastAt < 800 && lastBlast.distanceTo(p) < 3.5) return;
+    blastAt = now; lastBlast.copy(p);
+    vfx.explosion(p, { radius }); boomAt(p, radius);
+  }
 
   // 안전 모드: 문제를 읽는 동안 물리지도, 쫓기지도 않는다. 끝나면 graceMs 동안 더 봐준다
   let safe = false, zombieHoldUntil = 0;
@@ -1496,7 +1572,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     on = !!on;
     if (on === safe) return; // 켜진 적 없이 끄기만 반복해도 무적이 생기지 않는다
     safe = on;
-    if (on) return;
+    if (on) { moves.stop(); setFiring(false); dropLock(); return; } // 하던 움직임과 겨눔을 거둔다. 남은 시간들은 그대로 멈춘다
     const until = performance.now() + Math.max(0, Number(graceMs) || 0);
     player.invulnUntil = Math.max(player.invulnUntil, until);
     zombieHoldUntil = Math.max(zombieHoldUntil, until);
@@ -1513,9 +1589,75 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     player.pos.set(SPAWN.x, SPAWN.y, SPAWN.z);
     player.vel.set(0, 0, 0);
     player.yaw = 0; // 남쪽(+Z)
+    moves.stop(); fallTop = SPAWN.y;
     cam.yaw = START_VIEW.yaw; cam.pitch = START_VIEW.pitch;
     if (aim.on) { aim.pitchBack = START_VIEW.pitch; aim.pitchTo = AIM_PITCH; }
     cancelCourse();
+  }
+
+  // ---------- 구르기·대시·비행 ----------
+  const _ctx = { grounded: false, swimming: false, jumpHeld: false, jetFuel: 0, airDash: false, canFly: true, height: 0 }; // 매 프레임 다시 쓴다
+  let inWater = false, airDash = false, fallTop = 0, auraT = 0;
+  function moveCtx() {
+    const c = _ctx;
+    c.grounded = player.grounded; c.swimming = inWater; c.jumpHeld = jumpHeld && !safe; c.jetFuel = jetFuel;
+    c.airDash = grown.airDash && !courseActive; c.canFly = !courseActive; // 하늘 달리기 기록은 발로만 잰다
+    c.height = player.pos.y - 0.5 - hillAt(Math.round(player.pos.x), Math.round(player.pos.z));
+    return c;
+  }
+  // 막대·방향키 쪽, 없으면 바라보는 쪽(겨누는 중에는 카메라 앞)
+  function wayToGo() {
+    const m = input.move, sin = Math.sin(cam.yaw), cos = Math.cos(cam.yaw);
+    if (m.lengthSq() > 0.01) return _dir.set(m.x * cos - m.y * sin, 0, -m.x * sin - m.y * cos);
+    return aim.on ? _dir.set(-sin, 0, -cos) : _dir.set(Math.sin(player.yaw), 0, Math.cos(player.yaw));
+  }
+  function burstMove(kind) {
+    if (safe) return false;
+    const d = wayToGo(), ctx = moveCtx();
+    if (player.coyote > 0) ctx.grounded = true; // 턱을 막 벗어난 순간에도 구른다
+    const ok = kind === 'roll' ? moves.tryRoll(d.x, d.z, ctx) : moves.tryDash(d.x, d.z, ctx);
+    if (!ok) { if (moves.tired && window.BQ) BQ.sound('tired', { volume: 0.5 }); return false; }
+    airDash = kind === 'dash' && !player.grounded && !inWater;
+    if (window.BQ) BQ.sound(kind);
+    return true;
+  }
+  const roll = () => burstMove('roll'), dash = () => burstMove('dash');
+  // 별똥 착지(Lv 50): 여섯 칸 넘게 떨어지면 둘레의 좀비가 다친다
+  function meteorLand(drop) {
+    const damage = Math.min(METEOR.most, METEOR.damage + (drop - METEOR.fall) * METEOR.more);
+    vfx.meteorLand(player.pos, Math.min(1.5, 0.7 + drop / 20));
+    if (window.BQ) BQ.sound('bossLand', { volume: 0.6, pitch: 1.5 });
+    addShake(0.5);
+    damageZombiesInRadius(player.pos, METEOR.radius, damage, { knock: 1.6 });
+    emit('meteorLand', { drop });
+  }
+  // 신의 기운(Lv 100): 4초마다 가까운 좀비를 밀어낸다
+  function updateAura(dt) {
+    if (safe) return;
+    vfx.aura(player.pos, rankOf(myLevel), dt);
+    if (!grown.aura || (auraT += dt) < AURA.every) return;
+    let any = false;
+    for (const z of zombies) {
+      const dx = z.position.x - player.pos.x, dz = z.position.z - player.pos.z;
+      if (Math.hypot(dx, dz) > AURA.radius || Math.abs(z.position.y - player.pos.y) > 4) continue;
+      shove(z, dx, dz, knockOf(AURA.push, z.scale.x)); any = true;
+    }
+    if (any) { auraT = 0; vfx.ring(player.pos, 0.6, AURA.radius, 0.45, 0xffcf59); }
+  }
+  // 발밑 고리: 땅을 따라다니고, 지붕 아래에서는 바닥 색에 가까워지고, 1인칭에서는 숨는다
+  let roofT = 0;
+  function updateFootRing(dt) {
+    const n = footRing.node, g = nearView ? null : surfaceBelow(player.pos.x, player.pos.y, player.pos.z);
+    n.visible = g !== null;
+    if (g === null) return;
+    n.position.set(player.pos.x, g + 0.12, player.pos.z);
+    n.scale.setScalar(Math.max(0.5, 1 - (player.pos.y - g) * 0.04)); // 높이 날수록 작게
+    if ((roofT -= dt) > 0) return;
+    roofT = 0.25;
+    const x = Math.round(player.pos.x), z = Math.round(player.pos.z), y = Math.round(player.pos.y);
+    let roof = false;
+    for (let k = y + 2; k <= y + 8 && !roof; k++) roof = solid(x, k, z);
+    batch.setTint(footRing, roof ? groundTint() ?? 0x88756d : null, 0.6);
   }
 
   function physicsStep(dt) {
@@ -1538,7 +1680,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const bodyDef = BLOCK_TYPES[typeAt(ccx, Math.round(player.pos.y + 0.5), ccz)] || null;
     const footDef = BLOCK_TYPES[typeAt(ccx, Math.round(player.pos.y - 0.3), ccz)] || null;
     const belowDef = BLOCK_TYPES[typeAt(ccx, Math.round(player.pos.y) - 1, ccz)] || null;
-    const swimming = !!(bodyDef && bodyDef.swim);
+    const swimming = inWater = !!(bodyDef && bodyDef.swim);
 
     // 용암: 발/몸 셀이 hazard면 리스폰
     if ((bodyDef && bodyDef.hazard) || (footDef && footDef.hazard)) {
@@ -1568,6 +1710,14 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     } else {
       player.vel.x = dx; player.vel.z = dz;
     }
+    // 구르기·대시는 걷기 대신 속도를 정한다. 안전 모드에서는 부르지 않아 기운도 반격 시간도 멈춘다
+    const act = safe ? null : moves.update(dt, moveCtx()), rushing = Boolean(act && act.move);
+    if (rushing) {
+      player.vel.x = act.move.x; player.vel.z = act.move.z;
+      player.yaw = Math.atan2(moves.dir.x, moves.dir.z); player.moving = true;
+      _was.copy(player.pos);
+    }
+    if (act && act.tiredNow) { vfx.tired(player.pos); if (window.BQ) BQ.sound('tired'); emit('tired', {}); }
     if (swimming) {
       // 수영: 중력 1/4, 최대 낙하 3, 점프키를 누르고 있으면 위로 헤엄
       player.vel.y = Math.max(player.vel.y - PLAYER.GRAVITY * 0.25 * dt, -3);
@@ -1602,13 +1752,15 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       }
     }
 
-    // 제트팩: 점프 버튼을 누르고 있고 연료가 있으면 상승 (지상에서는 소모 없음)
-    if (!swimming && jumpHeld && jetFuel > 0 && !player.grounded) {
-      player.vel.y = Math.min(player.vel.y + 55 * dt, 7.5);
-      jetFuel = Math.max(0, jetFuel - dt);
-      jetting = true;
-      if (now > jetSoundAt && window.BQ) { jetSoundAt = now + 150; BQ.sound('jet'); }
-    }
+    // 점프를 누르고 있으면 난다 (제트팩 연료를 먼저, 그다음 기운). 지치면 활공
+    if (act && act.fly) {
+      player.vel.y = Math.min(player.vel.y + 55 * dt, act.rise);
+      jetFuel = Math.max(0, jetFuel - act.fuelUsed);
+      jetting = act.fuelUsed > 0;
+      if (!jetting) vfx.fly(player.pos);
+      if (now > jetSoundAt && window.BQ) { jetSoundAt = now + (jetting ? 150 : 200); BQ.sound(jetting ? 'jet' : 'fly'); }
+    } else if (act && act.glide) player.vel.y = Math.max(player.vel.y, -MOVE.glide);
+    if (rushing && airDash) player.vel.y = 0; // 공중 대시는 떨어지지 않고 곧게
 
     const wasAir = !player.grounded, fall = -player.vel.y; // 착지 먼지의 크기를 정한다
     // 서브스텝으로 터널링 방지
@@ -1651,6 +1803,16 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
         player.pos.y = ny;
       }
     }
+    // 거대 보스의 몸속에 서 있지 않게 밀려난다 (구르는 중에는 다리 사이로 빠져나간다)
+    const out = moves.invulnerable ? null : boss.pushOut(player.pos.x, player.pos.y, player.pos.z);
+    if (out) {
+      const k = Math.min(1, 9 * dt / Math.hypot(out.x, out.z)), ox = out.x * k, oz = out.z * k;
+      for (const [x, z] of [[ox, oz], [-oz, ox], [oz, -ox]]) { // 뒤가 막혔으면 옆으로 돌아 나온다
+        if (aabbSolid(player.pos.x + x, player.pos.y, player.pos.z + z)) continue;
+        player.pos.x += x; player.pos.z += z;
+        break;
+      }
+    }
     // 접지 판정 (아래로 살짝 밀어보기)
     player.grounded = aabbSolid(player.pos.x, player.pos.y - 0.05, player.pos.z) && player.vel.y <= 0;
     if (wantStep && player.grounded && autoStep && !aabbSolid(player.pos.x, player.pos.y + 1.02, player.pos.z)) {
@@ -1663,11 +1825,15 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       if (wasAir && fall > 7 && !swimming) {
         vfx.land(player.pos, (fall - 4) / 14, groundTint());
         if (fall > 12 && window.BQ) BQ.sound('land');
+        const drop = fallTop - player.pos.y;
+        if (grown.meteor && drop >= METEOR.fall && !safe) meteorLand(drop);
       }
+      fallTop = player.pos.y;
       player.jumpsUsed = 0;
       player.coyote = 0.12;
     } else {
       player.coyote = Math.max(0, player.coyote - dt);
+      fallTop = swimming || (act && (act.fly || act.glide)) ? player.pos.y : Math.max(fallTop, player.pos.y); // 날거나 활공한 높이는 떨어진 것으로 치지 않는다
     }
 
     // 트램펄린: 발밑 블록이 bouncy면 크게 튀어오른다
@@ -1685,22 +1851,29 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     if (player.pos.y < -25) respawn();
 
     mesh.position.copy(player.pos);
-    // 총을 들면 몸도 십자선 쪽을 본다 (보이는 것만 — 걷는 방향·보내는 위치는 그대로)
-    const face = aim.on && now >= player.faceUntil ? cam.yaw + Math.PI : player.yaw;
-    mesh.rotation.y += aim.on && !calm ? turnBy(face - mesh.rotation.y) * Math.min(1, dt * 18) : turnBy(face - mesh.rotation.y);
-    animateCharacter(mesh, player.moving, dt);
-    hands.pose(dt, aim.on ? 1 : 0, nearView, camera.aspect);
+    // 총을 들면 몸도 십자선 쪽을 본다 (보이는 것만 — 걷는 방향·보내는 위치는 그대로). 구르고 대시할 때는 가는 쪽을 본다
+    const doing = moves.state, facing = aim.on && !rushing && now >= player.faceUntil, face = facing ? cam.yaw + Math.PI : player.yaw;
+    mesh.rotation.y += facing && !calm ? turnBy(face - mesh.rotation.y) * Math.min(1, dt * 18) : turnBy(face - mesh.rotation.y);
+    const look = mesh.userData.look;
+    look.fly = doing === 'fly'; look.calm = calm; look.fold += ((aim.on || doing === 'roll' ? 1 : 0) - look.fold) * Math.min(1, dt * 10);
+    animateCharacter(mesh, player.moving && !look.fly, dt);
+    poseCharacter(mesh, doing, rushing ? moves.t / MOVE[doing === 'dash' ? 'dash' : 'roll'].sec : 0, player.moving, dt);
+    hands.pose(dt, aim.on && doing !== 'roll' ? 1 : 0, nearView, camera.aspect);
+    if (rushing) { if (doing === 'dash') vfx.dash(_was, player.pos); else vfx.roll(player.pos, moves.dir); }
+    updateFootRing(dt);
+    updateAura(dt);
     wearJetpack();
     if (jetting) { jetting = false; jetFire(); }
 
     // 걸음 먼지와 빠른 신발의 바람
-    if (!player.moving) return;
+    if (!player.moving || rushing) return;
     _dir.set(Math.sin(player.yaw), 0, Math.cos(player.yaw));
     if (now < player.speedBoostUntil) vfx.speed(player.pos, _dir);
     if (player.grounded && (stepT -= dt) <= 0) { stepT = 0.3; vfx.step(player.pos, groundTint()); }
   }
+  const DEG = Math.PI / 180;
   const turnBy = (a) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2; // 가까운 쪽으로 도는 각도
-  const _dir = new THREE.Vector3(), _at = new THREE.Vector3(), _down = new THREE.Vector3(0, -1, 0);
+  const _dir = new THREE.Vector3(), _at = new THREE.Vector3(), _was = new THREE.Vector3(), _down = new THREE.Vector3(0, -1, 0);
   let jetting = false, jetSoundAt = 0, stepT = 0;
   function groundTint() {
     const t = typeAt(Math.round(player.pos.x), Math.round(player.pos.y) - 1, Math.round(player.pos.z));
@@ -1718,7 +1891,18 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   let nearView = false;
   const _right = new THREE.Vector3(), _flat = new THREE.Vector3(), _shift = new THREE.Vector3();
   let duck = 0; // 카메라를 낮춘 정도 (0~1)
+  // 화각: 저격총을 겨누면 좁아지고(확대), 대시하는 순간에는 살짝 넓어진다
+  const FOV = 70;
+  let fov = FOV;
+  function updateFov(dt) {
+    const zoom = aim.on && heldId === 'gun' && !safe ? gun.zoom : 1;
+    const to = 2 / DEG * Math.atan(Math.tan(FOV / 2 * DEG) / zoom) + (moves.state === 'dash' && !calm ? 7 : 0);
+    fov += (to - fov) * (calm ? 1 : Math.min(1, dt * 12));
+    if (Math.abs(fov - camera.fov) < 0.02) return;
+    camera.fov = fov; camera.updateProjectionMatrix();
+  }
   function updateCamera(dt) {
+    updateFov(dt);
     // 조준 전환은 약 0.2초에 걸쳐 부드럽게 (움직임 줄이기에서는 바로)
     aim.k = calm ? (aim.on ? 1 : 0) : Math.max(0, Math.min(1, aim.k + (aim.on ? dt : -dt) * 5));
     if (skyLeft > 0 && (skyLeft -= dt) <= 0) { aim.pitchTo = aim.pitchBack; aim.pitchBack = null; }
@@ -1899,7 +2083,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     return bomb;
   }
   const GROUND_BLAST = 0.6;
-  function explodeAt(pos, { radius = 2.6, remote, depth = 0 } = {}) {
+  // hit = 좀비에게 주는 피해와 밀치기, push = 내가 가까우면 튕겨 나가는지 (내 로켓은 나를 밀지 않는다)
+  function explodeAt(pos, { radius = 2.6, remote, depth = 0, hit = { damage: 160 * grown.power, knock: 1.6 }, push = true, sound = null } = {}) {
     // 파괴 가능한 블록 수집
     const destroyed = [];
     const r = Math.ceil(radius);
@@ -1918,6 +2103,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     // 연출 — 줄줄이 터질 때는 vfx가 번쩍임을 한 번으로 묶고 수를 제한한다
     vfx.explosion(pos, { radius });
     boomAt(pos, radius);
+    if (sound) soundAt(sound, pos);
     // TNT 연쇄 폭발 — 이번 폭발로 부서진 TNT를 다시 터뜨린다 (깊이 제한으로 폭주 방지)
     if (depth < 4) {
       for (const d of destroyed) {
@@ -1929,9 +2115,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
     // 좀비 폭발 피해 (범위 내 좀비에게 큰 피해)
     // 친구가 터뜨린 것은 내 점수가 되지 않는다
-    if (!remote) damageZombiesInRadius(pos, radius + 0.6, 160);
+    if (!remote) damageZombiesInRadius(pos, radius + 0.6, hit.damage, hit);
     // 플레이어 넉백 — 밀린 위치가 블록 속이면 밀지 않는다 (벽 끼임 방지)
-    if (!remote) {
+    if (!remote && push) {
       const d = player.pos.clone().sub(pos);
       const dist = d.length();
       if (dist < radius + 1.5) {
@@ -1976,29 +2162,35 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   function getBulletBoost() { return boostLeft; }
   // 총구의 번쩍임과 불꽃 줄기는 손에 든 총에서, 판정은 origin(가슴)에서 시작한다
   // 친구가 쏘면 id의 캐릭터가 잠깐 총을 꺼내 든다
-  function shootFrom(origin, dir, { remote = false, id = null, level = gunLevel, golden = !remote && boostLeft > 0 } = {}) {
+  // gun = 총 번호, boost = 반격 배수 (맞힐 때 피해에 곱한다)
+  function shootFrom(origin, dir, { remote = false, id = null, gun: which = remote ? 1 : gunId, level = gunLevel, golden = !remote && boostLeft > 0, boost = 1 } = {}) {
     const r = remote ? remotes.get(id) : null, from = origin.clone().addScaledVector(dir, 0.6);
-    let gun = remote ? null : hands;
+    const stats = gunStats(which, level);
+    which = gunOf(which).id; level = cleanStep(level);
+    let held = remote ? null : hands;
     if (r) {
-      gun = r.hands || (r.hands = createHands(batch, r.mesh.userData));
-      gun.set('gun', { level, golden });
+      held = r.hands || (r.hands = createHands(batch, r.mesh.userData));
+      held.set('gun', { gun: which, level, golden });
       r.gunLeft = REMOTE_GUN_SEC;
       // 소식이 드문드문 오면 캐릭터가 아직 쏜 자리까지 걸어오지 못했다 → 얼른 따라붙게 하고, 불꽃은 진짜 쏜 자리에서 시작한다
       if (!r.seen) updateRemote(id, { x: origin.x, y: origin.y - 1.4, z: origin.z, yaw: r.target.yaw, anim: 'idle' });
       r.left = Math.min(r.left, 0.15);
       if (Math.hypot(dir.x, dir.z) > 0.05) r.mesh.rotation.y = r.target.yaw = Math.atan2(dir.x, dir.z);
     }
-    if (gun) {
-      gun.pose(0, 1, gun.near, camera.aspect);
+    if (held) {
+      held.pose(0, 1, held.near, camera.aspect);
       const there = !r || Math.hypot(r.mesh.position.x - origin.x, r.mesh.position.z - origin.z) < 1.5;
-      if (there && gun.muzzle(_at) && gunClear(origin, gun.near)) from.copy(_at);
+      if (there && held.muzzle(_at) && gunClear(origin, held.near)) from.copy(_at);
     }
-    const again = vfx.muzzle(from, dir, { level, golden, remote }); // 빠르게 연달아 쏘는 중이면 반동도 작게 — 화면이 계속 들썩이지 않는다
-    if (gun) gun.recoil(again ? 0.5 : 1);
-    shots.fire(origin, dir, { from, remote, level, golden });
-    const name = golden ? 'shootGold' : 'shoot' + level;
+    const again = vfx.muzzle(from, dir, { level, golden, remote, gun: which }); // 빠르게 연달아 쏘는 중이면 반동도 작게 — 화면이 계속 들썩이지 않는다
+    if (held) held.recoil(again ? 0.5 : 1);
+    shots.fire(origin, dir, { from, remote, level, golden, gun: which, stats, boost });
+    const name = which > 1 ? 'gun' + which : golden ? 'shootGold' : 'shoot' + level;
     if (remote) soundAt(name, origin, 0.6);
-    else { if (window.BQ) BQ.sound(name); if (!calm) kick = again ? 0.4 : 1; }
+    else {
+      if (window.BQ) BQ.sound(name, { volume: 1, pitch: which > 1 && golden ? 1.15 : 1 });
+      if (!calm) { kick = again ? 0.4 : 1; kickBy = which > 1 ? 0.003 + stats.shake * 0.02 : 0.004 + level * 0.0022; }
+    }
   }
   const REMOTE_GUN_SEC = 4;
   // 총구가 벽 속이면 가슴 앞에서 시작한다. 1인칭의 작은 총은 같은 자리에 보이는 만큼 멀리 밀어 준다
@@ -2012,14 +2204,14 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     return !solid(Math.round(_at.x), Math.round(_at.y), Math.round(_at.z));
   }
   // 겨눌 곳 찾기: 화면 반직선에서 "내 캐릭터보다 먼" 첫 좀비·블록 (카메라와 나 사이의 것은 무시)
-  const AIM_FAR = 160, ASSIST_RANGE = 25, ASSIST_ANGLE = 12 * Math.PI / 180;
+  const AIM_FAR = 160;
   function aimPoint(ray, { from, zombie, dist }) {
-    return zombie ? zombieBody(zombie, from.y + ray.direction.y * dist) : from.addScaledVector(ray.direction, dist);
+    return zombie && zombie !== GIANT ? zombieBody(zombie, from.y + ray.direction.y * dist, 1.75) : from.addScaledVector(ray.direction, dist);
   }
   function aimHit(ray, chest, pad) {
     const skip = Math.max(0, chest.clone().sub(ray.origin).dot(ray.direction)) + 0.5;
     const from = ray.origin.clone().addScaledVector(ray.direction, skip);
-    const zHit = zombieHitByRay(from, ray.direction, AIM_FAR, pad);
+    const zHit = targetByRay(from, ray.direction, AIM_FAR, pad);
     const bHit = raycastVoxel(from, ray.direction, AIM_FAR);
     if (zHit && (!bHit || zHit.t < bHit.dist)) return { from, zombie: zHit.z, dist: zHit.t };
     return { from, zombie: null, dist: bHit ? bHit.dist + 0.05 : AIM_FAR };
@@ -2028,12 +2220,11 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   // 버튼으로 쏠 때 겨누는 곳: 조준 도움 → 화면 가운데. 카메라가 옆에 서 있어서 가까운 벽을 보면 총알이 옆으로 비스듬해진다
   // → 좀비가 아니면 바라보는 쪽에서 12도까지만 꺾어 캐릭터 정면으로 곧게 내보낸다
   function buttonAim(chest) {
-    const near = assistTarget(chest);
-    if (near) return near;
-    const ray = centreRay(), hit = aimHit(ray, chest, 0.1), to = aimPoint(ray, hit);
-    if (hit.zombie) return to;
+    const ray = centreRay(), hit = aimHit(ray, chest, 0.1), held = findLock(chest), to = aimPoint(ray, hit);
+    if (hit.zombie && (!held || hit.zombie === held)) return to; // 십자선이 몸에 딱 맞으면 그 자리로 — 머리를 겨누면 급소
+    if (held) return lockPoint(held, chest.y);
     const dx = to.x - chest.x, dz = to.z - chest.z, fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
-    const off = Math.atan2(dx * fz - dz * fx, dx * fx + dz * fz), keep = Math.max(-ASSIST_ANGLE, Math.min(ASSIST_ANGLE, off));
+    const off = Math.atan2(dx * fz - dz * fx, dx * fx + dz * fz), keep = Math.max(-LOCK.cone, Math.min(LOCK.cone, off));
     if (off === keep) return to;
     const far = Math.hypot(dx, dz), c = Math.cos(keep) * far, n = Math.sin(keep) * far;
     return to.set(chest.x + fx * c + fz * n, to.y, chest.z + fz * c - fx * n);
@@ -2043,37 +2234,61 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   function aimSpot() {
     if (!aim.on || safe) return null;
     const chest = chestOf(), dir = buttonAim(chest).sub(chest).normalize();
-    const wall = raycastVoxel(chest, dir, AIM_FAR), z = zombieHitByRay(chest, dir, wall ? wall.dist : AIM_FAR);
+    const wall = raycastVoxel(chest, dir, AIM_FAR), z = targetByRay(chest, dir, wall ? wall.dist : AIM_FAR);
     const at = toScreen(chest.addScaledVector(dir, z ? z.t : wall ? wall.dist : AIM_FAR));
     return at && { ...at, zombie: Boolean(z) };
   }
-  // 좀비 몸통의 한 점 (높이는 y에 가깝게)
-  function zombieBody(z, y) {
+  // 좀비 몸통의 한 점 (높이는 y에 가깝게, top = 크기 1일 때 가장 높은 곳)
+  function zombieBody(z, y, top = 1.4) {
     const s = z.scale.x;
-    return new THREE.Vector3(z.position.x, Math.max(z.position.y + 0.4 * s, Math.min(z.position.y + 1.4 * s, y)), z.position.z);
+    return new THREE.Vector3(z.position.x, Math.max(z.position.y + 0.4 * s, Math.min(z.position.y + top * s, y)), z.position.z);
   }
-  // 버튼·F키용 가벼운 조준 도움: 바라보는 쪽 12도·25칸 안에서 벽에 가리지 않은 좀비
-  function assistTarget(chest) {
+  // ----- 겨눔 붙이기: 바라보는 쪽 12도 안의 적을 붙잡고, 16도를 벗어날 때까지 놓지 않는다 -----
+  const GIANT = { giant: true, crit: false }; // 과녁 목록에서 쿵쿵 대왕을 가리키는 표식
+  const lockPoint = (z, y) => { if (z !== GIANT) return zombieBody(z, y, ASSIST_TOP); const b = boss.body(); return new THREE.Vector3(b.x, b.y, b.z); };
+  const foes = []; // 후보 기록은 만들어 둔 것을 다시 쓴다
+  let locked = null, lockT = 0;
+  function dropLock() { locked = null; }
+  function findLock(chest) {
     const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
-    let best = null;
-    for (const z of zombies) {
-      const dx = z.position.x - chest.x, dz = z.position.z - chest.z, d = Math.hypot(dx, dz);
-      if (d > ASSIST_RANGE) continue;
-      const along = dx * fx + dz * fz, angle = Math.acos(Math.max(-1, Math.min(1, along / (d || 1e-6))));
-      if (along <= 0 && d > 0.6) continue;
-      // 코앞의 좀비는 각도가 크게 벌어지므로 옆으로 0.9칸까지 봐준다
-      if (angle > ASSIST_ANGLE && Math.abs(dx * fz - dz * fx) > 0.9) continue;
-      const score = angle + d * 0.012;
-      if (best && score >= best.score) continue;
-      const to = zombieBody(z, chest.y), v = to.clone().sub(chest), len = v.length();
-      const wall = len > 0.3 ? raycastVoxel(chest, v.divideScalar(len), len) : null;
-      if (wall && wall.dist < len - 0.3) continue;
-      best = { score, to };
-    }
-    return best && best.to;
+    let n = 0;
+    const put = (id, x, z, wide, far) => {
+      const o = foes[n] || (foes[n] = {}), dx = x - chest.x, dz = z - chest.z, d = Math.hypot(dx, dz), along = dx * fx + dz * fz;
+      n++;
+      o.id = id; o.dist = d; o.far = far; o.side = dx * fz - dz * fx;
+      o.angle = Math.max(0, Math.acos(Math.max(-1, Math.min(1, along / (d || 1e-6)))) - Math.atan(wide / (d || 1e-6)));
+    };
+    for (const z of zombies) put(z, z.position.x, z.position.z, 0, LOCK.range);
+    if (boss.active) { const b = boss.body(); put(GIANT, b.x, b.z, BOSS_SIZE.body * 0.7, LOCK.boss); }
+    for (let i = n; i < foes.length; i++) foes[i].id = null; // 죽은 좀비를 붙들고 있지 않게
+    const was = locked;
+    locked = pickLock(n === foes.length ? foes : foes.slice(0, n), locked, (z) => {
+      const v = lockPoint(z, chest.y).sub(chest), len = v.length(), wall = len > 0.3 ? raycastVoxel(chest, v.divideScalar(len), len) : null;
+      return !wall || wall.dist >= len - (z === GIANT ? BOSS_SIZE.body : 0.3);
+    });
+    if (locked && locked !== was) { if (window.BQ) BQ.sound('lock'); emit('lock', { boss: locked === GIANT }); }
+    return locked;
+  }
+  // 1초에 열 번쯤 다시 고르고, 붙잡은 적의 자리는 lockInfo가 물을 때마다 잰다
+  function updateLock(dt) {
+    if (!aim.on || heldId !== 'gun' || safe) { locked = null; return; }
+    if ((lockT -= dt) <= 0) { lockT = 0.1; findLock(chestOf()); }
+  }
+  // 붙잡은 적의 화면 자리와 체력. x, y = 가운데, w, h = 크기(CSS 픽셀) — 겨눔 괄호용
+  function lockInfo() {
+    if (!locked || safe) return null;
+    const big = locked === GIANT ? boss.info() : null, u = big ? null : locked.userData;
+    if (big === null && !u) { locked = null; return null; }
+    const x = big ? big.x : locked.position.x, y = big ? big.y : locked.position.y, z = big ? big.z : locked.position.z, tall = big ? BOSS_SIZE.height * 0.85 : 1.85 * locked.scale.x;
+    const a = toScreen(_at.set(x, y, z)), b = toScreen(_at.set(x, y + tall, z));
+    if (!a || !b) return null;
+    const h = Math.abs(a.y - b.y);
+    return { id: big ? 'boss' : locked.id, boss: Boolean(big), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, w: h * (big ? 0.8 : 0.62), h, name: big ? big.name : ZOMBIE_TYPES[u.level].name, hp: big ? big.hp : Math.max(0, u.hp), maxHp: big ? big.maxHp : u.maxHp };
   }
   // 플레이어 사격 — 가슴에서 겨눈 곳으로 곧게. 좌표가 있으면 탭한 곳, 없으면 십자선 + 조준 도움
-  function shoot(clientX, clientY) {
+  // hold = 누르고 있어서 이어 나가는 발. 구르는 중이거나 아직 준비가 안 됐으면 쏘지 않고 null을 준다
+  function shoot(clientX, clientY, { hold = false } = {}) {
+    if (!canShoot(hold)) return null;
     const chest = chestOf(), tapped = Number.isFinite(clientX) && Number.isFinite(clientY);
     const ray = tapped ? screenRay(clientX, clientY).ray : centreRay();
     const dir = (tapped ? aimPoint(ray, aimHit(ray, chest, 0.35)) : buttonAim(chest)).sub(chest);
@@ -2084,35 +2299,84 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       player.faceUntil = performance.now() + 400;
       mesh.rotation.y = player.yaw;
     }
+    const counter = moves.takeCounter(), golden = boostLeft > 0; // 구르기로 피한 뒤의 첫 발은 두 배
+    if (counter) emit('counter', {});
+    trigger.fire(hold ? gun.cooldown : 0);
     // 판정은 가슴에서 바로 시작한다 — 코앞의 좀비나 맞붙은 벽을 건너뛰지 않게
-    shootFrom(chest, dir);
-    return { origin: chest, dir };
+    shootFrom(chest, dir, { golden, boost: counter ? 2 : 1 });
+    return { origin: chest, dir, gun: gunId, level: gunLevel, golden, ammo: gun.ammo, counter };
+  }
+  let dryT = 0;
+  // 누르고 있으면 총의 빠르기대로 'trigger'를 알린다 → main.js가 탄약을 확인하고 shoot(…, {hold: true})을 부른다
+  function updateTrigger(dt) {
+    if (safe) return;
+    trigger.tick(dt); dryT = Math.max(0, dryT - dt);
+    for (let n = 0; firing && !dryT && n < 2 && canShoot(true); n++) {
+      emit('trigger', {});
+      if (canShoot(true)) dryT = 0.5; // 탄약이 없어 쏘지 못했다 → 매 프레임 다시 묻지 않는다
+    }
+  }
+  // 번개가 옮겨 가거나 별빛이 함께 터질 곁의 적들. 벽 뒤는 뺀다
+  function foesNear(at, radius, skip) {
+    const found = [], clear = (to, slack) => { const v = to.clone().sub(at), len = v.length(), wall = len > 0.4 ? raycastVoxel(at, v.divideScalar(len), len) : null; return !wall || wall.dist >= len - slack; };
+    for (const z of zombies) {
+      if (skip && skip.has(z)) continue;
+      const to = zombieBody(z, at.y);
+      if (to.distanceTo(at) <= radius && clear(to, 0.4)) found.push({ z, at: to });
+    }
+    if (boss.active && !(skip && skip.has(GIANT))) {
+      const b = boss.body(), v = new THREE.Vector3(b.x, b.y, b.z).sub(at), d = v.length(), to = at.clone().addScaledVector(v, Math.max(0, d - BOSS_SIZE.body) / (d || 1));
+      if (to.distanceTo(at) <= radius && clear(to, 0.4)) found.push({ z: GIANT, at: to });
+    }
+    return found;
+  }
+  // 총알 길에서 가장 가까운 과녁 (좀비 또는 쿵쿵 대왕)
+  function targetByRay(origin, dir, maxT, pad = 0, skip = null) {
+    const best = zombieHitByRay(origin, dir, maxT, pad, skip);
+    const big = skip && skip.has(GIANT) ? null : boss.hitRay(origin, dir, best ? best.t : maxT, pad);
+    if (!big) return best;
+    GIANT.crit = big.crit;
+    return { z: GIANT, t: big.t };
   }
   let onProjectileHit = null;
   const shots = createShots({
-    blockHit: raycastVoxel, zombieHit: zombieHitByRay, vfx,
-    onZombie(p, z, at) {
-      vfx.zombieHit(_dir.copy(at).addScaledVector(p.dir, 0.55), p.dir, { level: p.level, golden: p.golden, color: ZOMBIE_TYPES[z.userData.level].color });
-      damageZombie(z, gunDamage() * (p.golden ? 2 : 1), at);
+    blockHit: raycastVoxel, targetsHit: targetByRay, near: foesNear, vfx,
+    onZombie(p, z, at, { damage, pierced, chained, splash }) {
+      const s = p.stats, big = z === GIANT, direct = !chained && !splash, u = big ? null : z.userData;
+      if (!big && !zombies.includes(z)) return;
+      const crit = direct && (big ? GIANT.crit : critAt(at.y, z.position.y, z.scale.x));
+      const amount = hitDamage(damage, { power: grown.power, golden: p.golden, party: party > 0, crit: crit ? s.crit : 0, frozen: u && u.frozenT > 0 ? FROZEN_DAMAGE : 1, boost: p.boost });
+      vfx.zombieHit(_dir.copy(at).addScaledVector(p.dir, big ? 0 : 0.55), p.dir, { level: p.level, golden: p.golden, color: big ? 0x9a73cb : ZOMBIE_TYPES[u.level].color, gun: p.gun, crit });
+      const more = { dir: p.dir, crit, knock: chained ? 0 : s.knock, counter: p.boost > 1, stop: direct ? s.stop : 0, share: 1 / s.pellets, direct, zap: chained > 0, pierced };
+      if (big) hitBoss(amount, at, more);
+      else { if (s.slow && direct) chillZombie(z, s); damageZombie(z, amount, at, more); }
+    },
+    onRocket(p, at, { z, hit }) {
+      const pos = at.clone().addScaledVector(p.dir, -0.25), s = p.stats;
+      if (hit && BLOCK_TYPES[hit.type].explosive) { blowTnt(hit, p.remote); return; }
+      if (p.remote) { showExplosion(pos, s.radius); return; } // 부서진 블록은 쏜 친구가 따로 알려 준다
+      const gold = { power: grown.power, golden: p.golden, party: party > 0, boost: p.boost };
+      const destroyed = explodeAt(pos, { radius: s.radius, push: false, sound: 'rocketBoom', hit: { damage: hitDamage(s.damage, gold), knock: s.knock, stop: s.stop, counter: p.boost > 1, first: z } });
+      if (onBombExploded) onBombExploded(pos, destroyed);
     },
     onBlock(p, hit, at) {
-      if (BLOCK_TYPES[hit.type].explosive) {
-        // TNT 명중 → 대폭발 (인접 파괴 + 연쇄), 서버 동기화는 폭탄 경로 재사용
-        removeBlock(hit.key, { silent: true });
-        const center = new THREE.Vector3(hit.pos.x, hit.pos.y, hit.pos.z);
-        const destroyed = explodeAt(center, { radius: 4.6, remote: p.remote });
-        destroyed.push({ key: hit.key, type: 'tnt' });
-        if (!p.remote && onBombExploded) onBombExploded(center, destroyed);
-        return;
-      }
+      if (BLOCK_TYPES[hit.type].explosive) { if (!p.pellet) blowTnt(hit, p.remote); return; }
       // 총알은 건물·상자처럼 땅 위에 놓인 블록만 부순다 — 자연 지형(언덕 높이 이하의 땅)은 뚫지 못한다
-      const breaks = hit.pos.y > hillAt(hit.pos.x, hit.pos.z) && BLOCK_TYPES[hit.type].breakable;
+      const breaks = !p.pellet && hit.pos.y > hillAt(hit.pos.x, hit.pos.z) && BLOCK_TYPES[hit.type].breakable; // 산탄은 가운데 알만
       const f = hit.face;
-      vfx.impact(at, f ? _dir.set(f[0], f[1], f[2]) : null, { level: p.level, golden: p.golden, color: blockTint(hit.type), mark: !breaks });
-      soundAt('impact', at, p.remote ? 0.5 : 1);
+      vfx.impact(at, f ? _dir.set(f[0], f[1], f[2]) : null, { level: p.level, golden: p.golden, color: blockTint(hit.type), mark: !breaks, gun: p.gun });
+      if (!p.pellet) soundAt('impact', at, p.remote ? 0.5 : 1);
       if (!p.remote && breaks && onProjectileHit) onProjectileHit(hit);
     },
   });
+
+  // TNT 명중 → 대폭발 (인접 파괴 + 연쇄), 서버 동기화는 폭탄 경로 재사용
+  function blowTnt(hit, remote) {
+    removeBlock(hit.key, { silent: true });
+    const center = new THREE.Vector3(hit.pos.x, hit.pos.y, hit.pos.z), destroyed = explodeAt(center, { radius: 4.6, remote });
+    destroyed.push({ key: hit.key, type: 'tnt' });
+    if (!remote && onBombExploded) onBombExploded(center, destroyed);
+  }
 
   // ---------- 아이템 ----------
   const ITEM_DEFS = {
@@ -2452,6 +2716,10 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     if (targetBeacon.visible) {
       const d = Math.hypot(targetBeacon.position.x - player.pos.x, targetBeacon.position.z - player.pos.z);
       targetBeacon.material.opacity = 0.12 + 0.43 * Math.max(0, Math.min(1, (d - 2.5) / 6));
+      // 축제 폭죽이 비춰 주는 동안에는 굵고 진하게, 천천히 숨 쉰다
+      const wide = beaconLeft > 0 ? 2.4 + (calm ? 0 : Math.sin(beaconLeft * 4) * 0.4) : 1;
+      targetBeacon.scale.set(wide, 1, wide);
+      if (beaconLeft > 0) targetBeacon.material.opacity = Math.max(targetBeacon.material.opacity, d > 4 ? 0.8 : 0.3);
     }
     // 누가 문항 자리에 블록을 놓거나 치웠으면 높이를 다시 맞춘다 (0.5초마다)
     quizCheckT -= dt;
@@ -2485,13 +2753,15 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
 
   // ---------- 원격 플레이어 ----------
   const remotes = new Map(); // id → {mesh, target:{pos,yaw}, anim}
-  function addRemote(id, { name, avatar }) {
+  function addRemote(id, { name, avatar, lv }) {
     if (remotes.has(id)) removeRemote(id);
     const m = buildCharacter(batch, avatar || 'explorer', name || '친구');
     m.position.set(0, 1, 0);
     scene.add(m);
+    dressCharacter(batch, m, lv);
     remotes.set(id, { mesh: m, target: { pos: new THREE.Vector3(0, 1, 0), yaw: 0 }, anim: 'idle', left: 0, seen: false, hands: null, gunLeft: 0 });
   }
+  function setRemoteLevel(id, lv) { const r = remotes.get(id); if (r) dressCharacter(batch, r.mesh, lv); }
   // interval(ms): 다음 위치가 올 때까지 걸릴 시간. 그 시간에 걸쳐 같은 빠르기로 걷게 해, 드문드문 와도 순간이동하지 않는다
   function updateRemote(id, { x, y, z, yaw, anim, interval }) {
     const r = remotes.get(id);
@@ -2523,6 +2793,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       while (dy > Math.PI) dy -= Math.PI * 2;
       while (dy < -Math.PI) dy += Math.PI * 2;
       r.mesh.rotation.y += dy * Math.min(1, dt * 10);
+      r.mesh.userData.look.calm = calm;
       animateCharacter(r.mesh, r.anim === 'walk' && r.still < 0.25, dt);
       if (!r.hands) continue;
       r.gunLeft -= dt;
@@ -2568,7 +2839,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     if (!target) return;
     if (target.userData.emoteSprite) removeEmoteSprite(target);
     const s = makeTextSprite(emoji, { size: 40, bg: 'rgba(0,0,0,0)' });
-    s.position.y = 2.8;
+    s.position.y = target.userData.tag.position.y + 0.48;
     target.add(s);
     target.userData.emoteSprite = s;
     emotes.push({ target, sprite: s, until: performance.now() + 2500 });
@@ -2610,13 +2881,14 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
     return best;
   }
-  function launchFirework(pos) {
+  // fest = 축제 폭죽이면 던진 사람의 발 자리 (구경만 하는 축하 폭죽은 null)
+  function launchFirework(pos, fest = null) {
     const from = (pos ? pos.clone() : player.pos.clone()).add(new THREE.Vector3(0, 0.9, 0));
     if (!pos && heldId === 'firework' && !calm && (skyLeft > 0 || cam.pitch > LOOK_UP)) { // 손에 든 폭죽을 쏘면 하늘을 잠깐 함께 올려다본다
       if (!(skyLeft > 0)) aim.pitchBack = cam.pitch;
       aim.pitchTo = LOOK_UP; skyLeft = LOOK_UP_SEC;
     }
-    fireworks.push({ from, to: skySpot(from), pos: from.clone(), t: 0 });
+    fireworks.push({ from, to: skySpot(from), pos: from.clone(), t: 0, fest });
     soundAt('firework', from);
   }
   function updateFireworks(dt) {
@@ -2630,7 +2902,37 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       const c2 = FW_COLORS[(FW_COLORS.indexOf(c1) + 1 + Math.floor(Math.random() * (FW_COLORS.length - 1))) % FW_COLORS.length]; // 늘 다른 두 색
       vfx.firework(f.pos, { colors: [c1, c2] });
       fireworks.splice(i, 1);
+      if (f.fest) festival(f.fest);
     }
+  }
+  // ----- 축제 폭죽: 터지면 둘레의 좀비는 눈이 부셔 멈추고, 쿵쿵 대왕은 어질어질, 가까운 우리 편은 힘이 난다 -----
+  let party = 0, beaconLeft = 0, festWait = 0; // 축제 힘(피해 1.5배)·빛기둥·다음 폭죽까지 남은 시간(초). 안전 모드에서는 줄지 않는다
+  const canFirework = () => festWait <= 0;
+  // 내 폭죽을 쏜다. 던진 자리를 돌려주니 친구들에게 알리면 된다. 아직 준비가 안 됐으면 null
+  function useFirework() {
+    if (festWait > 0 || safe) return null;
+    festWait = FEST.wait;
+    const at = player.pos.clone();
+    launchFirework(null, at);
+    return { x: at.x, y: at.y, z: at.z };
+  }
+  // 친구가 쏜 축제 폭죽: 가까이 있으면 나도 힘을 받는다
+  function friendFirework({ x, y, z }) { const at = new THREE.Vector3(x, y, z); launchFirework(at, at); }
+  function festival(at) {
+    vfx.festival(at, FEST.radius);
+    soundAt('festival', at);
+    for (const z of zombies) if (z.position.distanceTo(at) <= FEST.radius) { z.userData.dazedT = FEST.dazzle; z.userData.frozenT = 0; }
+    if (boss.active) { const b = boss.info(); if (Math.hypot(b.x - at.x, b.z - at.z) <= FEST.radius) boss.dazzle(FEST.boss); }
+    const near = player.pos.distanceTo(at) <= FEST.radius;
+    if (near) {
+      player.hp = Math.min(player.maxHp, player.hp + player.maxHp * FEST.heal);
+      moves.refill();
+      party = FEST.party;
+      // 가장 가까운 문항을 밝게 비춘다
+      const open = openQuizzes();
+      if (open.length) { quizTarget = open[0].userData.quizIndex; beaconLeft = FEST.beacon; refreshBeacons(); }
+    }
+    emit('festival', { near, x: at.x, y: at.y, z: at.z });
   }
 
   // ---------- NPC 동물 (닭 3 / 돼지 2 — 물리 무시, 소수 오브젝트) ----------
@@ -2942,20 +3244,39 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
 
   // ---------- 루프 ----------
   // 카메라 느낌: shake = 흔들림(0~1), kick = 총 반동(1→0). 그리는 순간에만 더했다가 되돌려서 조준은 바뀌지 않는다
-  let shake = 0, kick = 0, shakeT = 0;
+  // punch = 묵직한 명중에 카메라가 앞으로 울컥, stopLeft = 멈칫이 남은 시간(초)
+  let shake = 0, kick = 0, kickBy = 0.006, punch = 0, shakeT = 0, stopLeft = 0, stopGap = 0;
   const _camPos = new THREE.Vector3(), _camQuat = new THREE.Quaternion();
   function drawFrame(dt) {
-    shake = Math.max(0, shake - dt * 1.7); kick = Math.max(0, kick - dt * 6); shakeT += dt;
-    if (!shake && !kick) { renderer.render(scene, camera); return; }
+    shake = Math.max(0, shake - dt * 1.7); kick = Math.max(0, kick - dt * 6); punch = Math.max(0, punch - dt * 7); shakeT += dt;
+    if (!shake && !kick && !punch) { renderer.render(scene, camera); return; }
     _camPos.copy(camera.position); _camQuat.copy(camera.quaternion);
     const s = shake * shake, wave = (a, b) => Math.sin(shakeT * a) * 0.6 + Math.sin(shakeT * b) * 0.4;
-    camera.rotateX(wave(47, 71) * s * 0.03 + kick * kick * (0.004 + gunLevel * 0.0022));
+    camera.rotateX(wave(47, 71) * s * 0.03 + kick * kick * kickBy);
     camera.rotateY(wave(53, 67) * s * 0.03);
     camera.rotateZ(wave(41, 59) * s * 0.035);
     camera.translateX(wave(43, 61) * s * 0.1); camera.translateY(wave(57, 73) * s * 0.1);
+    if (punch && !nearView) camera.translateZ(-punch * punch * 0.3);
     renderer.render(scene, camera);
     camera.position.copy(_camPos); camera.quaternion.copy(_camQuat);
     camera.updateMatrixWorld(); // 탭한 곳을 재는 계산이 흔들린 카메라를 쓰지 않게
+  }
+  // 멈칫: 적·총알·조각만 거의 멈춘다 (내 움직임과 카메라는 그대로). 연달아 걸려 답답하지 않게 사이를 둔다
+  function hitStop(ms) {
+    if (calm || safe || !(ms > 0)) return;
+    punch = Math.max(punch, ms / STOP.max);
+    if (stopGap <= 0) { stopLeft = ms / 1000; stopGap = stopLeft + STOP.gap; }
+  }
+  // 이번 프레임에 적과 총알이 겪는 시간
+  function slowed(dt) {
+    stopGap = Math.max(0, stopGap - dt);
+    if (stopLeft <= 0) return dt;
+    const held = Math.min(stopLeft, dt);
+    stopLeft -= held;
+    const passed = dt - held + held * STOP.slow;
+    vfx.setSlow(passed / dt);
+    if (stopLeft <= 1e-6) stopLeft = 0;
+    return passed;
   }
   let running = true;
   let lastT = performance.now();
@@ -3000,7 +3321,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     g.scale.setScalar(t.scale);
     g.userData = {
       level, move: ZOMBIE_MOVES[level], hp: t.hp, maxHp: t.hp, bar, inst, armL: inst.joints.armL, armR: inst.joints.armR,
-      phase: Math.random() * 6, biteAt: 0, flashUntil: 0,
+      phase: Math.random() * 6, biteAt: 0,
+      // 맞은 티(깜빡임·눌림·밀림)와 상태(느림·얼음·눈부심)의 남은 시간(초)
+      blink: -1, squashT: 9, squashK: 1, pushX: 0, pushZ: 0, slowT: 0, slowK: 0, chill: 0, chillT: 0, frozenT: 0, dazedT: 0,
       need: Math.ceil(1.9 * t.scale), // 서 있을 때 필요한 머리 위 빈칸 수
       steer: { x: 0, z: 0, home: null, aggro: 0, side: Math.random() < 0.5 ? -1 : 1, mode: 'walk', modeT: 0, dirX: 0, dirZ: 1 },
       gy: 0, detourT: 0, detourSide: Math.random() < 0.5 ? -1 : 1, detourN: 0, freeT: 0, noChargeUntil: 0,
@@ -3217,7 +3540,15 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       u.ring.node.position.set(z.position.x, z.position.y + 0.12, z.position.z);
       scene.add(u.ring.node);
     } else { batch.remove(u.ring); u.ring = null; }
-    batch.setTint(u.inst, on ? WARN_TINT : null, 0.4);
+    tintZombie(u);
+  }
+  // 지금 상태의 몸 색: 얼음 > 돌진 예고 > 느려짐. 맞아서 깜빡이는 동안에는 건드리지 않는다
+  function tintZombie(u) {
+    if (u.blink > 0) return;
+    if (u.frozenT > 0) batch.setTint(u.inst, 0x83d3d9, 0.72);
+    else if (u.ring) batch.setTint(u.inst, WARN_TINT, 0.4);
+    else if (u.slowT > 0) batch.setTint(u.inst, 0xb5e6f0, 0.4);
+    else batch.setTint(u.inst, null);
   }
   function removeZombie(z) {
     showWarning(z, false);
@@ -3227,43 +3558,111 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     disposeObject(z);
   }
 
-  function killZombie(z) {
-    const t = ZOMBIE_TYPES[z.userData.level];
-    vfx.zombiePop(z.position, { color: t.color, scale: z.scale.x });
-    removeZombie(z);
-    emit('zombieKilled', { level: z.userData.level, points: t.points, name: t.name });
-  }
-
   // 월드의 한 점이 화면 어디에 있는지 (CSS 픽셀). 카메라 뒤면 null
   function toScreen(p) {
     const v = p.clone().project(camera);
     return v.z < 1 ? { x: (v.x + 1) / 2 * canvas.clientWidth, y: (1 - v.y) / 2 * canvas.clientHeight } : null;
   }
-  // 좀비에게 피해 — HP 0 이하이면 처치. 반환: 처치했으면 true. at = 맞은 자리(숫자를 띄울 곳)
-  function damageZombie(z, dmg, at = zombieBody(z, z.position.y + z.scale.x)) {
-    z.userData.hp -= dmg;
-    // 피격 표시(밝게 깜빡)
-    batch.setTint(z.userData.inst, 0xfffaf0, 0.75);
-    z.userData.flashUntil = performance.now() + 110;
-    const kill = z.userData.hp <= 0;
-    soundAt(kill ? 'kill' : 'hit', z.position);
-    emit('zombieHit', { ...toScreen(at), amount: dmg, kill, level: gunLevel });
-    if (kill) { killZombie(z); return true; }
-    return false;
+  // ----- 맞은 티 내기: 한 프레임에 같은 적이 여러 번 맞으면(산탄·번개) 숫자와 소리를 하나로 모은다 -----
+  const combo = createCombo(), marks = [];
+  function markOf(z, at) {
+    let m = marks.find((o) => o.z === z);
+    if (!m) marks.push(m = { z, at: new THREE.Vector3(at.x, at.y, at.z), amount: 0, crit: false, counter: false, direct: false, zap: false, stop: 0, share: 0, dead: false, prize: null });
+    return m;
+  }
+  function note(m, { crit = false, counter = false, direct = true, zap = false, stop = 0, share = 1 }) {
+    m.crit = m.crit || crit; m.counter = m.counter || counter; m.direct = m.direct || direct; m.zap = m.zap || zap;
+    m.stop = Math.max(m.stop, stop); m.share += share;
+  }
+  // 좀비에게 피해 — HP 0 이하이면 처치. at = 맞은 자리(숫자를 띄울 곳), hit = {dir 밀리는 쪽, knock 칸, crit, counter, stop ms, share, …}
+  function damageZombie(z, dmg, at = zombieBody(z, z.position.y + z.scale.x), hit = {}) {
+    const u = z.userData, m = markOf(z, at), t = ZOMBIE_TYPES[u.level];
+    u.hp -= dmg; m.amount += dmg; note(m, hit);
+    if (u.blink < -0.24) { u.blink = 0.11; batch.setTint(u.inst, hit.crit || hit.counter ? 0xffcf59 : 0xfffaf0, 0.75); } // 이어 쏴도 1초에 세 번까지만 번쩍인다
+    u.squashT = 0; u.squashK = hit.crit || hit.stop > 50 ? 1.2 : 0.8;
+    if (u.hp > 0) {
+      if (hit.dir && hit.knock) shove(z, hit.dir.x, hit.dir.z, knockOf(hit.knock, z.scale.x));
+      return false;
+    }
+    m.dead = true; m.prize = { level: u.level, points: t.points, name: t.name };
+    vfx.zombiePop(z.position, { color: t.color, scale: z.scale.x, dir: hit.dir || null });
+    removeZombie(z);
+    return true;
+  }
+  function hitBoss(dmg, at, hit = {}) {
+    if (!boss.active) return;
+    boss.damage(dmg, { at, dir: hit.dir, crit: hit.crit }); // 'hit' 알림이 marks에 피해를 적는다
+    note(markOf(GIANT, at), hit);
+  }
+  // 모은 명중을 한꺼번에 알린다: 숫자·소리·콤보·멈칫
+  function flushHits() {
+    if (!marks.length) return;
+    let stop = 0, word = null, zap = false, chained = false;
+    marks.forEach((m, i) => {
+      if (m.direct) { word = combo.hit() || word; chained = true; }
+      if (i < 3) { // 여럿이 한꺼번에 맞아도 시끄럽지 않게
+        soundAt(m.dead ? 'kill' : 'hit', m.at, 1, combo.pitch);
+        if (m.crit || m.counter) soundAt('crit', m.at, 0.8, combo.pitch);
+      }
+      zap = zap || m.zap;
+      if (m.direct) stop = Math.max(stop, stopFor({ stop: m.stop, share: m.share, kill: m.dead }));
+      emit('zombieHit', { ...toScreen(m.at), amount: m.amount, kill: m.dead, level: gunLevel, gun: gunId, crit: m.crit || m.counter, counter: m.counter, size: m.counter ? 1.3 : 1, boss: m.z === GIANT });
+      if (m.prize) emit('zombieKilled', m.prize); // 숫자를 먼저 알려야 점수가 그 자리에 뜬다
+    });
+    if (zap) soundAt('zap', marks[0].at, 0.7);
+    marks.length = 0;
+    hitStop(stop);
+    if (chained) emit('combo', { n: combo.n, word });
+    if (word && window.BQ) BQ.sound('combo', { pitch: combo.pitch });
+  }
+  // 얼음총: 느려지다가 여러 번 맞으면 꽁꽁
+  function chillZombie(z, s) {
+    const u = z.userData;
+    u.slowT = s.slowSec; u.slowK = s.slow;
+    if (u.frozenT > 0) return;
+    u.chillT = 4;
+    if (++u.chill < s.freezeHits) return;
+    u.chill = 0; u.frozenT = s.freeze;
+    vfx.freeze(z.position, z.scale.x);
+    soundAt('freeze', z.position);
+  }
+  // 밀쳐내기: 밀릴 길을 더해 두면 짧게 미끄러진다. 한 번에 네 칸까지만. 돌진을 준비하는 거대 좀비는 버틴다
+  function shove(z, dx, dz, dist) {
+    const u = z.userData, len = Math.hypot(dx, dz);
+    if (!(len > 1e-4) || u.ring) return;
+    u.pushX += dx / len * dist; u.pushZ += dz / len * dist;
+    const all = Math.hypot(u.pushX, u.pushZ);
+    if (all > 4) { u.pushX *= 4 / all; u.pushZ *= 4 / all; }
+  }
+  // 걷는 규칙(벽·성·문항 둘레)을 그대로 지키고, 위로는 한 칸도 밀려 올라가지 않는다
+  function slideZombie(z, dt) {
+    const u = z.userData, p = z.position, all = Math.hypot(u.pushX, u.pushZ);
+    if (all < 0.03) { u.pushX = u.pushZ = 0; return; }
+    const go = Math.max(Math.min(all, dt * 1.5), all * (1 - Math.exp(-13 * dt))), n = Math.ceil(go / 0.25), sx = u.pushX / all * go / n, sz = u.pushZ / all * go / n;
+    for (let i = 0; i < n; i++) {
+      const x = p.x, zz = p.z, g = u.gy;
+      if (!zombieStep(z, sx, sz) || u.gy > g) { p.x = x; p.z = zz; u.gy = g; u.pushX = u.pushZ = 0; return; }
+    }
+    u.pushX -= sx * n; u.pushZ -= sz * n;
   }
 
-  // 폭발 지점 주변 좀비 일괄 피해 (폭탄용)
-  function damageZombiesInRadius(pos, radius, dmg) {
+  // 한 자리 둘레의 적 일괄 피해 (폭탄·로켓·별똥 착지). 바깥으로 밀려난다. hit.first = 로켓에 바로 맞은 적
+  function damageZombiesInRadius(pos, radius, dmg, hit = {}) {
     for (let i = zombies.length - 1; i >= 0; i--) {
       const z = zombies[i];
-      if (z.position.distanceTo(pos) <= radius + z.scale.x * 0.5) damageZombie(z, dmg);
+      if (z !== hit.first && z.position.distanceTo(pos) > radius + z.scale.x * 0.5) continue;
+      damageZombie(z, Math.round(dmg), undefined, { ...hit, dir: _flat.set(z.position.x - pos.x, 0, z.position.z - pos.z) });
     }
+    if (!boss.active) return;
+    const b = boss.body(), gap = Math.hypot(b.x - pos.x, Math.max(0, Math.abs(b.y - pos.y) - 3), b.z - pos.z) - BOSS_SIZE.body;
+    if (hit.first === GIANT || gap <= radius) hitBoss(Math.round(dmg), _at.set(b.x, b.y, b.z), { ...hit, dir: _flat.set(b.x - pos.x, 0, b.z - pos.z).normalize() });
   }
 
-  // 발사체 경로에서 가장 먼저 맞는 좀비 — 발끝부터 머리까지 덮는 세로 캡슐. pad = 탭 조준용 여유
-  function zombieHitByRay(origin, dir, maxT, pad = 0) {
+  // 발사체 경로에서 가장 먼저 맞는 좀비 — 발끝부터 머리까지 덮는 세로 캡슐. pad = 탭 조준용 여유, skip = 이미 꿰뚫은 좀비들
+  function zombieHitByRay(origin, dir, maxT, pad = 0, skip = null) {
     let best = null;
     for (const z of zombies) {
+      if (skip && skip.has(z)) continue;
       const s = z.scale.x, p = z.position;
       const t = rayCapsule(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, p.x, p.z, p.y + 0.5 * s, p.y + 1.35 * s, 0.5 * s + pad);
       if (t >= 0 && t <= maxT && (!best || t < best.t)) best = { z, t };
@@ -3275,6 +3674,10 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   function hurtPlayer(dmg, from) {
     const now = performance.now();
     if (safe || now < player.invulnUntil) return;
+    if (moves.invulnerable) { // 구르거나 대시하는 첫 순간에는 공격이 지나간다
+      if (moves.noteDodged()) { emit('dodged', {}); if (window.BQ) BQ.sound('combo', { volume: 0.7, pitch: 1.3 }); }
+      return;
+    }
     const applied = Math.max(1, Math.round(dmg - player.armor));
     player.hp = Math.max(0, player.hp - applied);
     player.lastHurtAt = now;
@@ -3282,17 +3685,22 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     addShake(0.5);
     if (window.BQ) BQ.sound('hurt');
     vfx.land(player.pos, 0.8); // 휘청이며 발밑에 먼지가 인다
-    // 어느 쪽에서 물렸는지: 카메라 앞이 0, 오른쪽으로 돌수록 커진다
-    const dx = from.x - player.pos.x, dz = from.z - player.pos.z, sin = Math.sin(cam.yaw), cos = Math.cos(cam.yaw);
-    emit('playerHurt', { hp: player.hp, maxHp: player.maxHp, applied, bearing: Math.atan2(dx * cos - dz * sin, -dx * sin - dz * cos) });
+    emit('playerHurt', { hp: player.hp, maxHp: player.maxHp, applied, bearing: bearingTo(from.x, from.z) });
     if (player.hp <= 0) downPlayer();
+  }
+  // 내가 보는 쪽에서 본 방향: 카메라 앞이 0, 오른쪽으로 돌수록 커진다
+  function bearingTo(x, z) {
+    const dx = x - player.pos.x, dz = z - player.pos.z, sin = Math.sin(cam.yaw), cos = Math.cos(cam.yaw);
+    return Math.atan2(dx * cos - dz * sin, -dx * sin - dz * cos);
   }
   function downPlayer() {
     const now = performance.now();
     emit('playerDown', {});
     // 근처 좀비를 밀어내고 리스폰 + 무적 잠깐
     for (const z of zombies) z.userData.biteAt = now + 3000;
+    boss.onDown();
     respawn();
+    moves.refill();
     player.hp = player.maxHp;
     player.invulnUntil = now + 2600;
     vfx.portal(_at.copy(player.pos).setY(player.pos.y + 1), 0xffcf59); // 다시 나타나는 자리
@@ -3318,17 +3726,18 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const u = z.userData, k = Math.min(1, dt * 12), body = u.inst.node;
     if (moving) u.phase += dt * (mode === 'dash' ? 14 : u.move === 'seek' ? 4 : 7);
     const sw = moving ? Math.sin(u.phase) * 0.12 : 0;
-    const arm = mode === 'warn' ? -1.35 : mode === 'rest' ? 0.75 : mode === 'dash' ? -0.35 : u.move === 'seek' ? 0.35 : 0; // 예고 = 팔 번쩍, 쉬기 = 축 처짐
-    const lean = mode === 'dash' ? 0.32 : mode === 'warn' ? -0.14 : mode === 'rest' ? 0.2 : u.move === 'intercept' && mode === 'intercept' ? 0.16 : 0;
+    const arm = mode === 'warn' ? -1.35 : mode === 'rest' ? 0.75 : mode === 'dazed' ? 0.5 : mode === 'dash' ? -0.35 : u.move === 'seek' ? 0.35 : 0; // 예고 = 팔 번쩍, 쉬기 = 축 처짐
+    const lean = mode === 'dash' ? 0.32 : mode === 'warn' ? -0.14 : mode === 'rest' ? 0.2 : mode === 'dazed' ? -0.3 : u.move === 'intercept' && mode === 'intercept' ? 0.16 : 0;
     u.armL.rotation.x += (arm + sw - u.armL.rotation.x) * k;
     u.armR.rotation.x += (arm - sw - u.armR.rotation.x) * k;
     body.rotation.x += (lean - body.rotation.x) * k;
+    if (mode === 'dazed') { body.rotation.z = Math.sin(u.dazedT * 3.4 + u.phase) * (calm ? 0.05 : 0.14); return; } // 하늘을 보며 흔들흔들
     body.rotation.z = u.move === 'seek' && moving ? Math.sin(u.phase) * 0.09 : body.rotation.z * (1 - k); // 느림보는 뒤뚱뒤뚱
   }
 
   let retireAt = 0;
   const _pv = { x: 0, z: 0 }; // 가로채기용: 부드럽게 따라가는 학생 속도
-  function updateZombies(dt) {
+  function updateZombies(step) {
     const now = performance.now();
     const hold = safe || now < zombieHoldUntil; // 문제를 읽는 중이거나 막 끝낸 참 — 쫓지 않는다
     // 멀리 두고 온 좀비는 정리한다 (보상·알림 없음)
@@ -3338,20 +3747,28 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     // 풀지 않은 문항 앞에 서 있으면 그 둘레를 비운다
     const near = nearestQuizBlock();
     const nearG = near && isOpen(near.state) ? quizGroupOf(near.index) : null;
-    quizSafe = nearG ? { x: nearG.position.x, z: nearG.position.z } : null;
+    quizSafe = nearG ? { x: nearG.position.x, z: nearG.position.z, r: QUIZ_SAFE_R } : null;
     // 스폰 (밤에 더 자주)
     const night = Math.abs(getTimeOfDay() - 0.5) < 0.2;
     if (!hold && now > retireAt) { retireAt = now + 1500; retireOldKind(); }
     if (hold) zombieSpawnAt = Math.max(zombieSpawnAt, now + 1000);
     else if (now > zombieSpawnAt && zombies.length < MAX_ZOMBIES) zombieSpawnAt = now + (spawnZombie() ? (night ? 2200 : 3800) : 700);
 
-    const pk = Math.min(1, dt * 5);
+    const pk = Math.min(1, step * 5);
     _pv.x += (player.vel.x - _pv.x) * pk; _pv.z += (player.vel.z - _pv.z) * pk;
     const inCastle = inKeep(player.pos.x, player.pos.z);
     updatePlayerHigh();
     for (let i = zombies.length - 1; i >= 0; i--) {
       const z = zombies[i], u = z.userData, st = u.steer;
       const t = ZOMBIE_TYPES[u.level];
+      // 상태의 시간은 문제를 읽는 동안 멈춘다
+      if (!safe) {
+        u.slowT = Math.max(0, u.slowT - step); u.frozenT = Math.max(0, u.frozenT - step); u.dazedT = Math.max(0, u.dazedT - step);
+        if ((u.chillT -= step) <= 0) u.chill = 0;
+      }
+      u.blink = Math.max(-1, u.blink - step);
+      if (u.pushX || u.pushZ) slideZombie(z, step);
+      const still = u.frozenT > 0 || u.dazedT > 0, dt = u.slowT > 0 ? step * (1 - u.slowK) : step; // 느려지면 움직임 전체가 느리게
       const home = u.home;
       // 플레이어가 이 좀비의 세력권(홈 기준 aggro 반경) 안에 있는가
       const inTerritory = Math.hypot(player.pos.x - home.x, player.pos.z - home.z) <= u.aggro;
@@ -3362,13 +3779,15 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       let chasing = !hold && inTerritory && reachable && !leaving;
       if (u.move === 'guard') { u.alert = chasing && dist <= (u.alert ? GUARD.lose : GUARD.alert); chasing = u.alert; } // 가까이 와야 순찰을 멈춘다
       const charging = u.move === 'charge' && st.mode !== 'walk';
-      if (charging && (hold || leaving)) { st.mode = 'walk'; st.modeT = 0; }
+      if (charging && (hold || leaving || still)) { st.mode = 'walk'; st.modeT = 0; }
       let moving = false, mode = 'home';
 
       const lift = u.gy - hillAt(Math.round(z.position.x), Math.round(z.position.z));
       if (u.path ? lift <= CLIMB_MAX : lift < HIGH_PLACE) u.path = null;
       const tooHigh = lift >= HIGH_PLACE || !!u.path;
-      if (tooHigh) {
+      if (still) { // 얼었거나 눈이 부시면 그 자리에
+        mode = u.frozenT > 0 ? 'frozen' : 'dazed';
+      } else if (tooHigh) {
         // 높은 곳에 있게 된 좀비는 쫓지 않고 먼저 땅으로 내려온다
         st.mode = 'walk'; st.modeT = 0;
         moving = climbDown(z, Math.max(2, t.speed), dt);
@@ -3426,13 +3845,19 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       }
       u.mode = mode;
       showWarning(z, mode === 'warn' && st.mode === 'warn');
-      poseZombie(z, mode, moving, dt);
-      if (u.flashUntil && now > u.flashUntil) { u.flashUntil = 0; batch.setTint(u.inst, u.ring ? WARN_TINT : null, 0.4); }
+      if (mode !== 'frozen') poseZombie(z, mode, moving, dt); // 얼면 그 자세 그대로
+      if (mode === 'dazed') vfx.dazzle(_at.set(z.position.x, z.position.y + 1.95 * z.scale.x, z.position.z), z.scale.x);
+      if (u.squashT < SQUASH_SEC) { // 맞으면 납작 눌렸다가 튀어 오른다
+        u.squashT += step;
+        const k = squashAt(u.squashT, calm ? u.squashK * 0.4 : u.squashK), w = 1 / Math.sqrt(k);
+        u.inst.node.scale.set(w, k, w);
+      }
+      tintZombie(u);
     }
-    separateZombies(dt);
+    separateZombies(step);
     for (let i = zombies.length - 1; i >= 0; i--) {
       const z = zombies[i], u = z.userData;
-      if (!settleZombie(z, dt)) { removeZombie(z); continue; }
+      if (!settleZombie(z, step)) { removeZombie(z); continue; }
       // HP 바 갱신 (초록→노랑→빨강)
       const frac = Math.max(0, u.hp / u.maxHp);
       u.bar.scale.x = 0.9 * frac;
@@ -3440,9 +3865,61 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
     // 체력 회복 (피격 5초 후 서서히)
     if (player.hp < player.maxHp && now - player.lastHurtAt > 5000) {
-      player.hp = Math.min(player.maxHp, player.hp + 9 * dt);
+      player.hp = Math.min(player.maxHp, player.hp + 9 * step * player.maxHp / 100);
     }
   }
+
+  // ---------- 쿵쿵 대왕 (한 마리뿐인 거대 보스) ----------
+  const _pw = { x: 0, y: 0, z: 0, grounded: true, vx: 0, vz: 0, high: false, inCastle: false }; // 매 프레임 다시 쓴다
+  const boss = createBoss({
+    THREE, scene, batch, vfx, sound: (name, pos, gain) => soundAt(name, pos, gain),
+    world: {
+      player() {
+        const p = player.pos;
+        _pw.x = p.x; _pw.y = p.y; _pw.z = p.z; _pw.grounded = player.grounded; _pw.vx = _pv.x; _pw.vz = _pv.z;
+        _pw.high = playerHigh; _pw.inCastle = inKeep(p.x, p.z);
+        return _pw;
+      },
+      hold: () => safe, quizSafe: () => quizSafe, solid, hillAt, inKeep,
+      groundAt(x, z) { const y = store.topY(x, z, -99); return y > -99 ? y + 0.5 : null; },
+      flatSpot(x, z, r) {
+        const y = topY(x, z);
+        for (let a = x - r; a <= x + r; a++) for (let b = z - r; b <= z + r; b++) if (store.topY(a, b, -99) !== y || !solid(a, y, b)) return false;
+        return true;
+      },
+      hurt: (dmg, from) => hurtPlayer(dmg, from),
+      summon(n) { // 포효하면 약한 좀비가 둘레에서 나온다 (한 번에 세 종류까지라는 약속은 지킨다)
+        const kinds = new Set(zombies.map((o) => o.userData.level)), b = boss.body();
+        const level = kinds.has(5) || kinds.size < MAX_KINDS ? 5 : Math.max(...kinds);
+        for (let i = 0, made = 0; i < 24 && made < n && zombies.length < MAX_ZOMBIES + 2; i++) {
+          const a = Math.random() * Math.PI * 2, r = BOSS_SIZE.body + 2 + Math.random() * 3, x = clampW(Math.round(b.x + Math.cos(a) * r)), z = clampW(Math.round(b.z + Math.sin(a) * r));
+          const y = topY(x, z), def = BLOCK_TYPES[typeAt(x, y, z)];
+          if (!def || def.hazard || def.swim || y > hillAt(x, z) + 1 || zombieBarred(x, z, Infinity, Infinity)) continue;
+          placeZombie(level, x, y, z); made++;
+        }
+      },
+      shake: addShake,
+      spawnAt() { // 보고 있는 쪽 열일곱 칸 앞 (막히면 옆으로)
+        for (const side of [0, 0.5, -0.5, 1, -1, 1.7, -1.7, 2.6]) {
+          const a = cam.yaw + Math.PI + side, x = clampW(Math.round(player.pos.x + Math.sin(a) * 17)), z = clampW(Math.round(player.pos.z + Math.cos(a) * 17));
+          if (!inKeep(x, z) && store.topY(x, z, -99) > -99) return { x, y: topY(x, z) + 0.5, z };
+        }
+        return null;
+      },
+      level: () => myLevel, maxHp: () => player.maxHp,
+    },
+  });
+  boss.on('hit', ({ amount, crit, dead, at }) => { const m = markOf(GIANT, at); m.amount += amount; m.crit = m.crit || crit; m.dead = m.dead || dead; });
+  for (const [from, to] of [['warn', 'bossWarn'], ['arrive', 'bossArrive'], ['attack', 'bossAttack'], ['defeat', 'bossDefeat'], ['leave', 'bossLeave']]) boss.on(from, (e) => emit(to, e));
+  // 대왕의 이름·체력과 내가 보는 쪽에서의 방향. seen = 화면 안에 보이는지 (아니면 가장자리 화살표)
+  function bossInfo() {
+    const b = boss.info();
+    if (!b) return null;
+    const at = toScreen(_at.set(b.x, b.y + BOSS_SIZE.chest, b.z)), m = 30;
+    return Object.assign(b, { dist: Math.hypot(b.x - player.pos.x, b.z - player.pos.z), bearing: bearingTo(b.x, b.z), seen: Boolean(at) && at.x > -m && at.x < canvas.clientWidth + m && at.y > -m && at.y < canvas.clientHeight + m });
+  }
+  // 정답 번개: 문제 창이 열려 있으면 닫은 뒤에 내려친다
+  function smiteBoss(part = 0.2) { if (!boss.active) return false; whenSeen(() => boss.smite(part)); return true; }
 
   // 그래픽 장치를 잃으면(메모리 부족한 태블릿 등) 게임을 멈추고 알린다. 되살아나면 이어서 한다
   let contextLost = false;
@@ -3463,14 +3940,25 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     physicsStep(dt);
     updateZone();
     updateCamera(dt);
+    if (!safe) { // 힘과 기다림의 시간은 놀 때만 흐른다
+      party = Math.max(0, party - dt); beaconLeft = Math.max(0, beaconLeft - dt); festWait = Math.max(0, festWait - dt);
+      const was = combo.n;
+      combo.update(dt);
+      if (was && !combo.n) emit('combo', { n: 0, word: null });
+    }
     if (boostLeft > 0 && !safe) { boostLeft = Math.max(0, boostLeft - dt); if (!boostLeft) refreshHeld(); }
+    const foeDt = slowed(dt);
+    updateTrigger(dt);
     updateBombs(dt);
-    shots.update(dt);
+    shots.update(foeDt);
     updateItems(dt);
     updateQuizBlocks(dt);
     updateRemotes(dt);
     updateAnimals(dt);
-    updateZombies(dt);
+    updateZombies(foeDt);
+    boss.update(foeDt);
+    flushHits();
+    updateLock(dt);
     updatePortals(dt);
     updateCourses(dt);
     updateCrown();
@@ -3522,6 +4010,13 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     setJumpHeld, getJetFuel, addJetFuel,
     frontCell, launchFirework: (pos) => whenSeen(() => launchFirework(pos)), showEmote, setStyle, getTimeOfDay,
     // 신규 API — 전투(좀비/총/HP/방어력)
+    // 성장·움직임·총 — 쓰는 법은 이름마다 달린 설명을 보면 된다
+    setLevel, setRemoteLevel, getLevel: () => myLevel,
+    roll, dash, refillStamina: () => moves.refill(),
+    getMoves: () => { const ctx = moveCtx(); return { value: moves.stamina, max: moves.max, tired: moves.tired, state: moves.state, counter: moves.counterReady, canRoll: (ctx.grounded || player.coyote > 0) && !inWater, canDash: ctx.grounded || inWater || ctx.airDash }; },
+    setGun, getGun: () => ({ gun: gunId, level: gunLevel, stats: gun }), canShoot, setFiring, lockInfo,
+    useFirework, canFirework, friendFirework, getParty: () => party,
+    bossInfo, smiteBoss,
     setGunLevel, getGunLevel, setArmor, getPlayerHp, getMaxHp, getArmor,
     getZombieCount: () => zombies.length,
     getZombies: () => zombies.map((z) => ({ x: z.position.x, y: z.position.y, z: z.position.z, level: z.userData.level, hp: z.userData.hp, maxHp: z.userData.maxHp, home: z.userData.home, aggro: z.userData.aggro, move: z.userData.move, mode: z.userData.mode || 'home' })),
@@ -3531,7 +4026,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       running = false;
       removeEventListener('resize', resize);
       canvas.removeEventListener('webglcontextlost', onLost); canvas.removeEventListener('webglcontextrestored', onRestored);
-      scene.onBeforeRender = () => {}; atmosphere.dispose(); vfx.dispose(); batch.dispose(); renderer.dispose();
+      scene.onBeforeRender = () => {}; boss.dispose(); atmosphere.dispose(); vfx.dispose(); batch.dispose(); renderer.dispose();
     },
   };
 }

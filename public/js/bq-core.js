@@ -8,8 +8,13 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   // ---------- 상수 ----------
   const POINTS = { first: 130, second: 80, repair: 50 }; // 한 번에 정답 / 힌트 보고 정답 / 틀린 문제를 복습으로 고침
-  const KILL_POINTS = { 1: 120, 2: 70, 3: 40, 4: 22, 5: 10 }; // 사냥 점수(배움 포인트와 별개)
+  const KILL_POINTS = { 1: 120, 2: 70, 3: 40, 4: 22, 5: 10, 6: 200 }; // 사냥 점수(배움 포인트와 별개). 6 = 거대 보스
   const KILLS_PER_MIN = 60;
+  const BOSS_LEVEL = 6;
+  const BOSS_GAP = 60000;   // 보스 점수는 1분에 한 번만
+  const MAX_LEVEL = 100;
+  const GUN_COUNT = 8;
+  const FEST_GAP = 2000;    // 폭죽은 2초에 한 번만 친구들에게 알린다
   const PRACTICE_DAILY_LIMIT = 3;
   const MAX_DEFENSE = 24;
   const MAX_QUESTIONS = 20;
@@ -32,6 +37,31 @@
   const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
   const text = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, max);
   const fail = (status, message) => ({ error: { status, message } });
+
+  // ---------- 레벨 ----------
+  // game/growth.js(ES 모듈)와 같은 식이다. 서버는 그 파일을 읽을 수 없어 여기에도 두고, tests/core.test.mjs가 두 파일을 견준다.
+  const LEVEL_XP = Array.from({ length: MAX_LEVEL }, (_, i) => Math.round(12 * i ** 1.75));
+  // 사냥 점수는 배움 포인트 + 400까지만, 절반으로 친다 — 사냥만 해서는 배움을 앞지를 수 없다
+  function xpOf(points, battle) {
+    const p = Math.max(0, num(points));
+    return p + 0.5 * Math.min(Math.max(0, num(battle)), p + 400);
+  }
+  function levelOf(points, battle) {
+    const xp = xpOf(points, battle);
+    let lv = 1;
+    while (lv < MAX_LEVEL && xp >= LEVEL_XP[lv]) lv += 1;
+    return lv;
+  }
+
+  // ---------- 다른 화면이 보낸 값 확인 ----------
+  const gunId = (v) => (Number.isInteger(v) && v >= 1 && v <= GUN_COUNT ? v : 0); // 0 = 모름(옛 화면)
+  // 폭죽을 쏜 자리. 숫자가 아니거나 월드를 한참 벗어나면 null
+  function festSpot(p) {
+    const ok = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi;
+    if (!p || !ok(p.x, -100, 100) || !ok(p.y, -10, 200) || !ok(p.z, -100, 100)) return null;
+    const r = (v) => Math.round(v * 100) / 100;
+    return { x: r(p.x), y: r(p.y), z: r(p.z) };
+  }
 
   function newCode(rand) {
     const r = rand || Math.random;
@@ -312,6 +342,14 @@
     if (!base) return fail(400, '좀비 수준이 올바르지 않습니다.');
     ensureStudent(student);
     const at = now || Date.now();
+    if (Number(level) === BOSS_LEVEL) {
+      // 보스는 1분에 한 번만 점수를 준다. 좀비를 세는 칸과는 따로라, 졸개를 많이 잡은 뒤에도 보스 점수를 잃지 않는다.
+      // (기기 시계가 뒤로 가도 막히지 않게 차이의 크기로 본다)
+      const points = student.bossAt && Math.abs(at - student.bossAt) < BOSS_GAP ? 0 : base;
+      if (points) student.bossAt = at;
+      student.battlePoints += points;
+      return { response: { points, battlePoints: student.battlePoints, totalPoints: student.points } };
+    }
     if (!student.killWindow || at - student.killWindow.start > 60000) student.killWindow = { start: at, count: 0 };
     student.killWindow.count += 1;
     const points = student.killWindow.count <= KILLS_PER_MIN ? base : 0;
@@ -1009,8 +1047,9 @@
   }
 
   return {
-    POINTS, KILL_POINTS, KILLS_PER_MIN, PRACTICE_DAILY_LIMIT, MAX_DEFENSE, MAX_QUESTIONS, MAX_OBJECTIVES,
+    POINTS, KILL_POINTS, KILLS_PER_MIN, BOSS_LEVEL, BOSS_GAP, MAX_LEVEL, GUN_COUNT, FEST_GAP, PRACTICE_DAILY_LIMIT, MAX_DEFENSE, MAX_QUESTIONS, MAX_OBJECTIVES,
     MAP_KEYS, DECOR_TYPES, COSMETIC_POOL, CODE_ALPHABET, GOAL_STEPS,
+    xpOf, levelOf, xpForLevel: (level) => LEVEL_XP[clampInt(level, 1, MAX_LEVEL, 1) - 1], gunId, festSpot,
     newCode, cleanCode, cleanName, newInventory, ensureInventory, newStudent, ensureStudent, newSubmission, ensureSubmission,
     validateQuiz, needsReview, avatarKey, publicQuiz, hintFor, applyAnswer, applyPractice, applyKill,
     answersPayload, pendingPayload, editProblem, regrade, settlePending,

@@ -159,7 +159,7 @@ function makeSim() {
   sim.join = (id, extra = {}) => {
     const events = [];
     const net = sim.load().connect({ url: 'x', key: 'k', code: 'ABC234', self: { studentId: id, name: extra.name || id, avatar: 'fox' }, channelFactory: sim.factory(id), ...extra });
-    for (const e of ['connect', 'disconnect', 'net:status', 'room:peers', 'world:state', 'p:join', 'p:leave', 'p:move', 'p:shoot', 'p:style', 'w:break', 'w:place', 'quiz:launched', 'quiz:closed', 'quiz:updated', 'class:settings', 'world:map', 'student:renamed', 'student:kicked', 'leaderboard:update']) {
+    for (const e of ['connect', 'disconnect', 'net:status', 'room:peers', 'world:state', 'p:join', 'p:leave', 'p:move', 'p:shoot', 'p:style', 'p:level', 'p:fest', 'w:break', 'w:place', 'quiz:launched', 'quiz:closed', 'quiz:updated', 'class:settings', 'world:map', 'student:renamed', 'student:kicked', 'leaderboard:update']) {
       net.socket.on(e, (d) => events.push({ e, d: d === undefined ? d : JSON.parse(JSON.stringify(d)), t: now })); // vm 객체는 복사해서 비교한다
     }
     if (!extra.isTeacher) net.socket.on('connect', () => net.socket.emit('join', { mode: 'world' }));
@@ -443,6 +443,106 @@ test('shots carry the gun level and golden state, and default when an older page
   const got = b.of('p:shoot').map(({ level, golden, dz }) => [level, golden, dz]);
   assert.deepEqual(got.slice(0, 3), [[4, true, 1], [2, undefined, 1], [undefined, undefined, 1]]);
   assert.equal(got[3][0], undefined);
+});
+
+test('shots carry the gun id 1..8 only; old pages leave it out', async () => {
+  const sim = makeSim();
+  const a = sim.join('a'), b = sim.join('b'), shot = { x: 0, y: 1, z: 0, dx: 0, dy: 0, dz: 1, level: 3 };
+  await sim.advance(5000);
+  for (const gun of [8, undefined, 9, '2']) { a.socket.emit('p:shoot', { ...shot, gun }); await sim.advance(3000); }
+  assert.deepEqual(b.of('p:shoot').map((s) => [s.gun, s.level]), [[8, 3], [undefined, 3], [undefined, 3], [undefined, 3]]);
+});
+
+test('rapid fire does not use up the turns for movement', async () => {
+  const sim = makeSim();
+  const a = sim.join('a'), b = sim.join('b');
+  await sim.advance(5000);
+  const from = sim.log.length;
+  for (let i = 0; i < 90; i++) { a.socket.emit('p:shoot', { x: 0, y: 1, z: 0, dx: 0, dy: 0, dz: 1, gun: 3 }); await sim.advance(111); }
+  const acts = sim.log.slice(from).filter((m) => m.event === 'act');
+  assert.ok(acts.length <= 21 && acts.length >= 15, `${acts.length} messages in 10 s`);
+  assert.equal(b.of('p:shoot').length, acts.length);
+});
+
+test('levels: known on arrival, rise with points, never fall, and old pages without a level count by their points', async () => {
+  const sim = makeSim();
+  const a = sim.join('a', { stats: { points: 300 } });
+  await sim.advance(4000);
+  const b = sim.join('b');
+  await sim.advance(5000);
+  const lv0 = b.of('world:state')[0].players.find((p) => p.id === 'a').lv;
+  assert.ok(lv0 > 1);
+  assert.equal(a.of('p:join')[0].lv, 1);
+  a.net.setMyStats({ points: 2000, battlePoints: 800 });
+  await sim.advance(3000);
+  assert.equal(b.of('p:level').length, 1);
+  const { lv } = b.of('p:level')[0];
+  assert.ok(lv > lv0);
+  const put = (id, k) => { sim.channelOf(id).state.k = k; for (const h of sim.channelOf('b').presence) h(); };
+  put('a', [1, 0]);      // 옛 화면의 프레즌스
+  put('a', [1, 0, -5]);
+  put('a', [1, 0, 'x']);
+  sim.channelOf('b').broadcast.act({ payload: { id: 'a', s: [0, 0, 0, 0, 0, 0] } });
+  assert.equal(b.of('p:level').length, 1);
+  put('a', [1, 0, 1e9]);
+  assert.equal(b.of('p:level').at(-1).lv, 100, 'clamped');
+  // 나중에 온 친구는 프레즌스가 옛 값이어도 지금 점수의 레벨로 본다
+  put('a', [1, 0, 1]);
+  const c = sim.join('c');
+  await sim.advance(6000);
+  assert.ok(c.of('world:state')[0].players.find((p) => p.id === 'a').lv >= lv);
+  assert.equal(sim.log.filter((m) => !['act', 'sync:req', 'world:sync'].includes(m.event)).length, 0, 'no message of its own');
+});
+
+test('fireworks: place checked on both ends, at most one in two seconds', async () => {
+  const sim = makeSim();
+  const a = sim.join('a'), b = sim.join('b');
+  await sim.advance(5000);
+  a.socket.emit('p:fest', { x: 'a', y: 1, z: 1 });
+  a.socket.emit('p:fest', { x: 1, y: 20, z: 3 });
+  a.socket.emit('p:fest', { x: 2, y: 20, z: 3 });
+  await sim.advance(1000);
+  assert.deepEqual(b.of('p:fest'), [{ id: 'a', x: 1, y: 20, z: 3 }]);
+  await sim.advance(1500);
+  a.socket.emit('p:fest', { x: 4, y: 20, z: 3 });
+  await sim.advance(1000);
+  assert.equal(b.of('p:fest').length, 2);
+  const act = sim.channelOf('b').broadcast.act;
+  for (const fe of [[9, 9, 9], [1, 2], 'x', [1e9, 1, 1]]) act({ payload: { id: 'a', fe } }); // 너무 이르거나 형식이 틀린 것
+  assert.equal(b.of('p:fest').length, 2);
+  for (let i = 0; i < 5; i++) act({ payload: { id: 'z', fe: [1, 2, i] } });
+  assert.equal(b.of('p:fest').length, 3);
+});
+
+test('a full class: a firework arrives within two seconds without adding messages, and thirty at once stay under the limit', async () => {
+  const sim = makeSim();
+  teacherOf(sim, roomState());
+  const kids = [];
+  for (let i = 0; i < 30; i++) { kids.push(sim.join(`kid-${String(i).padStart(2, '0')}`)); await sim.advance(700); }
+  await sim.advance(20000);
+  const play = async (ms) => { for (let t = 0; t < ms; t += 100) { kids.forEach((k, i) => k.socket.emit('p:move', { x: (sim.now() / 100) % 50, y: 1, z: i, yaw: 0, anim: 'walk' })); await sim.advance(100); } };
+  const acts = (id, from, to = Infinity) => sim.log.filter((m) => m.event === 'act' && m.from === id && m.t >= from && m.t < to).length;
+  const iv = kids[0].socket.sendInterval;
+  await play(iv * 2);
+  // 차례를 하나 지난 직후라 다음 차례까지 가장 오래 남았을 때
+  const before = acts('kid-00', 0);
+  while (acts('kid-00', 0) === before) await play(100);
+  const t0 = sim.now();
+  kids[0].socket.emit('p:fest', { x: 1, y: 20, z: 3 });
+  await play(2000);
+  assert.ok(kids.slice(1).every((k) => k.of('p:fest').length === 1));
+  await play(iv * 4 - 2000);
+  assert.ok(acts('kid-00', t0, t0 + iv * 4) <= 4, 'the next turn was used early, not added');
+
+  // 모두가 같은 순간에 쏜다
+  const t1 = sim.now();
+  kids.forEach((k, i) => k.socket.emit('p:fest', { x: i, y: 20, z: 3 }));
+  await play(iv * 2);
+  const rate = (from, ms) => sim.log.filter((m) => m.t >= from && m.t < from + ms).reduce((n, m) => n + m.cost, 0) / (ms / 1000);
+  let peak = 0;
+  for (let t = t1; t < t1 + iv; t += 500) peak = Math.max(peak, rate(t, 5000));
+  assert.ok(peak <= 100, `worst 5 seconds: ${peak.toFixed(1)} msg/s`);
+  assert.equal(kids[5].of('p:fest').length, 1 + 29, 'every firework is seen in the end');
 });
 
 test('30 busy pupils and a teacher stay under the message budget', async () => {

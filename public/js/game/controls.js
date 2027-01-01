@@ -1,7 +1,7 @@
-// 입력 컨트롤: 가상 조이스틱(터치) + 카메라 드래그 + 키보드(WASD/스페이스) + 액션 버튼
+// 입력 컨트롤: 가상 조이스틱(터치) + 카메라 드래그 + 키보드(WASD·스페이스·Shift 대시·C 구르기·R 총 바꾸기·F 도구) + 버튼
 // 태블릿(멀티터치)과 데스크톱(마우스+키보드)을 모두 지원한다.
-export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn, callbacks }) {
-  const cb = Object.assign({ move() {}, jump() {}, jumpHold() {}, drag() {}, tap() {}, action() {}, slot() {}, interact() {}, menu() {}, inputKind() {} }, callbacks);
+export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn, rollBtn = null, dashBtn = null, callbacks }) {
+  const cb = Object.assign({ move() {}, jump() {}, jumpHold() {}, drag() {}, tap() {}, action() {}, actionHold() {}, roll() {}, dash() {}, nextGun() {}, slot() {}, interact() {}, menu() {}, inputKind() {}, keyMove() {} }, callbacks);
 
   // ---------- 가상 조이스틱 ----------
   let joyPointer = null;
@@ -99,7 +99,20 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
   jumpBtn.addEventListener('pointercancel', jumpRelease);
   jumpBtn.addEventListener('pointerleave', jumpRelease);
   jumpBtn.addEventListener('click', (e) => { if (e.detail === 0) cb.jump(); }); // Enter·화면 읽기 도구로 누른 경우
+  // 도구 버튼과 F 키: 누르는 순간 한 번(action), 누르고 있는 동안은 actionHold(true) → 총은 이어서 나간다
+  // 손가락과 키 가운데 하나라도 누르고 있으면 계속이고, 모두 떼면 멈춘다
+  const held = new Set();
+  function hold(what, on) {
+    const was = held.size > 0;
+    if (on) held.add(what); else held.delete(what);
+    if (was !== held.size > 0) cb.actionHold(held.size > 0);
+  }
+  function letGo() { const was = held.size > 0; held.clear(); if (was) cb.actionHold(false); }
   bindButton(actionBtn, () => cb.action());
+  actionBtn.addEventListener('pointerdown', () => hold('button', true));
+  for (const evt of ['pointerup', 'pointercancel', 'pointerleave']) actionBtn.addEventListener(evt, () => hold('button', false));
+  if (rollBtn) bindButton(rollBtn, () => cb.roll());
+  if (dashBtn) bindButton(dashBtn, () => cb.dash());
 
   // ---------- 키보드 ----------
   const keys = new Set();
@@ -121,7 +134,8 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
     // 탭 키로 고른 HUD 버튼 위에서는 Enter·스페이스가 그 버튼을 누른다. 다른 게임 키를 누르면 초점을 푼다.
     const onButton = el && el.closest && el.closest('button, summary, a');
     if (onButton && (e.code === 'Space' || e.code === 'Enter' || e.code === 'Tab')) return;
-    if (e.code === 'Tab' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') return;
+    if (e.code === 'Tab') return;
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') { if (!e.repeat) cb.dash(); return; }
     if (onButton) onButton.blur();
     noteKind('key');
     if (e.code === 'Escape' || e.code === 'KeyM') { e.preventDefault(); if (!e.repeat) cb.menu(); return; }
@@ -132,13 +146,16 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
       return;
     }
     if (/^Digit[1-6]$/.test(e.code)) { cb.slot(Number(e.code.slice(5)) - 1); return; }
-    if (e.code === 'KeyF') { if (!e.repeat) cb.action(); return; }
+    if (e.code === 'KeyF') { if (!e.repeat) { cb.action(); hold('key', true); } return; }
+    if (e.code === 'KeyC') { if (!e.repeat) cb.roll(); return; }
+    if (e.code === 'KeyR') { if (!e.repeat) cb.nextGun(); return; }
     if (/^(Key[WASD]|Arrow(Up|Down|Left|Right))$/.test(e.code)) cb.keyMove();
     keys.add(e.code);
     updateKeyMove();
   });
   addEventListener('keyup', (e) => {
     if (e.code === 'Space') cb.jumpHold(false); // 스페이스를 떼면 제트팩도 끈다
+    if (e.code === 'KeyF') hold('key', false);
     keys.delete(e.code);
     if (enabled) updateKeyMove();
   });
@@ -147,6 +164,7 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
     camPointer = null; camState = null;
     cb.move(0, 0);
     cb.jumpHold(false);
+    letGo();
   });
 
   return {
@@ -158,6 +176,7 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
         camPointer = null; camState = null;
         cb.move(0, 0);
         cb.jumpHold(false); // 오버레이가 열리면 제트팩 홀드도 해제
+        letGo();
       }
     },
   };

@@ -48,6 +48,46 @@ test('points never go down, speed does not matter, kills are a separate score', 
   assert.equal(C.applyKill({ student: st, level: 9 }).error.status, 400);
 });
 
+test('the giant pays 200 at most once a minute, apart from the zombie limit', () => {
+  const st = student(), T = 1_000_000;
+  const kill = (level, now) => C.applyKill({ student: st, level, now }).response.points;
+  for (let i = 0; i < C.KILLS_PER_MIN; i++) kill(5, T);
+  assert.equal(kill(5, T), 0);
+  assert.equal(kill(6, T), 200, 'a pupil who hunted a lot still gets the boss reward');
+  assert.equal(kill(6, T + 59_999), 0);
+  assert.equal(kill(6, T + 60_000), 200);
+  assert.equal(kill(6, T - 999_999), 200, 'a tablet clock that jumps back does not block it for long');
+  assert.equal(st.battlePoints, C.KILLS_PER_MIN * 10 + 600);
+  const fresh = student();
+  C.applyKill({ student: fresh, level: 6, now: T });
+  assert.equal(C.applyKill({ student: fresh, level: 1, now: T }).response.points, 120);
+});
+
+test('levels: from 1 to 100, hunting alone cannot outrun learning', () => {
+  assert.deepEqual([C.levelOf(0, 0), C.levelOf(undefined, null), C.levelOf(-50, 'x'), C.levelOf(NaN, Infinity)], [1, 1, 1, 1]);
+  assert.equal(C.levelOf(1e9, 0), 100);
+  assert.equal(C.levelOf(0, 1e9), C.levelOf(200, 0), 'without learning points only 400 battle points count, by half');
+  for (let lv = 2; lv <= 100; lv++) {
+    assert.equal(C.levelOf(C.xpForLevel(lv), 0), lv);
+    assert.equal(C.levelOf(C.xpForLevel(lv) - 1, 0), lv - 1);
+  }
+});
+
+test('bq-core and game/growth.js use the same level formula', async () => {
+  const G = await import('../public/js/game/growth.js');
+  for (let lv = 1; lv <= 100; lv++) assert.equal(C.xpForLevel(lv), G.xpForLevel(lv), `xp for level ${lv}`);
+  for (let p = 0; p <= 40000; p += 37) for (const b of [0, 10, 399, p, p + 400, p + 401, 99999]) {
+    assert.equal(C.xpOf(p, b), G.xpOf(p, b));
+    assert.equal(C.levelOf(p, b), G.levelOf(p, b), `points ${p}, battle ${b}`);
+  }
+});
+
+test('gun ids and firework places from other screens are checked', () => {
+  assert.deepEqual([1, 8, 0, 9, 2.5, '3', null, undefined].map(C.gunId), [1, 8, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(C.festSpot({ x: 1.239, y: 40, z: -3, extra: 1 }), { x: 1.24, y: 40, z: -3 });
+  for (const p of [null, {}, { x: '1', y: 2, z: 3 }, { x: NaN, y: 1, z: 1 }, { x: 1, y: Infinity, z: 1 }, { x: 101, y: 1, z: 1 }, { x: 1, y: 1 }]) assert.equal(C.festSpot(p), null);
+});
+
 test('repairing a wrong answer in review pays once; daily reward limit also limits armour', () => {
   const q = quiz(), sub = C.newSubmission(1), st = student();
   assert.equal(C.applyPractice({ quiz: q, sub, student: st, questionIndex: 2, choiceIndex: 0, day: 'd' }).error.status, 409);

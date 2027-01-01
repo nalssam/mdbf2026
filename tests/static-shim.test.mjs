@@ -180,6 +180,40 @@ test('solo trial: join, answer in two steps, reload keeps answers and points, ki
   assert.equal(s.myAnswers['1'].correct, true);
 });
 
+test('giant boss: same reward and limit as the server, kept over a reload', async () => {
+  const w = makeWorld(), tablet = makeStorage();
+  const r = await enter(w, tablet, 'DEMO01', '토끼');
+  const kill = async (level) => (await w.open(tablet).call('POST', 'api/kill', { ...who(r), level }));
+  const first = await kill(6);
+  assert.deepEqual([first.points, first.battlePoints, first.totalPoints], [200, 200, 0]);
+  assert.equal((await kill(6)).points, 0, 'a reload does not open it again');
+  await w.advance(60_000);
+  assert.equal((await kill(6)).battlePoints, 400);
+  assert.equal((await kill(7)).status, 400);
+});
+
+test('friends see the level of stored points at once, and each level-up without an extra message', async () => {
+  const w = makeWorld(), ta = makeStorage(), tb = makeStorage();
+  const a = await enter(w, ta, 'ABC234', '토끼'), b = await enter(w, tb, 'ABC234', '거북이');
+  await w.open(ta).call('POST', 'api/kill', { ...who(a), level: 1 });
+  const pa = await openPupil(w, ta, a);
+  await w.advance(4000);
+  const pb = await openPupil(w, tb, b);
+  const seen = [];
+  for (const e of ['world:state', 'p:level', 'p:fest']) pb.sock.on(e, (d) => seen.push([e, JSON.parse(JSON.stringify(d))]));
+  await w.advance(5000);
+  const first = seen.find(([e]) => e === 'world:state')[1].players.find((p) => p.id === a.student.id);
+  assert.equal(first.lv, 3);
+  const kinds = new Set(w.sent.map((m) => m.event));
+  await pa.page.call('POST', 'api/kill', { ...who(a), level: 6 });
+  await w.advance(2000);
+  assert.deepEqual(seen.filter(([e]) => e === 'p:level').map(([, d]) => d), [{ id: a.student.id, lv: 5 }]);
+  pa.sock.emit('p:fest', { x: 1, y: 12, z: 3 });
+  await w.advance(1000);
+  assert.deepEqual(seen.filter(([e]) => e === 'p:fest').map(([, d]) => d), [{ id: a.student.id, x: 1, y: 12, z: 3 }]);
+  assert.deepEqual(w.sent.map((m) => m.event).filter((e) => !kinds.has(e) && e !== 'act'), []);
+});
+
 test('practice repairs a wrong answer once', async () => {
   const w = makeWorld(), tablet = makeStorage();
   const r = await enter(w, tablet, 'DEMO01', '토끼');
