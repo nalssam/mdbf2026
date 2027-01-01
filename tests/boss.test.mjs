@@ -5,6 +5,8 @@ import * as THREE from 'three';
 import { createModelBatch } from '../public/js/game/voxel-batch.js';
 import * as BM from '../public/js/game/boss-model.js';
 import * as B from '../public/js/game/boss.js';
+import { GUNS, gunStats, dpsOf, mightOf } from '../public/js/game/guns.js';
+import { statsOf } from '../public/js/game/growth.js';
 
 const DT = 1 / 30, { BOSS } = B;
 // 평평한 땅(발 높이 0.5). tower = 가운데가 (x, z)인 폭 n, 높이 h의 탑, keep = 성 반폭
@@ -13,13 +15,14 @@ function setup({ tower = null, keep = 12.6, tall = () => 0, maxHp = 100, level =
   const top = (x, z) => (inTower(x, z) ? tower.h : tall(x, z));
   const log = { hurt: [], rings: [], sounds: [], summon: 0, shakes: 0, vfx: {}, evt: [] };
   const p = { x: 40, y: 0.5, z: 40, vx: 0, vz: 0, grounded: true, high: false, inCastle: false };
-  const env = { hold: false, quiz: null };
+  const env = { hold: false, mercy: true, quiz: null, open: [], might: 1, maxHp };
   const world = {
-    player: () => p, hold: () => env.hold, quizSafe: () => env.quiz,
+    player: () => p, hold: () => env.hold, mercy: () => env.mercy, quizSafe: () => env.quiz,
+    nearQuiz: (x, z, r) => env.open.some((q) => Math.hypot(q.x - x, q.z - z) < r), might: () => env.might,
     groundAt: (x, z) => (Math.abs(x) > 72 || Math.abs(z) > 72 || hole(x, z) ? null : top(x, z) + 0.5), hillAt: () => 0,
     solid: (x, y, z) => !hole(x, z) && y <= top(x, z), flatSpot: (x, z, r) => { for (let a = -r; a <= r; a++) for (let b = -r; b <= r; b++) if (top(x + a, z + b) !== top(x, z)) return false; return true; },
     inKeep: (x, z) => Math.abs(x) < keep && Math.abs(z) < keep,
-    hurt: (dmg, from, o) => log.hurt.push({ dmg, from, ring: o.ring, at: time, state: boss.info()?.state }), summon: (n) => { log.summon += n; }, shake: () => { log.shakes++; },
+    hurt: (dmg, from, o) => log.hurt.push({ dmg, from, ring: o.ring, at: time, state: boss.info()?.state }) && env.onHurt?.(), summon: (n) => { log.summon += n; }, shake: () => { log.shakes++; },
     spawnAt: () => spawn, level: () => level, maxHp: () => maxHp,
   };
   const vfx = new Proxy({}, { get: (_, name) => (...a) => { log.vfx[name] = (log.vfx[name] || 0) + 1; if (name === 'ring') log.rings.push(a); } });
@@ -57,6 +60,7 @@ test('자세: 공격 예고마다 윤곽이 다르고, 모든 값이 유한하�
 
 test('규칙: 체력·피해 한도·단계', () => {
   assert.equal(B.bossHp(1), 945); assert.equal(B.bossHp(100), 5400); assert.equal(B.bossHp(999), 5400);
+  assert.equal(B.bossHp(1, 1), 945); assert.equal(B.bossHp(50, 1), 3150, '약한 총이어도 레벨만큼은 튼튼해요');
   assert.equal(B.capDamage(18, 100), 18); assert.equal(B.capDamage(18, 40), 14);
   assert.deepEqual([1000, 600, 300].map((h) => B.stageOf(h, 1000)), [0, 1, 2]);
 });
@@ -231,6 +235,57 @@ test('축제 폭죽: 5초 어질어질, 그동안 공격하지 않고 두 배로
   w.boss.damage(20); assert.equal(w.boss.info().hp, hp - 60);
 });
 
+test('폭죽을 이어 쏘아 내내 묶어 둘 수는 없다 — 정답 번개는 늘 통한다', () => {
+  const w = setup(); w.meet();
+  assert.equal(w.boss.dazzle(5), true);
+  let dizzy = 0;
+  w.run(30, (t) => { if (Math.round(t / DT) % 90 === 0) w.boss.dazzle(5); if (w.boss.info().dizzy) dizzy += DT; });
+  assert.ok(dizzy > 8 && dizzy < 13, `30초 가운데 ${dizzy.toFixed(1)}초`);
+  assert.ok(w.events('attack').length >= 3);
+  assert.equal(w.boss.dazzle(5), false); w.boss.smite(0.2); assert.ok(w.boss.info().dizzy, '배운 힘은 버티지 못해요');
+});
+
+test('안전한 곳에서 쏜 총알은 열에 하나만 들어가고, 정답 번개는 그대로 들어간다', () => {
+  for (const where of ['castle', 'quiz']) {
+    const w = setup(); w.meet();
+    if (where === 'castle') w.p.inCastle = true; else w.env.quiz = { x: w.p.x, z: w.p.z, r: 4.2 };
+    w.boss.damage(100); assert.equal(w.boss.info().hp, 935); assert.equal(w.events('hit').at(-1).guard, true);
+    w.boss.smite(0.2); assert.equal(w.boss.info().hp, 935 - 189);
+    w.p.inCastle = false; w.env.quiz = null; w.run(4); w.boss.damage(100); assert.equal(w.boss.info().hp, 935 - 289);
+  }
+});
+
+test('깊은 구덩이 속에서 쏜 총알도 막히지만, 얕은 곳이나 넓게 파인 곳은 괜찮다', () => {
+  const hit = (y, opt) => { const w = setup(opt); w.meet(); w.p.y = y; w.boss.damage(100); return w.events('hit').at(-1); };
+  assert.equal(hit(-2.5).guard, true); assert.equal(hit(-2.5).amount, 10);
+  assert.equal(hit(-1.5).guard, false);
+  assert.equal(hit(-2.5, { tall: (x, z) => (Math.hypot(x - 40, z - 40) < 5 ? -3 : 0) }).guard, false, '폭발로 넓게 파인 곳은 대왕도 들어와요');
+});
+
+test('센 총을 들면 체력도 함께 늘어 어느 레벨에서든 몇 번은 겨룬다 — 싸우다 바꿔 들어도 남은 비율은 그대로', () => {
+  // 가만히 서서 모두 맞힐 때의 시간: 탄약 25발로 시작해 1.5초에 하나씩 차고, 열 가운데 일곱은 쏠 수 있어요
+  const seconds = (level, id, step) => {
+    const g = gunStats(id, step), power = statsOf(level).power, hit = dpsOf(id, step) * g.cooldown * power;
+    let hp = B.bossHp(level, power * mightOf(id, step)), ammo = 25, wait = 0, t = 0;
+    while (hp > 0 && t < 999) { t += DT; wait += DT * 0.7; ammo = Math.min(50, ammo + DT / 1.5); if (wait >= g.cooldown && ammo >= g.ammo) { wait = 0; ammo -= g.ammo; hp -= hit; } }
+    return t;
+  };
+  for (const [level, id, step] of [[1, 1, 1], [10, 1, 2], [16, 2, 2], [20, 3, 3], [25, 5, 3], [35, 6, 3], [50, 7, 3], [80, 8, 3], [100, 8, 5], [100, 5, 5]]) {
+    const t = seconds(level, id, step);
+    assert.ok(t > 55 && t < 180, `레벨 ${level} 총 ${id} ${step}단계: ${t.toFixed(0)}초`);
+  }
+  for (const { id } of GUNS) for (let s = 2; s <= 5; s++) assert.ok(mightOf(id, s) > mightOf(id, s - 1) && B.bossHp(50, mightOf(id, s)) / B.bossHp(50, mightOf(id, s - 1)) < mightOf(id, s) / mightOf(id, s - 1) + 1e-9, '총을 올리면 늘 더 빨리 이겨요');
+  const w = setup(); w.meet(); w.boss.damage(945 / 2);
+  w.env.might = 8; w.boss.damage(1);
+  const i = w.boss.info(); assert.equal(i.maxHp, B.bossHp(1, 8)); assert.ok(Math.abs(i.hp / i.maxHp - 0.5) < 0.01);
+  w.env.might = 1; w.boss.damage(1); assert.equal(w.boss.info().maxHp, i.maxHp, '약한 총으로 바꿔도 줄지 않아요');
+});
+
+test('체력이 자란 학생에게도 같은 비율로 아프다', () => {
+  const w = setup({ maxHp: 300 }); w.meet(); w.run(40, w.shove);
+  assert.ok(w.log.hurt.length && w.log.hurt.every((h) => [BOSS.slam, BOSS.ring, BOSS.boulder, BOSS.charge].some((d) => d * 3 === h.dmg)));
+});
+
 test('정답 번개: 최대 체력의 20%가 줄고 3초 어질어질 — 어질어질해도 두 배가 되지 않고, 읽는 중에도 듣는다', () => {
   const w = setup({ level: 20 }); w.meet();
   const { maxHp } = w.boss.info();
@@ -260,6 +315,60 @@ test('학생이 쓰러지면 웃으며 떠나 45초 뒤에 깎인 체력 그대�
     w.run(35); assert.equal(w.events('warn').length, 1);
     w.until(() => w.boss.active, 20); assert.equal(w.boss.info().hp, 645);
   }
+});
+
+test('공격에 맞는 바로 그 순간에 쓰러져도 약속대로 떠난다', () => {
+  for (const kind of ['slam', 'ring', 'boulder', 'charge']) {
+    const w = setup(); w.meet();
+    let down = false;
+    w.env.onHurt = () => { if (down || w.log.hurt.at(-1).dmg !== BOSS[kind]) return; down = true; w.p.x = w.p.z = 0; w.p.inCastle = true; w.boss.onDown(); }; // 엔진처럼 맞는 도중에 성으로 돌아가요
+    w.until(() => down, 120, w.shove);
+    w.run(6);
+    assert.equal(w.boss.info(), null, kind); assert.deepEqual(w.events('leave').map((e) => [e.reason, e.backIn]), [['down', 45]], kind);
+    w.p.inCastle = false; w.p.x = w.p.z = 40; w.run(35); assert.equal(w.boss.active, false, kind);
+  }
+});
+
+test('가방·메뉴를 여닫으면 공격이 사라지지 않고 멈춘 데서 이어진다', () => {
+  for (const when of ['crouch', 'leap', 'stompL', 'throw', 'charge']) {
+    const w = setup(); w.env.mercy = false; w.meet(); w.until(() => w.state() === when, 60); w.run(0.2);
+    w.env.hold = true; w.run(30); w.env.hold = false; w.run(DT);
+    assert.equal(w.state(), when);
+  }
+  const w = setup(); w.env.mercy = false; w.meet(); // 가만히 선 채 예고마다 가방을 열어도 맞아요
+  let was = ''; w.run(60, () => { const s = w.state(); w.env.hold = s !== was && ['crouch', 'stompL', 'lift', 'brace'].includes(s); was = s; w.shove(); });
+  assert.ok(w.log.hurt.length >= 6, `${w.log.hurt.length}`);
+});
+
+test('풀지 않은 문항 위에는 내려앉지도 걸어 들어가지도 않는다', () => {
+  const w = setup(); w.env.open = [[40, 40], [34, 46], [46, 34], [20, 30], [30, 20], [-30, 30], [50, 50], [30, 40]].map(([x, z]) => ({ x, z })); w.meet();
+  let close = Infinity, t0 = 0;
+  w.run(240, (t) => { // 문항 사이를 천천히 걸어 다녀요
+    t0 = t * 0.12; w.p.x = 36 + Math.sin(t0) * 16; w.p.z = 36 + Math.cos(t0 * 1.3) * 16;
+    const i = w.boss.info(); if (i && !['leap', 'drop'].includes(i.state)) for (const q of w.env.open) close = Math.min(close, Math.hypot(i.x - q.x, i.z - q.z));
+  });
+  assert.ok(close >= BOSS.quizRoom - 0.01, `${close}`);
+  assert.ok(w.events('attack').length > 20, '그래도 끈질기게 괴롭혀요');
+  const i = w.boss.info(); w.env.open.push({ x: i.x, z: i.z }); // 발밑으로 문항이 옮겨 오면 비켜 줘요
+  w.until(() => { const b = w.boss.info(); return !['leap', 'crouch'].includes(b.state) && Math.hypot(b.x - i.x, b.z - i.z) >= BOSS.quizRoom; }, 12);
+});
+
+test('점프를 누르고 오르내리기만 해서는 바위를 피할 수 없고, 마지막에 방향을 틀면 피한다', () => {
+  const play = (dodge) => {
+    const w = setup(); w.meet(); w.p.grounded = false; w.log.hurt.length = 0;
+    let y = 14, up = true, side = 1, was = '', t0 = 0;
+    w.run(60, (t) => {
+      const s = w.state(); if (s !== was) { was = s; t0 = t; if (s === 'throw') side = -side; }
+      const go = dodge && s === 'throw' && t - t0 > BOSS.boulderT - BOSS.lock;
+      w.p.vy = up ? 7.5 : -5; w.p.vx = go ? side * 7 : 0;
+      if (go) w.p.vy = up ? -9 : 7.5; // 떨어지거나 솟구쳐요
+      y += w.p.vy * DT; if (y > 24) up = false; if (y < 10) up = true; w.p.y = y; w.p.x += w.p.vx * DT;
+    });
+    return { hit: w.log.hurt.length, of: w.events('attack').filter((a) => a.kind === 'boulder').length };
+  };
+  const idle = play(false), quick = play(true);
+  assert.ok(idle.of >= 8 && idle.hit / idle.of > 0.5, JSON.stringify(idle));
+  assert.ok(quick.hit / quick.of < 0.35, JSON.stringify(quick));
 });
 
 test('leave·dispose: 모델과 표시를 남기지 않는다', () => {

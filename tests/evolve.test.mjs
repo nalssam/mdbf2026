@@ -76,6 +76,10 @@ test('wearGear puts everything on the joints, moves calmly and gives every slot 
     const back = inst.node.children.find((n) => n.userData.voxInst && n.userData.voxInst.joints.wingL);
     assert.equal(Boolean(back), r >= 7);
     if (back) assert.ok(Math.abs(back.userData.voxInst.joints.wingL.rotation.z) < 1e-9, 'calm mode does not flap');
+    if (back) { // 겨눌 때 내 화면에서만 작아졌다가 그대로 돌아온다
+      gear.animate(4, { fold: 1, slim: 1 }); assert.ok(back.scale.x < 0.4);
+      gear.animate(4, { fold: 1 }); assert.equal(back.scale.x, 1); assert.equal(back.position.length(), 0);
+    }
     gear.remove(); gear.remove();
     assert.deepEqual(batch.stats(), before);
   }

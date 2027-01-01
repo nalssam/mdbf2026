@@ -194,7 +194,10 @@ export function wearGear(batch, inst, rank, avatarKey) {
   for (const [model, l, r] of [[g.arm, 'armL', 'armR'], [g.leg, 'legL', 'legR']]) { put(model, inst.joints[l]); put(model, inst.joints[r]); }
   for (let i = 0; i < g.orbit.count; i++) moons.push(put(g.orbit.model, inst.node));
   // t = 흐른 시간(초), fly = 날고 있는지, fold = 날개를 접은 정도(0~1, 총을 겨눌 때 1 — 과녁을 가리지 않게), calm = 움직임 줄이기
-  function animate(t, { fly = false, fold = 0, calm = false } = {}) {
+  // slim = 내 화면의 내 등 장비를 작게 (0~1). 겨누는 카메라는 어깨 바로 뒤라 날개와 후광이 화면 왼쪽을 다 가려요 — 친구에게는 그대로 커다랗게 보여요
+  function animate(t, { fly = false, fold = 0, calm = false, slim = 0 } = {}) {
+    const small = 1 - 0.7 * slim;
+    if (back) { back.node.scale.setScalar(small); back.node.position.set(0, 0.8 * (1 - small), -0.4 * (1 - small)); } // 등을 중심으로 줄어들어요
     const beat = calm ? 0 : Math.sin(t * (fly ? 11 : 2)) * (fly ? 0.4 : 0.07);
     for (const [name, side, k] of [['wingL', 1, 1], ['wingR', -1, 1], ['lowL', 1, -0.7], ['lowR', -1, -0.7]]) {
       const j = wings[name];
@@ -203,7 +206,7 @@ export function wearGear(batch, inst, rank, avatarKey) {
     moons.forEach((m, i) => {
       const a = (calm ? 0 : t * 1.3) + i / moons.length * Math.PI * 2, r = 0.98 - 0.25 * fold;
       m.node.position.set(Math.cos(a) * r, 0.95 + Math.sin(a * 2) * 0.16, Math.sin(a) * r);
-      m.node.rotation.y = a * 2;
+      m.node.rotation.y = a * 2; m.node.scale.setScalar(small);
     });
   }
   animate(0);

@@ -1,8 +1,10 @@
 // BlockQuest 거대 보스 "쿵쿵 대왕"의 행동 — 온 맵을 뛰어다니며 끈질기게 괴롭히지만, 모든 공격은 미리 보이고 피할 수 있어요
 // · 생각은 아래의 순수 함수(고르기·착지 자리·고리 판정)에 모아 두어 브라우저 없이 검사해요
 // · 시간은 모두 update(dt)로만 흘러요. 문제를 읽는 동안(world.hold)에는 아무 시계도 가지 않고 그대로 멈춰요
+//   문제를 읽고 난 뒤(world.mercy)에는 하던 공격을 거두고, 가방·메뉴를 닫았을 때는 멈춘 데서 그대로 이어요
 // · world: groundAt(x, z) = 그 칸에 섰을 때 발 높이(맨 위 블록 + 0.5, 허공이면 null) / hillAt(x, z) = 자연 땅 블록의 y(엔진과 같은 정수)
 //   flatSpot(x, z, r) = 평평해서 설 수 있는지 / spawnAt() = 처음 나타날 자리 / hurt(피해, 온 자리, {ring}) = 방어력을 빼고 무적이면 막는 것은 엔진의 몫
+//   nearQuiz(x, z, r) = r칸 안에 풀지 않은 문항이 있는지 / might() = 레벨의 힘 × 든 총의 세기(1단계 소총이 1)
 import * as BM from './boss-model.js';
 
 export const BOSS_NAME = '쿵쿵 대왕';
@@ -10,13 +12,16 @@ export const BOSS = {
   first: 70, afterDefeat: 150, afterDown: 45, afterLeave: 150, // 나타나기까지 (초)
   warn: 4.2, tell: 0.9, lock: 0.5,  // 예고. 표시가 따라오다가 뛰기 lock초 전에 멈춰요
   leapMax: 26, rest: 1.4, slamR: 3.6, slamRing: 8, stompR: 9, ringSpeed: 9, boulderR: 2.6, boulderT: 1.1, chargeLen: 13, chargeSpeed: 11,
-  slam: 18, ring: 12, boulder: 14, charge: 14, cap: 0.35, walk: 3,
-  grace: 1.5, quizGap: 7, edge: 66, // 읽기가 끝난 뒤 봐주는 시간(초), 문항 고리에서 더 떨어지는 거리, 맵 끝
+  boulderAir: 3.5, // 날고 있는 학생에게 던진 바위는 조금 더 넓게 부서져요
+  slam: 18, ring: 12, boulder: 14, charge: 14, cap: 0.35, walk: 3, // 피해는 최대 체력 100 기준 — 체력이 자라면 같은 비율로 아파요
+  steady: 12, guard: 0.1, // 폭죽에 어질어질한 뒤 다음 폭죽을 버티는 시간(초), 안전한 곳에서 쏜 총알이 주는 피해의 비율
+  grace: 1.5, quizGap: 7, quizRoom: 5.7, edge: 66, // 읽기가 끝난 뒤 봐주는 시간(초), 학생이 선 문항 고리에서 더 떨어지는 거리, 다른 문항을 비워 두는 거리(몸 폭 + 문항을 여는 거리), 맵 끝
 };
 const THREATS = new Set(['stompL', 'stompR', 'lift', 'throw', 'brace', 'charge']);
 
 // ---------- 순수 규칙 ----------
-export const bossHp = (level) => 900 + 45 * Math.max(1, Math.min(100, Math.round(level) || 1));
+// 센 총을 든 학생에게는 그만큼 튼튼해서, 어느 레벨에서든 몇 번의 공격을 주고받아요. 총을 올린 보람이 남게 세기보다는 덜 늘어요
+export const bossHp = (level, might = 1) => Math.round(Math.max(900 + 45 * Math.max(1, Math.min(100, Math.round(level) || 1)), 945 * Math.max(1, might) ** 0.97));
 export const capDamage = (dmg, maxHp) => Math.min(dmg, Math.floor(maxHp * BOSS.cap)); // 한 번에 체력의 35%를 넘지 않아요
 export const stageOf = (hp, maxHp) => (hp > maxHp * 0.66 ? 0 : hp > maxHp * 0.33 ? 1 : 2);
 
@@ -53,6 +58,7 @@ const SIDES = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7]
 export function barred(world, x, z, safe = null, room = 4) {
   if (Math.abs(x) > BOSS.edge || Math.abs(z) > BOSS.edge) return true;
   if (safe && Math.hypot(x - safe.x, z - safe.z) < safe.r + BOSS.quizGap - 1) return true;
+  if (world.nearQuiz(x, z, BOSS.quizRoom)) return true; // 아직 안 푼 문항을 깔고 앉지 않아요
   for (const [a, b] of SIDES) if (world.inKeep(Math.round(x + a * room), Math.round(z + b * room))) return true;
   return world.groundAt(Math.round(x), Math.round(z)) === null;
 }
@@ -153,7 +159,7 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
   let inst = null, stage = 0, yaw = 0, walk = 0, stepSide = 1;
   let state = 'away', t = 0, dur = 1, nextIn = BOSS.first, then = null;
   let hp = 0, maxHp = 0, keep = 1, dizzy = 0, turn = 0, roared = false, hopped = false, struck = false, harmless = false, lift = 10, thud = 0;
-  let flashT = 9, flinch = 0, flinchX = 0, flinchZ = 0, starT = 0, wasSafe = false, held = false, grace = 0, glowT = 0;
+  let flashT = 9, flinch = 0, flinchX = 0, flinchZ = 0, starT = 0, wasSafe = false, held = false, grace = 0, glowT = 0, steady = 0, downed = false, airy = false, walled = false;
   let rock = null, target = null, blot = null, lane = null;
 
   // 왕관 보석과 그 재질은 하나만 만들어 두고 다시 써요 (면마다 밝기를 구워 밤에도 블록으로 보여요)
@@ -231,9 +237,19 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
 
   // ----- 피해 주기: 읽는 중, 성 안, 문항 앞에서는 어떤 길로도 닿지 않아요 -----
   const isSafe = (p = world.player()) => p.inCastle || world.quizSafe() !== null;
+  // 깊이 판 구덩이 속: 공격이 잘 닿지 않으니 성 안처럼 쏘는 힘만 줄여요 (맞지 않게 지켜 주지는 않아요)
+  function inPit(p = world.player()) {
+    const sunk = (x, z) => { const g = world.groundAt(x, z); return g !== null && Math.min(g, world.hillAt(x, z) + 0.5) - p.y >= 2.5; };
+    const x = Math.round(p.x), z = Math.round(p.z);
+    if (world.hillAt(x, z) + 0.5 - p.y < 2.5) return false;
+    let walls = 0;
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) if ((a || b) && sunk(x + a * 2, z + b * 2)) walls++;
+    return walls >= 6;
+  }
   function strike(dmg, src, ring = false) {
     if (world.hold() || grace > 0 || isSafe()) return;
-    world.hurt(capDamage(dmg, world.maxHp()), { x: src.x, y: src.y, z: src.z }, { ring });
+    const full = world.maxHp();
+    world.hurt(capDamage(Math.round(dmg * Math.max(1, full / 100)), full), { x: src.x, y: src.y, z: src.z }, { ring });
   }
   function ringOut(x, y, z, r0, r1, dmg) {
     const sec = (r1 - r0) / BOSS.ringSpeed;
@@ -295,7 +311,7 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
     }
     if (kind === 'slam' || kind === 'approach') {
       const spot = leapSpot(p);
-      if (!spot) { go('rest', 0.6); return; } // 내려앉을 자리가 없으면 잠깐 쉬었다가 다시 골라요
+      if (!spot) { turn++; go('rest', 0.6); return; } // 내려앉을 자리가 없으면 잠깐 쉬었다가 다시 골라요
       crouch(spot);
     } else if (kind === 'stomp') go('stompL', 0.95);
     else if (kind === 'boulder') { go('lift', 0.95); rock = markOn(BM.buildBoulder()); rock.node.scale.setScalar(1.35); }
@@ -311,14 +327,17 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
     rings[rings.length - 1].under = true; // 그림은 발 크기에서 시작하지만, 발밑에 있던 학생에게도 닿아요
   }
   const overhead = () => { tmp.x = pos.x + Math.sin(yaw) * 0.8; tmp.y = pos.y + 11.5 + Math.sin(t * 26) * 0.05; tmp.z = pos.z + Math.cos(yaw) * 0.8; return tmp; };
-  function aimRock(p) { // 떨어질 자리: 조금 앞질러 겨누고, 공중에 있으면 그 높이로 던져요
-    aim.x = p.x + Math.max(-4, Math.min(4, (p.vx || 0) * 0.45)); aim.z = p.z + Math.max(-4, Math.min(4, (p.vz || 0) * 0.45)); aim.y = p.y + 0.6;
+  const aloft = (p) => { const g = world.groundAt(Math.round(p.x), Math.round(p.z)); return !p.grounded && p.y > (g === null ? pos.y : Math.min(g, p.y)) + 3.5; };
+  function aimRock(p, sec) { // 떨어질 자리: 조금 앞질러 겨누고, 공중에 있으면 오르내리는 빠르기까지 앞질러 그 높이로 던져요
+    const ahead = (v) => Math.max(-4, Math.min(4, (v || 0) * 0.45));
+    aim.x = p.x + ahead(p.vx); aim.z = p.z + ahead(p.vz); aim.y = p.y + 0.6 + (airy ? Math.max(-4, Math.min(4, (p.vy || 0) * sec * 0.8)) : 0);
+    aim.floor = surface(aim.x, aim.z, Math.min(p.y, (world.groundAt(Math.round(aim.x), Math.round(aim.z)) ?? p.y)));
   }
   function rockBurst(p) {
     const at = rock.node.position, d = Math.hypot(p.x - at.x, p.y + 0.9 - at.y, p.z - at.z);
     play('bossLand', 0.6); shakeBy(0.35 * Math.max(0, 1 - d / 20), pos);
     vfx.burst(at, 0xbdb39e, 26, 0.6); vfx.land({ x: at.x, y: at.y - 0.8, z: at.z }, 1);
-    if (d <= BOSS.boulderR && clear(at, p)) strike(BOSS.boulder, at);
+    if (d <= (airy ? BOSS.boulderAir : BOSS.boulderR) && clear(at, p)) strike(BOSS.boulder, at);
     dropRock(); clearMarks();
   }
   // 벽 뒤에 숨은 학생은 바위에 맞지 않아요
@@ -349,7 +368,7 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
   function arrive(p) {
     const at = world.spawnAt(), spot = at && (pickLanding(world, at, { safe: world.quizSafe(), far: 8 }));
     if (!spot) { t = dur - 1.5; return; } // 아직 자리가 없으면 조금 뒤에 다시
-    maxHp = bossHp(world.level()); hp = Math.max(1, Math.round(maxHp * keep)); turn = 0; roared = false; dizzy = 0; grace = 0; wasSafe = false;
+    maxHp = bossHp(world.level(), world.might()); hp = Math.max(1, Math.round(maxHp * keep)); turn = 0; roared = false; dizzy = 0; grace = 0; steady = 0; downed = false; walled = false; wasSafe = false;
     Object.assign(pos, spot); pos.y += 48;
     yaw = Math.atan2(p.x - pos.x, p.z - pos.z);
     wear(stageOf(hp, maxHp));
@@ -367,7 +386,11 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
     if (onStage()) depart('left', BOSS.afterLeave);
     else if (state === 'warn') { go('away'); nextIn = BOSS.afterLeave; }
   }
-  function onDown() { // 학생이 쓰러지면 배를 두드리며 웃고 떠나요. 체력은 깎인 채로 돌아와요
+  // 학생이 쓰러지면 배를 두드리며 웃고 떠나요. 체력은 깎인 채로 돌아와요
+  // 내려찍기·바위의 한가운데에서 불리기도 해요 → 적어만 두고, 그 동작이 끝난 뒤(update의 끝)에 떠나요
+  function onDown() { downed = onStage(); }
+  function goHome() {
+    downed = false;
     if (!onStage() || state === 'laugh') return;
     callOff(); dizzy = 0;
     if (state === 'leap' || state === 'drop') depart('down', BOSS.afterDown); else go('laugh', 1.8);
@@ -379,23 +402,37 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
   }
 
   // ----- 맞기 -----
-  function damage(n, { at = null, dir = null, crit = false } = {}) {
+  // 싸우다가 더 센 총으로 바꿔 들거나 레벨이 오르면 체력도 같은 비율로 맞춰요 (남은 비율은 그대로)
+  function toughen() {
+    const m = bossHp(world.level(), world.might());
+    if (m > maxHp) { hp = Math.max(1, Math.round(hp * m / maxHp)); maxHp = m; }
+  }
+  // sure = 정답 번개처럼 어디서든 그대로 들어가는 피해. 그 밖에는 성 안이나 문항 앞, 깊은 구덩이 속에서 쏘면 거의 막아요 — 안전한 곳은 사냥터가 아니에요
+  function damage(n, { at = null, dir = null, crit = false, sure = false } = {}) {
     if (!onStage() || !(n > 0)) return false;
-    const amount = Math.round(n * (dizzy > 0 ? 2 : 1));
+    const guard = !sure && (isSafe() || inPit());
+    if (!sure) toughen();
+    const amount = Math.max(1, Math.round(n * (dizzy > 0 ? 2 : 1) * (guard ? BOSS.guard : 1)));
     hp = Math.max(0, hp - amount);
     // 몸이 커서 연달아 깜빡이면 눈이 아파요 → 번쩍임은 0.4초에 한 번만, 그 사이에는 움찔하는 몸으로 알려요
     if (flashT > 0.4) { flashT = 0; batch.setTint(inst, 0xfffaf0, crit ? 0.5 : 0.34); }
     flinch = Math.min(1, flinch + (crit ? 0.8 : 0.35));
     if (dir) { const c = Math.cos(yaw), s = Math.sin(yaw); flinchX = (dir.x * s + dir.z * c) * 0.07; flinchZ = -(dir.x * c - dir.z * s) * 0.07; }
     const dead = hp <= 0;
-    emit('hit', { amount, crit, dead, dizzy: dizzy > 0, hp, maxHp, at: at ? { x: at.x, y: at.y, z: at.z } : { ...body() } });
+    emit('hit', { amount, crit, dead, guard, dizzy: dizzy > 0, hp, maxHp, at: at ? { x: at.x, y: at.y, z: at.z } : { ...body() } });
     if (dead) { die(); return true; }
     const now = stageOf(hp, maxHp);
     if (now > stage) { wear(now); flashT = 9; vfx.burst(body(), 0x9a73cb, 22, 0.6); }
     return false;
   }
+  // 축제 폭죽. 한 번 어질어질했으면 한동안 버텨요 — 폭죽을 이어 쏘아 내내 묶어 둘 수는 없어요. 버텼으면 false
   function dazzle(sec) {
-    if (!onStage()) return;
+    if (!onStage() || steady > 0) return false;
+    steady = sec + BOSS.steady;
+    daze(sec);
+    return true;
+  }
+  function daze(sec) {
     const fresh = dizzy <= 0;
     dizzy = Math.max(dizzy, sec);
     if (!fresh) return;
@@ -408,9 +445,9 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
     vfx.smite({ x: pos.x, y: pos.y, z: pos.z }, S.height);
     play('smite'); shakeBy(0.8);
     const keepDizzy = dizzy; dizzy = 0; // 번개는 늘 정한 만큼만
-    const dead = damage(maxHp * fraction, { crit: false });
+    const dead = damage(maxHp * fraction, { sure: true });
     dizzy = keepDizzy;
-    if (!dead) dazzle(3);
+    if (!dead) daze(3);
     return dead;
   }
 
@@ -441,8 +478,8 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
   }
   function think(p, safe) {
     if (isSafe(p)) { waitOutside(p, safe); return; }
-    const dist = gapTo(p), ground = world.groundAt(Math.round(p.x), Math.round(p.z));
-    const air = !p.grounded && p.y > (ground === null ? pos.y : Math.min(ground, p.y)) + 3.5;
+    if (!hopped && (walled || world.nearQuiz(pos.x, pos.z, BOSS.quizRoom))) { walled = false; begin('hop', p); return; } // 던진 바위가 벽에 막혔으면 다른 데서 노리고, 발밑으로 문항이 옮겨 왔으면 비켜 줘요
+    const dist = gapTo(p), air = aloft(p);
     const perch = Boolean(p.high) && pickLanding(world, p, { from: pos, high: true, max: BOSS.leapMax }) !== null;
     begin(nextAttack({ dist, high: Boolean(p.high), air, perch, turn, roared, hopped }), p);
   }
@@ -477,11 +514,11 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
       const o = overhead(), rise = clamp01(k * 1.7);
       rock.node.position.set(o.x, pos.y + 1 + (o.y - pos.y - 1) * rise, o.z); rock.node.rotation.y = yaw;
       if (done) {
-        aimRock(p); target = markOn(BM.buildTarget(BOSS.boulderR));
-        aim.floor = surface(aim.x, aim.z, Math.min(p.y, (world.groundAt(Math.round(aim.x), Math.round(aim.z)) ?? p.y)));
+        airy = aloft(p); aimRock(p, BOSS.boulderT); target = markOn(BM.buildTarget(BOSS.boulderR));
         Object.assign(from, rock.node.position); go('throw', BOSS.boulderT); play('bossLeap', 0.6);
       }
     } else if (state === 'throw') {
+      if (airy && dur - t > BOSS.lock) aimRock(p, dur - t); // 나는 학생은 도약처럼 따라가다가 마지막에 멈춰요 → 그때 방향을 틀면 피해요
       // 잘게 나누어 옮겨요: 벽을 뚫지 않고, 벽에 닿으면 바로 앞에서 부서져요
       let wall = false;
       const at = rock.node.position, was = clamp01((t - dt) / dur), n = Math.ceil((k - was) / 0.02);
@@ -492,9 +529,9 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
         if (!wall) at.set(tmp.x, tmp.y, tmp.z);
       }
       rock.node.rotation.x += dt * 5; rock.node.rotation.z += dt * 2;
-      lay(target, aim.x, aim.floor, aim.z, 0, 0.45 + 0.55 * clamp01(k * 2.5));
+      lay(target, aim.x, aim.floor, aim.z, 0, (0.45 + 0.55 * clamp01(k * 2.5)) * (airy ? BOSS.boulderAir / BOSS.boulderR : 1));
       vfx.boulderTrail(at);
-      if (done || wall) { rockBurst(p); go('rest', BOSS.rest); }
+      if (done || wall) { walled = wall; rockBurst(p); go('rest', BOSS.rest); }
     } else if (state === 'inhale') {
       face(p, dt);
       if (done) { go('roar', 1.1); play('bossRoar'); shakeBy(0.6, p); if (then !== 'roar') world.summon(2); then = null; }
@@ -540,17 +577,19 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
   function update(dt) {
     dt = Math.min(0.1, Math.max(0, dt));
     const hold = world.hold();
-    if (hold) { // 문제를 읽는 중: 그대로 멈추고, 날아가던 것은 거둬요 (창을 닫자마자 맞지 않게)
-      if (!held && inst) {
-        const after = then;
-        callOff(); then = after;
-        if (state === 'leap' || state === 'drop' || state === 'crouch') harmless = true;
-        else if (THREATS.has(state)) go('rest', BOSS.rest);
-      }
-      held = true;
-      return;
+    if (hold) { held = true; return; } // 창이 열려 있으면 그대로 멈춰요
+    if (held) {
+      held = false;
+      if (world.mercy()) { // 문제를 읽고 나왔으면 날아가던 것을 거둬요 (창을 닫자마자 맞지 않게)
+        grace = BOSS.grace;
+        if (inst) {
+          const after = then;
+          callOff(); then = after;
+          if (state === 'leap' || state === 'drop' || state === 'crouch') harmless = true;
+          else if (THREATS.has(state)) go('rest', BOSS.rest);
+        }
+      } else for (const q of rings) vfx.ring({ x: q.x, y: q.y, z: q.z }, q.r, q.end, (q.end - q.r) / BOSS.ringSpeed, 0xffcf59); // 가방을 여닫았을 뿐이면 그대로 이어요. 고리는 남은 길만큼 다시 그려요
     }
-    if (held) { held = false; grace = BOSS.grace; }
     const p = world.player();
     if (!inst) {
       if (state === 'warn') { // 쿵… 쿵… 점점 가까이. 안전한 곳에 들어가면 그동안은 기다려요
@@ -564,7 +603,7 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
       if (nextIn <= 0 && !isSafe(p)) { go('warn', BOSS.warn); emit('warn', { name: BOSS_NAME, sec: BOSS.warn }); }
       return;
     }
-    grace = Math.max(0, grace - dt);
+    grace = Math.max(0, grace - dt); steady = Math.max(0, steady - dt);
     const safe = world.quizSafe(), now = isSafe(p);
     if (now && !wasSafe && onStage()) { // 안전 구역에 들어간 순간 모든 공격을 거둬요
       const flying = state === 'leap' || state === 'drop';
@@ -580,6 +619,7 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
     }
     moveRings(dt, p);
     act(dt, p, safe);
+    if (downed) goHome();
     if (!inst) return;
     // 몸짓
     thud = Math.max(0, thud - dt * 4); flinch = Math.max(0, flinch - dt * 5); flashT += dt;
@@ -600,10 +640,12 @@ export function createBoss({ THREE, scene, batch, vfx, sound = () => {}, world }
   function info() {
     return onStage() ? { name: BOSS_NAME, hp, maxHp, x: pos.x, y: pos.y, z: pos.z, state, dizzy: dizzy > 0 } : null;
   }
+  // 내 카메라가 몸속에 들어갔을 때 잠깐 그리지 않아요 (판정은 그대로)
+  function setHidden(off) { if (inst) inst.node.visible = !off; }
   function on(evt, cb) { (listeners[evt] = listeners[evt] || []).push(cb); }
   function dispose() {
     callOff(); takeOff(); batch.remove(stars); gemGeo.dispose(); gemMat.dispose();
     for (const k of Object.keys(listeners)) delete listeners[k];
   }
-  return { update, hitRay, damage, dazzle, smite, leave, onDown, info, body, pushOut, on, dispose, get active() { return onStage(); } };
+  return { update, hitRay, damage, dazzle, smite, leave, onDown, info, body, pushOut, setHidden, on, dispose, get active() { return onStage(); } };
 }

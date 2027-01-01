@@ -687,6 +687,31 @@ test('월드 소켓: 총 종류, 친구 레벨, 축제 폭죽', async () => {
   await sb.never('p:fest');
 });
 
+test('월드 소켓: 변경 기록이 가득 차도 캔 자리는 친구에게 그대로 보인다', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bq-full-')), was = base;
+  const { proc, url } = await startServer(dir, { MAX_WORLD_DIFFS: '3' });
+  base = url;
+  try {
+    const c = await newClass();
+    const a = await join(c, '하늘'), b = await join(c, '바다');
+    const sa = await studentSocket(c, a), sb = await studentSocket(c, b);
+    sa.s.emit('w:bomb', { x: 1, y: 1, z: 1, keys: ['1,0,1', '2,0,1', '3,0,1', '4,0,1', '5,0,1'] });
+    assert.deepEqual((await sb.wait('w:bomb')).keys, ['1,0,1', '2,0,1', '3,0,1', '4,0,1', '5,0,1']);
+    sa.s.emit('w:break', { key: '6,0,1' });
+    assert.equal((await sb.wait('w:break')).key, '6,0,1');
+    sa.s.emit('w:place', { key: '7,1,1', type: 'plank' }); // 새로 놓기는 되돌린다 (늦게 온 친구에게 전할 수 없으므로)
+    assert.equal((await sa.wait('w:reject')).key, '7,1,1');
+    sa.s.emit('w:place', { key: '1,0,1', type: 'plank' }); // 이미 적힌 칸은 계속 바꿀 수 있다
+    assert.equal((await sb.wait('w:place')).key, '1,0,1');
+    const sl = await studentSocket(c, await join(c, '구름'));
+    assert.equal(Object.keys(sl.world.diffs).length, 3, '기록은 한도를 넘지 않는다');
+  } finally {
+    base = was;
+    await stopServer(proc);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ---------- 학생 관리 ----------
 test('닉네임 고치기와 내보내기', async () => {
   const c = await newClass();

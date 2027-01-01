@@ -85,32 +85,36 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
 
   // ---------- 버튼 ----------
   function bindButton(el, fn) {
-    el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); fn(); });
+    el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); if (!(e.button > 0)) fn(); }); // 마우스 오른쪽 버튼으로는 눌리지 않는다
     el.addEventListener('click', (e) => { if (e.detail === 0) fn(); }); // 탭 키로 옮겨 와 Enter를 누른 경우
   }
+  // 누르고 있는 것들(손가락마다 따로, 키)을 센다. 하나라도 남아 있으면 계속 누른 것이다
+  // → 손바닥이나 다른 손가락이 스쳤다 떨어져도 날기와 이어 쏘기가 끊기지 않는다
+  function holder(tell) {
+    const held = new Set();
+    const change = (run) => { const was = held.size > 0; run(); if (was !== held.size > 0) tell(held.size > 0); };
+    return { set: (what, on) => change(() => { if (on) held.add(what); else held.delete(what); }), clear: () => change(() => held.clear()) };
+  }
+  const fly = holder((on) => cb.jumpHold(on));
+  // 길게 누르거나 오른쪽 버튼을 눌러도 브라우저 메뉴가 뜨지 않게
+  for (const el of [joystickEl, jumpBtn, actionBtn, rollBtn, dashBtn]) if (el) el.addEventListener('contextmenu', (e) => e.preventDefault());
   // 점프 버튼: 짧게 누르면 점프/이중 점프, 꾹 누르면 제트팩 (press/release 모두 전달)
   jumpBtn.addEventListener('pointerdown', (e) => {
     e.preventDefault(); e.stopPropagation();
+    if (e.button > 0) return;
     cb.jump();
-    cb.jumpHold(true);
+    fly.set('p' + e.pointerId, true);
   });
-  const jumpRelease = (e) => { e.preventDefault(); cb.jumpHold(false); };
+  const jumpRelease = (e) => { e.preventDefault(); fly.set('p' + e.pointerId, false); };
   jumpBtn.addEventListener('pointerup', jumpRelease);
   jumpBtn.addEventListener('pointercancel', jumpRelease);
   jumpBtn.addEventListener('pointerleave', jumpRelease);
   jumpBtn.addEventListener('click', (e) => { if (e.detail === 0) cb.jump(); }); // Enter·화면 읽기 도구로 누른 경우
   // 도구 버튼과 F 키: 누르는 순간 한 번(action), 누르고 있는 동안은 actionHold(true) → 총은 이어서 나간다
-  // 손가락과 키 가운데 하나라도 누르고 있으면 계속이고, 모두 떼면 멈춘다
-  const held = new Set();
-  function hold(what, on) {
-    const was = held.size > 0;
-    if (on) held.add(what); else held.delete(what);
-    if (was !== held.size > 0) cb.actionHold(held.size > 0);
-  }
-  function letGo() { const was = held.size > 0; held.clear(); if (was) cb.actionHold(false); }
+  const fire = holder((on) => cb.actionHold(on));
   bindButton(actionBtn, () => cb.action());
-  actionBtn.addEventListener('pointerdown', () => hold('button', true));
-  for (const evt of ['pointerup', 'pointercancel', 'pointerleave']) actionBtn.addEventListener(evt, () => hold('button', false));
+  actionBtn.addEventListener('pointerdown', (e) => { if (!(e.button > 0)) fire.set('p' + e.pointerId, true); });
+  for (const evt of ['pointerup', 'pointercancel', 'pointerleave']) actionBtn.addEventListener(evt, (e) => fire.set('p' + e.pointerId, false));
   if (rollBtn) bindButton(rollBtn, () => cb.roll());
   if (dashBtn) bindButton(dashBtn, () => cb.dash());
 
@@ -142,11 +146,11 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
     if (e.code === 'Enter' || e.code === 'KeyE') { e.preventDefault(); if (!e.repeat) cb.interact(); return; }
     if (e.code === 'Space') {
       e.preventDefault();
-      if (!e.repeat) { cb.jump(); cb.jumpHold(true); }
+      if (!e.repeat) { cb.jump(); fly.set('key', true); }
       return;
     }
-    if (/^Digit[1-6]$/.test(e.code)) { cb.slot(Number(e.code.slice(5)) - 1); return; }
-    if (e.code === 'KeyF') { if (!e.repeat) { cb.action(); hold('key', true); } return; }
+    if (/^Digit[1-6]$/.test(e.code)) { if (!e.repeat) cb.slot(Number(e.code.slice(5)) - 1); return; }
+    if (e.code === 'KeyF') { if (!e.repeat) { cb.action(); fire.set('key', true); } return; }
     if (e.code === 'KeyC') { if (!e.repeat) cb.roll(); return; }
     if (e.code === 'KeyR') { if (!e.repeat) cb.nextGun(); return; }
     if (/^(Key[WASD]|Arrow(Up|Down|Left|Right))$/.test(e.code)) cb.keyMove();
@@ -154,8 +158,8 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
     updateKeyMove();
   });
   addEventListener('keyup', (e) => {
-    if (e.code === 'Space') cb.jumpHold(false); // 스페이스를 떼면 제트팩도 끈다
-    if (e.code === 'KeyF') hold('key', false);
+    if (e.code === 'Space') fly.set('key', false); // 스페이스를 떼면 제트팩도 끈다
+    if (e.code === 'KeyF') fire.set('key', false);
     keys.delete(e.code);
     if (enabled) updateKeyMove();
   });
@@ -163,8 +167,8 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
     keys.clear();
     camPointer = null; camState = null;
     cb.move(0, 0);
-    cb.jumpHold(false);
-    letGo();
+    fly.clear();
+    fire.clear();
   });
 
   return {
@@ -175,8 +179,8 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
         joyEnd();
         camPointer = null; camState = null;
         cb.move(0, 0);
-        cb.jumpHold(false); // 오버레이가 열리면 제트팩 홀드도 해제
-        letGo();
+        fly.clear(); // 창이 열리면 날기와 이어 쏘기도 멈춘다
+        fire.clear();
       }
     },
   };

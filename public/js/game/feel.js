@@ -20,6 +20,9 @@ export function hitDamage(base, { power = 1, golden = false, party = false, crit
   return Math.max(1, Math.round(base * power * (golden ? 2 : 1) * (party ? FEST.power : 1) * (crit || 1) * frozen * boost));
 }
 
+// 내가 입는 피해. 방어력은 그만큼 덜어 주지만 절반 아래로는 줄이지 못해요 — 방어력이 높아도 피하는 보람이 있어야 해요
+export const woundOf = (dmg, armor = 0) => Math.max(1, Math.round(Math.max(dmg * 0.5, dmg - armor)));
+
 // 붙잡을 적 고르기. list = [{id, angle, side, dist, far}], held = 지금 붙잡은 id, sees(id) = 벽에 가리지 않았는지(비싸서 꼭 필요할 때만 물어요)
 // 한번 붙으면 겨눔 범위를 조금 벗어날 때까지 놓지 않아요 → 두 적 사이에서 괄호가 왔다 갔다 하지 않아요
 export function pickLock(list, held, sees = () => true) {

@@ -39,21 +39,35 @@ const HURT = art([
 ], '-16 -10 32 14');
 const BRACKET = art([[-2, -2, 12, 3, 'gold'], [-2, 1, 3, 9, 'gold'], [1, 1, 3, 3, 'ember']], '-14 -14 28 28');
 const POINTER = art([[-1, -9, 2, 2, 'milk'], [-3, -7, 6, 2, 'gold'], [-5, -5, 10, 2, 'gold'], [-7, -3, 14, 2, 'ember']], '-16 -10 32 20');
-const COMBO_MS = 2500, BANNER_MS = 3600;
+const COMBO_MS = 2500;
+const MERGE_MS = 350, COUNT_MS = 1200; // 같은 표적을 이 안에 또 맞히면 숫자 하나에 더해 올라간다 · 그 숫자가 가장 오래 세는 시간
 const NEW_SKILL = { 2: '공중 대시', 5: '별똥 착지', 10: '신의 기운' }; // 칭호와 함께 열리는 기술
 
 export function createCombatHud(root) {
   const cross = root.querySelector('#crosshair'), stack = $('hud-stack');
   let calm = false, w = innerWidth, h = innerHeight;
-  let floor = 0, pads = h; // 대왕 체력 띠의 아래 끝, 조작 버튼의 위 끝 (화면 픽셀)
+  let floor = 0, under = 0, padL = h, padR = h; // 대왕 체력 띠의 아래 끝, 알림 기둥의 아래 끝, 왼쪽·오른쪽 조작 버튼의 위 끝 (화면 픽셀)
+  let news = null; // 지금 떠 있는 소식의 자리
   paintIcons();
   function measure() {
     w = innerWidth; h = innerHeight;
     floor = bossOn ? bossBar.getBoundingClientRect().bottom : 0;
-    const tops = ['btn-dash', 'btn-roll', 'joy'].map((id) => $(id).getBoundingClientRect().top).filter((y) => y > 0); // 숨긴 조이스틱은 0
-    pads = Math.min(h, ...tops);
+    under = stack.offsetTop + stack.offsetHeight;
+    news = null;
+    for (const id of ['rank-banner', 'toast']) {
+      const r = $(id).getBoundingClientRect();
+      if (r.height > 10) news = { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, half: (r.right - r.left) / 2, tall: r.height };
+    }
+    padL = padR = h;
+    for (const id of ['btn-dash', 'btn-roll', 'joy']) {
+      const r = $(id).getBoundingClientRect();
+      if (!(r.top > 0)) continue; // 숨긴 조이스틱은 0
+      if (r.left < w / 2) padL = Math.min(padL, r.top); else padR = Math.min(padR, r.top);
+    }
   }
   addEventListener('resize', measure);
+  // 소식이 뜨고 질 때마다 기둥의 키가 바뀐다 → 대왕 화살표가 그 아래로 비켜 준다
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(measure).observe(stack);
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
   // 돌려 쓰는 요소 묶음: 가장 오래된 것부터 다시 쓴다. 안쪽 요소만 움직이고, 움직임이 끝나면 저절로 감춰진다
@@ -114,25 +128,48 @@ export function createCombatHud(root) {
   }
 
   // ---------- 명중 표시 + 숫자 ----------
-  let fan = 0;
-  function number(text, x, y, kind, size, ms) {
-    const it = numbers.next();
+  const live = (it) => it.anim && !['idle', 'finished'].includes(it.anim.playState);
+  // 떠 있는 다른 숫자나 소식과 겹치지 않는 가장 가까운 자리 (없으면 그 자리 그대로)
+  function freeSpot(it, x, y, half, tall, lowest) {
+    const others = numbers.list.filter((o) => o !== it && live(o)), all = news ? [...others, news] : others;
+    const wide = half + Math.max(half, ...others.map((o) => o.half), news && news.half < 90 ? news.half : 0) + 6;
+    for (const [dx, dy] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1], [-1, 1], [1, 1], [-2, 0], [2, 0]]) {
+      const nx = clamp(x + dx * wide, 52, w - 52), ny = y + dy * (tall + 6);
+      if (ny < lowest || ny > h - 90) continue;
+      if (all.every((o) => Math.abs(o.x - nx) >= o.half + half || Math.abs(o.y - ny) >= (o.tall + tall) / 2)) return [nx, ny];
+    }
+    return [clamp(x, 52, w - 52), y];
+  }
+  // again = 이미 떠 있는 숫자를 그 자리에서 고쳐 쓴다 (이어 맞혀 올라가는 숫자)
+  function number(text, x, y, kind, size, ms, { again = null, lowest = 0 } = {}) {
+    const it = again || numbers.next();
     write(it.in.firstChild, text);
     it.el.className = 'cb cb-num ' + kind;
+    it.half = text.length * 12 * size; it.tall = 36 * size;
+    const covered = news && Math.abs(news.x - it.x) < news.half + it.half && Math.abs(news.y - it.y) < (news.tall + it.tall) / 2; // 세는 동안 소식이 떴다
+    if (!again) it.key = null;
+    if (!again || covered) { [it.x, it.y] = freeSpot(it, x, y, it.half, it.tall, lowest); }
     const s = `scale(${size})`;
-    numbers.play(it, Math.max(52, Math.min(w - 52, x)), y, calm
+    numbers.play(it, it.x, it.y, calm
       ? [{ transform: s, opacity: 1 }, { transform: s, opacity: 1, offset: 0.8 }, { transform: s, opacity: 0 }]
-      : [
+      : again ? [
+        { transform: `translateY(-10px) scale(${size * 1.18})`, opacity: 1, easing: 'ease-in' },
+        { transform: `translateY(-10px) ${s}`, opacity: 1, offset: 0.12 },
+        { transform: `translateY(-16px) ${s}`, opacity: 1, offset: 0.7 },
+        { transform: `translateY(-34px) ${s}`, opacity: 0 },
+      ] : [
         { transform: `translateY(8px) scale(${size * 0.5})`, opacity: 1, easing: 'ease-out' },
         { transform: `translateY(-10px) scale(${size * 1.25})`, opacity: 1, offset: 0.13, easing: 'ease-in' },
         { transform: `translateY(-10px) ${s}`, opacity: 1, offset: 0.24 },
         { transform: `translateY(-22px) ${s}`, opacity: 1, offset: 0.7 },
         { transform: `translateY(-40px) ${s}`, opacity: 0 },
       ], ms);
+    return it;
   }
   // x, y는 화면 픽셀. amount = 준 피해, points = 물리쳐서 받은 사냥 점수(있을 때만)
   // crit = 급소나 반격: 금색에 느낌표가 붙는다. 숫자는 피해가 클수록 크고, size로 더 키우거나 줄일 수 있다
-  function hit({ x, y, amount, kill = false, crit = false, size = 1, points = 0 }) {
+  // id = 맞은 표적. 같은 표적을 잇따라 맞히면 숫자가 쌓이지 않고 하나가 올라간다
+  function hit({ x, y, amount, kill = false, crit = false, size = 1, points = 0, id = null }) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     // 위쪽 상태 띠 밑에 머물게 한다. 물리치면 점수가 조금 뒤에 따로 오므로 한 줄 위를 늘 비워 둔다 → 두 숫자가 겹치지 않는다
     const two = kill || points > 0, top = Math.max(two ? 148 : 104, floor + (two ? 92 : 48), Math.min(h - 90, y - (two ? 62 : 42)));
@@ -143,14 +180,19 @@ export function createCombatHud(root) {
         ? [{ opacity: 1 }, { opacity: 1, offset: 0.7 }, { opacity: 0 }]
         : [{ transform: 'scale(.55)', opacity: 1 }, { transform: 'scale(1.2)', opacity: 1, offset: 0.25 }, { transform: 'scale(1)', opacity: 1, offset: 0.6 }, { transform: 'scale(1)', opacity: 0 }],
         kill ? 380 : 230);
-      // 연달아 맞혀도 숫자가 한자리에 겹치지 않게 좌우로 번갈아 띄운다
-      const side = kill ? 0 : [-20, 16, -6, 28][fan++ % 4];
-      const big = (0.5 + 0.04 * Math.sqrt(amount) + (crit ? 0.2 : 0)) * size;
-      number(Math.min(9999, Math.round(amount)) + (crit ? '!' : ''), x + side, top, kill ? 'kill' : crit ? 'crit' : '', clamp(big, kill ? 1 : 0.55, 1.5), kill ? 1100 : crit ? 950 : 750);
+      const now = performance.now();
+      const again = id === null || kill ? null : numbers.list.find((it) => it.key === id && live(it) && now - it.hitAt < MERGE_MS && now - it.bornAt < COUNT_MS) || null;
+      const total = amount + (again ? again.total : 0), sharp = crit || Boolean(again && again.sharp);
+      // 물리치면 세던 숫자를 걷고 마지막 한 방을 크게 보여 준다
+      if (kill && id !== null) for (const it of numbers.list) if (it.key === id && live(it)) { it.anim.cancel(); it.key = null; }
+      const big = (0.5 + 0.04 * Math.sqrt(total) + (sharp ? 0.2 : 0)) * size;
+      const it = number(Math.min(9999, Math.round(total)) + (sharp ? '!' : ''), x, top, kill ? 'kill' : sharp ? 'crit' : '', clamp(big, kill ? 1 : 0.55, 1.5), kill ? 1100 : sharp ? 950 : 750, { again, lowest: Math.max(104, floor + 48) });
+      if (!again) { it.key = kill ? null : id; it.bornAt = now; }
+      it.hitAt = now; it.total = total; it.sharp = sharp;
     }
     if (points <= 0) return;
     // 알림 띠가 두 줄이라 위에 자리가 없으면 피해 숫자 옆에 띄운다
-    const beside = stack && stack.offsetTop + stack.offsetHeight > top - 48;
+    const beside = stack.offsetTop + stack.offsetHeight > top - 48;
     number('+' + Math.min(9999, Math.round(points)), beside ? Math.max(52, Math.min(w - 52, x)) + (x > w - 140 ? -72 : 72) : x, beside ? top : top - 44, 'points', 0.66, 1300);
   }
 
@@ -268,17 +310,21 @@ export function createCombatHud(root) {
 
   // ---------- 쿵쿵 대왕 ----------
   const bossBar = $('boss-bar');
-  let bossOn = false, bossSig = '';
+  let bossOn = false, bossSig = '', note = '', bossNow = null;
   bossBar.innerHTML = slotIcon('boss') + '<div class="grow"><div class="row"><span></span><span></span></div><div class="hp-line"><i></i><i></i></div></div>';
+  // 싸우는 동안의 짧은 도움말을 이름 자리에 적는다 (빈 글이면 이름으로 돌아간다)
+  function bossNote(text) { note = text || ''; if (bossNow) boss(bossNow); }
   function boss(info) {
     const on = Boolean(info);
+    bossNow = info || null;
     if (on !== bossOn) { bossOn = on; bossBar.classList.toggle('hidden', !on); measure(); }
     if (!on) { bossArrow(null); return; }
-    const hp = Math.max(0, Math.ceil(info.hp)), sig = [info.name, hp, info.maxHp, Boolean(info.dizzy)].join();
+    const hp = Math.max(0, Math.ceil(info.hp)), sig = [info.name, hp, info.maxHp, Boolean(info.dizzy), note].join();
     if (sig === bossSig) return;
     bossSig = sig;
     const [row, line] = bossBar.children[1].children;
-    row.children[0].textContent = info.dizzy ? '💫 어질어질! 지금 쏴요' : info.name;
+    row.children[0].textContent = info.dizzy ? '💫 어질어질! 지금 쏴요' : note || info.name;
+    bossBar.classList.toggle('tip', Boolean(note) && !info.dizzy);
     row.children[1].textContent = `❤ ${hp}`;
     const part = `scaleX(${clamp(hp / info.maxHp, 0, 1).toFixed(3)})`;
     line.children[0].style.transform = line.children[1].style.transform = part;
@@ -292,7 +338,7 @@ export function createCombatHud(root) {
   let arrowSig = '';
   // 화면 밖에 있을 때 가장자리에서 가리킨다. 각도는 hurt의 bearing과 같다(앞 0, 오른쪽으로 +). 화면에 보이면 null
   function bossArrow(angle) {
-    const on = Number.isFinite(angle), sig = on ? [angle.toFixed(2), w, h, floor].join() : '';
+    const on = Number.isFinite(angle), sig = on ? [angle.toFixed(2), w, h, under, padL, padR].join() : '';
     if (sig === arrowSig) return;
     arrowSig = sig;
     arrowEl.classList.toggle('on', on);
@@ -300,26 +346,25 @@ export function createCombatHud(root) {
     const side = Math.sin(angle), cx = w / 2;
     const x = cx + clamp(side * w * 0.62, 50 - cx, cx - 50);
     let y = h / 2 - Math.cos(angle) * h * 0.3;
-    // 조이스틱과 버튼이 있는 아래 양쪽에서는 그 위로 비켜 준다
-    y = clamp(y, Math.max(160, floor + 46), Math.max(160, Math.abs(x - cx) > cx - 230 ? pads - 46 : h - 150));
+    // 위로는 떠 있는 소식 밑에, 조이스틱과 버튼이 있는 아래 양쪽에서는 그 위에 머문다
+    const edge = Math.abs(x - cx) > cx - 230, low = edge ? (x < cx ? padL : padR) - 46 : h - 150;
+    y = Math.min(Math.max(y, 160, under + 50), Math.max(edge ? 0 : 160, low));
     arrowEl.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
     arrowEl.firstChild.style.transform = `rotate(${angle.toFixed(2)}rad)`;
   }
 
   // ---------- 새 칭호 ----------
   const banner = $('rank-banner');
-  let held = false, waiting = null, bannerT = null;
-  // rank = rankOf(level). 문제 창 뒤에서 지나가 버리지 않게, 창이 열려 있으면 닫힌 다음에 보여준다
+  // up = { name, level, rank, guns: 이번에 열린 총 이름 }. null이면 치운다. 언제 얼마나 보일지는 소식 줄(hud.js createNews)이 정한다
   function rankUp(up) {
-    if (held) { waiting = up; return; }
+    banner.classList.toggle('hidden', !up);
+    if (!up) return;
     banner.innerHTML = slotIcon('rank', { level: up.rank }) + '<div><b></b><span></span></div>';
     const [title, sub] = banner.children[1].children;
     title.textContent = up.name;
-    sub.textContent = `레벨 ${up.level} · ` + (NEW_SKILL[up.rank] ? `새 기술: ${NEW_SKILL[up.rank]}!` : '모습이 새로워졌어요!');
-    banner.classList.toggle('hidden', false);
+    const gift = [NEW_SKILL[up.rank] && `새 기술: ${NEW_SKILL[up.rank]}`, up.guns && `새 총: ${up.guns}`].filter(Boolean).join(' · ');
+    sub.textContent = `레벨 ${up.level} · ${gift || '모습이 새로워졌어요!'}`;
     if (!calm) banner.animate([{ transform: 'scale(.6)', opacity: 0 }, { transform: 'scale(1.08)', opacity: 1, offset: 0.6 }, { transform: 'none', opacity: 1 }], { duration: 320, easing: 'ease-out' });
-    clearTimeout(bannerT);
-    bannerT = setTimeout(() => banner.classList.toggle('hidden', true), BANNER_MS);
   }
 
   function clear() {
@@ -328,12 +373,8 @@ export function createCombatHud(root) {
     kicks = [];
     lock(null); combo(0); bossArrow(null);
   }
-  // 창(문제·가방·메뉴)이 열려 있는 동안 true: 지나가는 표시를 치우고, 새 칭호는 닫힌 뒤로 미룬다
-  function hold(on) {
-    held = Boolean(on);
-    if (held) clear();
-    else if (waiting) { const up = waiting; waiting = null; rankUp(up); }
-  }
+  // 창(문제·가방·메뉴)이 열려 있는 동안 true: 지나가는 표시를 치운다
+  function hold(on) { if (on) clear(); }
   measure();
-  return { crosshair, lock, hit, combo, word, hurt, pickup, stamina, boss, bossArrow, rankUp, clear, hold, setCalm(on) { calm = Boolean(on); } };
+  return { crosshair, lock, hit, combo, word, hurt, pickup, stamina, boss, bossNote, bossArrow, rankUp, clear, hold, setCalm(on) { calm = Boolean(on); } };
 }

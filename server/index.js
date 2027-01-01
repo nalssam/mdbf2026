@@ -554,7 +554,7 @@ app.use((err, req, res, next) => {
 
 // 3D 월드 상태(블록 변경분)는 학급별 메모리로만 유지한다 — 서버 재시작 시 지형 리셋.
 const worlds = new Map(); // classId → { diffs, diffCount, players: Map<studentId, {id,name,avatar,hat,pet,lv,x?,y?,z?}> }
-const MAX_WORLD_DIFFS = 40000; // 땅을 캘 수 있게 되어 변경 칸이 늘었다
+const MAX_WORLD_DIFFS = Number(process.env.MAX_WORLD_DIFFS) || 40000; // 늦게 온 학생에게 전해 줄 변경 칸의 한도
 // 장식 블록 — 복습 보상으로 얻고, 설치하면 학생 재고에서 차감된다
 const DECOR_SET = new Set(BQCore.DECOR_TYPES);
 const PLACEABLE_TYPES = new Set(['plank', 'brick', 'wood', 'leaf', 'crate', ...BQCore.DECOR_TYPES]);
@@ -760,7 +760,7 @@ io.on('connection', (socket) => {
   safeOn(socket, 'w:break', ({ key }) => {
     const { classId, role, studentId, world } = socket.data || {};
     if (role !== 'student' || !world || !validKey(key) || isProtectedCell(key)) return;
-    if (!setDiff(getWorld(classId), key, { removed: true })) return;
+    setDiff(getWorld(classId), key, { removed: true }); // 기록이 가득 차도 지금 함께 있는 친구에게는 알린다 — 서로 다른 땅을 보지 않게
     socket.to(`w:${classId}`).emit('w:break', { key, by: studentId });
   });
 
@@ -795,7 +795,8 @@ io.on('connection', (socket) => {
     const destroyed = [];
     for (const key of keys.slice(0, 200)) {
       if (!validKey(key) || isProtectedCell(key)) continue;
-      if (setDiff(w, key, { removed: true })) destroyed.push(key);
+      setDiff(w, key, { removed: true });
+      destroyed.push(key); // 기록이 가득 차도 친구에게는 알린다
     }
     socket.to(`w:${classId}`).emit('w:bomb', {
       x: Number(x) || 0, y: Number(y) || 0, z: Number(z) || 0, keys: destroyed, by: studentId,

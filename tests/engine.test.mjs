@@ -5,7 +5,7 @@ import {
   rayCapsule, planQuizSpots, PLAN_COUNT, courseLayout, steerZombie, patrolCorner, pickZombieKind, zombieTrio,
   ZOMBIE_MOVES, CHARGE, GUARD, MAX_KINDS, createQuality, QUALITY,
 } from '../public/js/game/engine.js';
-import { COMBO, FEST, LOCK, SQUASH_SEC, STOP, ASSIST_TOP, critAt, createCombo, createTrigger, hitDamage, knockOf, pickLock, squashAt, stopFor, tumbleAt } from '../public/js/game/feel.js';
+import { COMBO, FEST, LOCK, SQUASH_SEC, STOP, ASSIST_TOP, critAt, createCombo, createTrigger, hitDamage, knockOf, pickLock, squashAt, stopFor, tumbleAt, woundOf } from '../public/js/game/feel.js';
 
 // ---------- 총알 판정 ----------
 const cap = (o, d, x = 0, z = 5) => rayCapsule(...o, ...d, x, z, 0.5, 1.35, 0.5);
@@ -240,6 +240,10 @@ test('급소는 몸의 위쪽 셋째 칸이고, 겨눔 도움은 급소에 닿�
     assert.equal(critAt(5 + ASSIST_TOP * scale, 5, scale), false);
     assert.equal(critAt(5 + 1.5 * scale, 5, scale), true);
   }
+});
+
+test('armour takes the edge off every hit but never more than half of it', () => {
+  assert.deepEqual([[10, 0], [10, 3], [30, 10], [30, 24], [18, 24], [1, 24], [0.2, 0]].map(([d, a]) => woundOf(d, a)), [10, 7, 20, 15, 9, 1, 1]);
 });
 
 test('피해는 레벨·황금·축제·급소·얼음·반격 배수를 모두 곱한 정수다', () => {

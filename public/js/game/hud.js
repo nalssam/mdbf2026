@@ -259,31 +259,84 @@ export function paintSlot(el, i, { id, name, count = null, selected = false, gun
     + `<span class="cnt">${count === null ? '' : count > 999 ? '999+' : count}</span>`;
 }
 
-// ---------- 토스트 ----------
-// 한 번에 두 개까지. 자리가 없으면 덜 중요한 것부터, 같으면 오래된 것부터 비운다. 같은 key는 바꿔 쓴다.
-export function createToasts(el) {
-  const live = [];
-  function drop(t) {
-    const i = live.indexOf(t);
-    if (i >= 0) live.splice(i, 1);
-    clearTimeout(t.timer);
-    t.node.remove();
+// ---------- 소식 한 줄 ----------
+// 화면 가운데를 가리지 않게 지나가는 소식은 모두 이 줄을 거쳐 한 번에 하나만 보인다.
+// 급한 것이 먼저: 더 급한 소식은 바로 끼어들고, 덜 급한 것은 wait(ms) 안에 차례가 오면 나온다 (0이면 기다리지 않고 버린다)
+// 위험 > 선생님·문제 > 대왕 > 칭호 > 레벨 > 도구 > 보상(반 기념탑은 오래 기다려 준다) > 잔소식
+const NEWS = {
+  danger: { rank: 8, wait: 0 }, class: { rank: 7, wait: 60000 }, boss: { rank: 6, wait: 5000 }, rank: { rank: 5, wait: 20000 }, level: { rank: 4, wait: 20000 },
+  tool: { rank: 3, wait: 0 }, goal: { rank: 2, wait: 20000 }, reward: { rank: 2, wait: 4000 }, tip: { rank: 1, wait: 0 },
+};
+// post({ kind, ms, key, show(), hide() }) — 같은 key는 바꿔 쓴다. onChange(보이는지)
+export function createNews({ onChange = () => {} } = {}) {
+  let live = null, timer = 0, heldAt = null, lost = 0; // lost = 창이 열려 있어 멈춰 있던 시간
+  let line = [];
+  const clock = () => (heldAt ?? Date.now()) - lost;
+  const queue = (it) => { it.until = clock() + NEWS[it.kind].wait; line.push(it); };
+  function start(it) {
+    live = it;
+    it.at = clock();
+    it.show();
+    timer = setTimeout(() => { stop(); next(); }, it.ms);
+    onChange(true);
   }
-  return function toast(msg, ms = 2400, { key = null, quest = false } = {}) {
-    const same = live.find((t) => (key && t.key === key) || t.msg === msg);
-    if (same) drop(same);
-    while (live.length >= 2) {
-      const low = live.find((t) => !t.quest);
-      if (!low && !quest) return; // 퀘스트 알림 두 개가 떠 있으면 잔소식은 건너뛴다
-      drop(low || live[0]);
-    }
-    const node = document.createElement('div');
-    node.className = 'chip' + (quest ? ' quest' : '');
-    node.textContent = msg;
-    el.appendChild(node);
-    const t = { msg, key, quest, node, timer: 0 };
-    t.timer = setTimeout(() => drop(t), ms);
-    live.push(t);
+  function stop() {
+    const it = live;
+    clearTimeout(timer);
+    live = null;
+    it.hide();
+    onChange(false);
+    return it;
+  }
+  function next() {
+    line = line.filter((it) => it.until > clock());
+    if (!line.length) return;
+    const it = line.reduce((a, b) => (NEWS[b.kind].rank > NEWS[a.kind].rank ? b : a));
+    line.splice(line.indexOf(it), 1);
+    start(it);
+  }
+  return {
+    post(it) {
+      const { rank, wait } = NEWS[it.kind], same = (o) => it.key && o.key === it.key;
+      line = line.filter((o) => !same(o));
+      if (heldAt !== null) { if (wait) queue(it); return; }
+      if (!live) { start(it); return; }
+      const now = NEWS[live.kind].rank;
+      if (!same(live) && (rank < now || (rank === now && wait > NEWS.reward.wait))) { if (wait) queue(it); return; }
+      const old = stop();
+      // 반도 보이지 못하고 밀려난 소식은 다시 줄을 선다
+      if (!same(old) && clock() - old.at < old.ms / 2 && NEWS[old.kind].wait) queue(old);
+      start(it);
+    },
+    // 창(문제·가방·메뉴)이 열려 있는 동안 true: 창 뒤에서 지나가 버리지 않게 멈춰 두고, 닫히면 이어서 보여 준다
+    hold(on) {
+      if (on === (heldAt !== null)) return;
+      if (on) {
+        heldAt = Date.now();
+        if (!live) return;
+        const old = stop();
+        if (NEWS[old.kind].wait && clock() - old.at < old.ms * 0.8) queue(old);
+      } else { lost += Date.now() - heldAt; heldAt = null; next(); }
+    },
+    busy: () => Boolean(live),
+  };
+}
+// 글 한 줄짜리 소식. note를 주면 글은 그쪽에 보이고(대왕 체력 띠) 여기에는 화면 읽기가 읽을 글만 남긴다
+export function createToasts(el, news) {
+  const BRIGHT = new Set(['class', 'boss', 'level', 'goal']);
+  return function toast(msg, ms = 2400, { key = msg, kind = 'tool', note = null } = {}) {
+    let node = null;
+    news.post({
+      kind, ms, key,
+      show() {
+        node = document.createElement('div');
+        node.className = note ? 'sr' : 'chip' + (BRIGHT.has(kind) ? ' quest' : '');
+        node.textContent = msg;
+        el.appendChild(node);
+        if (note) note(msg);
+      },
+      hide() { node.remove(); if (note) note(''); },
+    });
   };
 }
 

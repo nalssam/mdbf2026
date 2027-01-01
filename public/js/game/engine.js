@@ -12,10 +12,10 @@ import { createHands } from './hands.js';
 import { createMoves, MOVE } from './moves.js';
 import { MAX_LEVEL, RANKS, rankOf, statsOf } from './growth.js';
 import { wearGear } from './evolve.js';
-import { gunStats, cleanStep, gunOf, FROZEN_DAMAGE } from './guns.js';
+import { gunStats, cleanStep, gunOf, mightOf, FROZEN_DAMAGE } from './guns.js';
 import { createBoss } from './boss.js';
 import { BOSS_SIZE } from './boss-model.js';
-import { LOCK, STOP, FEST, METEOR, AURA, ASSIST_TOP, SQUASH_SEC, critAt, hitDamage, pickLock, createCombo, createTrigger, stopFor, knockOf, squashAt, tumbleAt } from './feel.js';
+import { LOCK, STOP, FEST, METEOR, AURA, ASSIST_TOP, SQUASH_SEC, critAt, hitDamage, woundOf, pickLock, createCombo, createTrigger, stopFor, knockOf, squashAt, tumbleAt } from './feel.js';
 import * as VOX from './voxel.js';
 
 // ---------- 상수 ----------
@@ -101,6 +101,7 @@ export const PET_DEFS = { chick:{color:0xffcf59,label:'병아리'}, slime:{color
 
 const PLAYER = { HX: 0.3, HEIGHT: 1.8, SPEED: 6, JUMP_V: 10.5, GRAVITY: 28, MAX_FALL: 30 };
 const WORLD_R = 72; // 아레나 반경 (블록)
+const FLY_EDGE = WORLD_R + 6; // 날아서 갈 수 있는 끝
 export const WORLD_Y_MIN = -6; // 기반암 층
 export const WORLD_Y_MAX = 47; // 건축 높이 한계
 // 낮 조명 세기 (three r155+ 물리 단위: 기준값 × π)
@@ -354,7 +355,7 @@ function buildCharacter(batch, avatarKey, name) {
     inst, body: inst.node, tag,
     armL: inst.joints.armL, armR: inst.joints.armR, legL: inst.joints.legL, legR: inst.joints.legR,
     phase: 0, hatInst: null, petInst: null, petT: 0, emoteSprite: null,
-    avatarKey, size: 1, gear: null, gearT: Math.random() * 9, lean: 0, look: { fly: false, fold: 0, calm: false },
+    avatarKey, size: 1, gear: null, gearT: Math.random() * 9, lean: 0, look: { fly: false, fold: 0, calm: false, slim: 0 },
   };
   return g;
 }
@@ -1366,7 +1367,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     courseStart: [], courseEnd: [], courseCancel: [], crowned: [],
     contextLost: [], contextRestored: [], zombieWarning: [], zombieHit: [], playerHurt: [],
     dodged: [], counter: [], tired: [], combo: [], lock: [], trigger: [], festival: [], meteorLand: [], rankUp: [],
-    bossWarn: [], bossArrive: [], bossAttack: [], bossDefeat: [], bossLeave: [],
+    bossWarn: [], bossArrive: [], bossAttack: [], bossDefeat: [], bossLeave: [], bossGuard: [],
   };
   function on(evt, cb) { (listeners[evt] || (listeners[evt] = [])).push(cb); }
   function emit(evt, ...args) { for (const cb of listeners[evt] || []) cb(...args); }
@@ -1564,7 +1565,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   }
 
   // 안전 모드: 문제를 읽는 동안 물리지도, 쫓기지도 않는다. 끝나면 graceMs 동안 더 봐준다
-  let safe = false, zombieHoldUntil = 0;
+  let safe = false, zombieHoldUntil = 0, restedHp = 0; // restedHp = 창이 열린 동안 쉬어서 얻은 체력
   // 문제 창에 가려지는 축하 연출은 창을 닫은 뒤에 보여 준다
   const unseen = [];
   function whenSeen(show) { if (!safe) show(); else if (unseen.length < 8) unseen.push(show); }
@@ -1572,6 +1573,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     on = !!on;
     if (on === safe) return; // 켜진 적 없이 끄기만 반복해도 무적이 생기지 않는다
     safe = on;
+    if (on) restedHp = 0;
+    else if (graceMs > 0) player.hp = Math.min(player.maxHp, player.hp + restedHp); // 문제를 읽은 동안의 회복만 준다 — 가방을 열어 두고 쉬지는 못한다
     if (on) { moves.stop(); setFiring(false); dropLock(); return; } // 하던 움직임과 겨눔을 거둔다. 남은 시간들은 그대로 멈춘다
     const until = performance.now() + Math.max(0, Number(graceMs) || 0);
     player.invulnUntil = Math.max(player.invulnUntil, until);
@@ -1813,6 +1816,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
         break;
       }
     }
+    // 맵 바깥 하늘로는 나가지 못한다 (난간처럼 멈추고, 놓으면 떨어져 성에서 다시 시작한다)
+    player.pos.x = Math.max(-FLY_EDGE, Math.min(FLY_EDGE, player.pos.x)); player.pos.z = Math.max(-FLY_EDGE, Math.min(FLY_EDGE, player.pos.z));
     // 접지 판정 (아래로 살짝 밀어보기)
     player.grounded = aabbSolid(player.pos.x, player.pos.y - 0.05, player.pos.z) && player.vel.y <= 0;
     if (wantStep && player.grounded && autoStep && !aabbSolid(player.pos.x, player.pos.y + 1.02, player.pos.z)) {
@@ -1855,7 +1860,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     const doing = moves.state, facing = aim.on && !rushing && now >= player.faceUntil, face = facing ? cam.yaw + Math.PI : player.yaw;
     mesh.rotation.y += facing && !calm ? turnBy(face - mesh.rotation.y) * Math.min(1, dt * 18) : turnBy(face - mesh.rotation.y);
     const look = mesh.userData.look;
-    look.fly = doing === 'fly'; look.calm = calm; look.fold += ((aim.on || doing === 'roll' ? 1 : 0) - look.fold) * Math.min(1, dt * 10);
+    look.fly = doing === 'fly'; look.calm = calm; look.fold += ((aim.on || doing === 'roll' ? 1 : 0) - look.fold) * Math.min(1, dt * 10); look.slim = aim.on ? look.fold : 0;
     animateCharacter(mesh, player.moving && !look.fly, dt);
     poseCharacter(mesh, doing, rushing ? moves.t / MOVE[doing === 'dash' ? 'dash' : 'roll'].sec : 0, player.moving, dt);
     hands.pose(dt, aim.on && doing !== 'roll' ? 1 : 0, nearView, camera.aspect);
@@ -1890,6 +1895,8 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
   const UP = new THREE.Vector3(0, 1, 0);
   let nearView = false;
   const _right = new THREE.Vector3(), _flat = new THREE.Vector3(), _shift = new THREE.Vector3();
+  const BOSS_NEAR = 3.2; // 대왕 때문에 다가설 때 가장 가까운 거리
+  let ghostT = 0, pullT = 0, lastDist = 0; // 대왕을 숨길 남은 시간, 대왕에게 밀려 다가선 뒤의 남은 시간, 지난 프레임의 거리
   let duck = 0; // 카메라를 낮춘 정도 (0~1)
   // 화각: 저격총을 겨누면 좁아지고(확대), 대시하는 순간에는 살짝 넓어진다
   const FOV = 70;
@@ -1900,6 +1907,11 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     fov += (to - fov) * (calm ? 1 : Math.min(1, dt * 12));
     if (Math.abs(fov - camera.fov) < 0.02) return;
     camera.fov = fov; camera.updateProjectionMatrix();
+  }
+  // 카메라와 내 캐릭터 사이를 대왕이 가로막으면 그리지 않는다. 팔이 흔들려도 깜빡이지 않게 잠깐 이어 간다
+  function hideGiant(dt, from, dir, dist) {
+    ghostT = boss.hitRay(from, dir, dist, 0.15) ? 0.25 : Math.max(0, ghostT - dt);
+    boss.setHidden(ghostT > 0);
   }
   function updateCamera(dt) {
     updateFov(dt);
@@ -1917,7 +1929,14 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       Math.cos(cam.yaw) * Math.cos(cam.pitch)
     );
     // 카메라가 지형에 파묻히지 않도록 DDA로 거리 클램프 (장애물보다 멀어지면 안 된다)
-    const clearDist = (from, far = cam.dist) => { const h = raycastVoxel(from, dir, far); return h ? Math.max(0.4, Math.min(far, h.dist - 0.45)) : far; };
+    // 쿵쿵 대왕이 뒤에 바짝 서 있으면 그 앞까지만 다가온다. 1인칭으로 바뀔 만큼 가까워지지는 않고, 그래도 몸속이면 대왕을 잠깐 그리지 않는다
+    const clearDist = (from, far = cam.dist) => {
+      const h = raycastVoxel(from, dir, far), wall = h ? Math.max(0.4, Math.min(far, h.dist - 0.45)) : far;
+      const big = boss.hitRay(from, dir, wall, 0.5);
+      if (!big) return wall;
+      pullT = 0.6;
+      return Math.min(wall, Math.max(big.t, BOSS_NEAR));
+    };
     let dist = clearDist(target);
     // 다리·처마 밑: 1인칭으로 바뀌기 전에 카메라를 낮춰 본다. 뒤가 트여 있으면 그대로 뒤에서 따라간다
     const flat = cam.pitch > 0.02 ? raycastVoxel(target, _flat.set(Math.sin(cam.yaw), 0, Math.cos(cam.yaw)), 5.2) : true;
@@ -1934,6 +1953,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     if (wantNear !== nearView) { nearView = wantNear; mesh.visible = !nearView; }
     if (nearView) {
       aim.side = aim.up = 0;
+      hideGiant(dt, target, dir, 0.1);
       camera.position.copy(target);
       camera.lookAt(target.x - dir.x, target.y - dir.y, target.z - dir.z);
       return;
@@ -1958,6 +1978,9 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       const d2 = stand(aim.side, aim.up);
       if (d2 >= NEAR_IN) { target.copy(_shift); dist = d2; }
     } else aim.side = aim.up = 0;
+    if (pullT > 0) { pullT -= dt; dist = Math.min(dist, lastDist + dt * 12); } // 대왕이 비키면 서서히 물러난다
+    lastDist = dist;
+    hideGiant(dt, target, dir, dist);
     camera.position.copy(target).addScaledVector(dir, dist);
     camera.lookAt(target);
     // 폭죽 구경: 카메라가 땅에 닿아 더 낮아질 수 없으니 고개만 든다 → 폭죽이 화면 가운데에서 터진다
@@ -2922,7 +2945,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     vfx.festival(at, FEST.radius);
     soundAt('festival', at);
     for (const z of zombies) if (z.position.distanceTo(at) <= FEST.radius) { z.userData.dazedT = FEST.dazzle; z.userData.frozenT = 0; }
-    if (boss.active) { const b = boss.info(); if (Math.hypot(b.x - at.x, b.z - at.z) <= FEST.radius) boss.dazzle(FEST.boss); }
+    if (boss.active) { const b = boss.info(); if (Math.hypot(b.x - at.x, b.z - at.z) <= FEST.radius && !boss.dazzle(FEST.boss)) tellGuard('firework'); }
     const near = player.pos.distanceTo(at) <= FEST.radius;
     if (near) {
       player.hp = Math.min(player.maxHp, player.hp + player.maxHp * FEST.heal);
@@ -3606,7 +3629,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       }
       zap = zap || m.zap;
       if (m.direct) stop = Math.max(stop, stopFor({ stop: m.stop, share: m.share, kill: m.dead }));
-      emit('zombieHit', { ...toScreen(m.at), amount: m.amount, kill: m.dead, level: gunLevel, gun: gunId, crit: m.crit || m.counter, counter: m.counter, size: m.counter ? 1.3 : 1, boss: m.z === GIANT });
+      emit('zombieHit', { ...toScreen(m.at), amount: m.amount, kill: m.dead, level: gunLevel, gun: gunId, crit: m.crit || m.counter, counter: m.counter, size: m.counter ? 1.3 : 1, boss: m.z === GIANT, id: m.z === GIANT ? 'boss' : m.z.id });
       if (m.prize) emit('zombieKilled', m.prize); // 숫자를 먼저 알려야 점수가 그 자리에 뜬다
     });
     if (zap) soundAt('zap', marks[0].at, 0.7);
@@ -3678,7 +3701,7 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
       if (moves.noteDodged()) { emit('dodged', {}); if (window.BQ) BQ.sound('combo', { volume: 0.7, pitch: 1.3 }); }
       return;
     }
-    const applied = Math.max(1, Math.round(dmg - player.armor));
+    const applied = woundOf(dmg, player.armor);
     player.hp = Math.max(0, player.hp - applied);
     player.lastHurtAt = now;
     player.invulnUntil = now + 550;
@@ -3865,22 +3888,24 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
     }
     // 체력 회복 (피격 5초 후 서서히)
     if (player.hp < player.maxHp && now - player.lastHurtAt > 5000) {
-      player.hp = Math.min(player.maxHp, player.hp + 9 * step * player.maxHp / 100);
+      const heal = 9 * step * player.maxHp / 100;
+      if (safe) restedHp += heal; else player.hp = Math.min(player.maxHp, player.hp + heal);
     }
   }
 
   // ---------- 쿵쿵 대왕 (한 마리뿐인 거대 보스) ----------
-  const _pw = { x: 0, y: 0, z: 0, grounded: true, vx: 0, vz: 0, high: false, inCastle: false }; // 매 프레임 다시 쓴다
+  const _pw = { x: 0, y: 0, z: 0, grounded: true, vx: 0, vy: 0, vz: 0, high: false, inCastle: false }; // 매 프레임 다시 쓴다
   const boss = createBoss({
     THREE, scene, batch, vfx, sound: (name, pos, gain) => soundAt(name, pos, gain),
     world: {
       player() {
         const p = player.pos;
-        _pw.x = p.x; _pw.y = p.y; _pw.z = p.z; _pw.grounded = player.grounded; _pw.vx = _pv.x; _pw.vz = _pv.z;
+        _pw.x = p.x; _pw.y = p.y; _pw.z = p.z; _pw.grounded = player.grounded; _pw.vx = _pv.x; _pw.vz = _pv.z; _pw.vy = player.vel.y;
         _pw.high = playerHigh; _pw.inCastle = inKeep(p.x, p.z);
         return _pw;
       },
-      hold: () => safe, quizSafe: () => quizSafe, solid, hillAt, inKeep,
+      hold: () => safe, mercy: () => performance.now() < zombieHoldUntil, quizSafe: () => quizSafe, solid, hillAt, inKeep,
+      nearQuiz: (x, z, r) => quizGroup.children.some((g) => isOpen(g.userData.state) && Math.hypot(g.position.x - x, g.position.z - z) < r),
       groundAt(x, z) { const y = store.topY(x, z, -99); return y > -99 ? y + 0.5 : null; },
       flatSpot(x, z, r) {
         const y = topY(x, z);
@@ -3906,10 +3931,17 @@ export function createEngine({ canvas, classSeed, avatarKey, playerName, mapKey 
         }
         return null;
       },
-      level: () => myLevel, maxHp: () => player.maxHp,
+      level: () => myLevel, maxHp: () => player.maxHp, might: () => grown.power * mightOf(gunId, gunLevel),
     },
   });
-  boss.on('hit', ({ amount, crit, dead, at }) => { const m = markOf(GIANT, at); m.amount += amount; m.crit = m.crit || crit; m.dead = m.dead || dead; });
+  // 대왕이 막아 냈다는 알림: 'shelter' 안전한 곳에서 쏜 총알, 'firework' 이어 쏜 폭죽. 자주 알리지 않는다
+  let guardAt = -9999;
+  function tellGuard(why) { const now = performance.now(); if (now - guardAt < 8000) return; guardAt = now; emit('bossGuard', { why }); }
+  boss.on('hit', ({ amount, crit, dead, guard, at }) => {
+    if (guard) tellGuard('shelter');
+    const m = markOf(GIANT, at);
+    m.amount += amount; m.crit = m.crit || crit; m.dead = m.dead || dead;
+  });
   for (const [from, to] of [['warn', 'bossWarn'], ['arrive', 'bossArrive'], ['attack', 'bossAttack'], ['defeat', 'bossDefeat'], ['leave', 'bossLeave']]) boss.on(from, (e) => emit(to, e));
   // 대왕의 이름·체력과 내가 보는 쪽에서의 방향. seen = 화면 안에 보이는지 (아니면 가장자리 화살표)
   function bossInfo() {

@@ -75,11 +75,18 @@
     #obj-sub { display: block; font-size: 13px; font-weight: 600; color: #5b564c; white-space: nowrap; }
 
     /* 알림 기둥: 연결 상태 · 타이머 · 안내 · 토스트가 차례로 쌓인다 */
-    #hud-stack { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    #hud-stack { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; }
     /* 쿵쿵 대왕의 체력 · 새 칭호 (combat-hud.js). 알림과 한 기둥에 두어 서로 덮지 않는다 */
-    #boss-bar { display: flex; align-items: center; gap: 8px; width: min(100%, 400px); padding: 3px 10px 4px 6px; color: #fff; background: var(--hud-bg); border: 2px solid var(--ink); }
-    #boss-bar > svg { flex: none; width: 30px; height: 30px; }
-    #boss-bar .row { justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 800; line-height: 1.25; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    /* 대왕 체력은 글까지 한 줄에 담아 납작하게 → 머리의 왕관(약한 곳)을 덜 가린다 */
+    #boss-bar { display: flex; align-items: center; gap: 6px; width: min(100%, 400px); padding: 1px 6px 1px 4px; color: #fff; background: var(--hud-bg); border: 2px solid var(--ink); }
+    #boss-bar > svg { flex: none; width: 22px; height: 22px; }
+    #boss-bar .grow { position: relative; }
+    #boss-bar .row {
+      position: absolute; z-index: 1; inset: 0 7px; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 800; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums;
+      text-shadow: -1px -1px 0 #1d1a16, 1px -1px 0 #1d1a16, -1px 1px 0 #1d1a16, 1px 1px 0 #1d1a16, 0 2px 0 #1d1a16;
+    }
+    #boss-bar .hp-line { height: 22px; }
+    #boss-bar .hp-line i:first-child { background: #e0a030; }
     .hp-line { position: relative; height: 12px; border: 2px solid var(--ink); background: #33110f; overflow: hidden; }
     .hp-line i { position: absolute; inset: 0; transform-origin: 0 0; background: #c64937; }
     .hp-line i:first-child { background: #ffefcf; transition: transform 0.5s 0.15s; } /* 방금 깎인 만큼이 잠깐 남는다 */
@@ -95,9 +102,10 @@
       color: #fff; background: var(--hud-bg); border: 2px solid var(--ink); text-align: center; word-break: keep-all;
     }
     #net-status.warn { background: #fff3c4; color: var(--ink); }
-    #hud-timers { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+    /* 남은 시간은 왼쪽 상태 띠 밑에 작게 → 가운데에는 소식 한 줄만 남는다 */
+    #hud-timers { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
     #hud-timers:empty { display: none; }
-    #hud-timers .chip { font-variant-numeric: tabular-nums; }
+    #hud-timers .chip { padding: 1px 8px; font-size: calc(13px * var(--fs)); font-variant-numeric: tabular-nums; }
     #hint { display: flex; align-items: center; gap: 8px; padding: 0 0 0 14px; background: #fdf6e3; color: var(--ink); pointer-events: auto; }
     #hint-text { padding: 8px 0; text-align: left; }
     .btn.small { min-width: 48px; min-height: 48px; } /* 손가락으로 누르는 곳은 모두 48px 이상 */
@@ -109,7 +117,10 @@
     #notice .top { display: flex; align-items: flex-start; gap: 6px; }
     #notice-text { flex: 1; margin: 0; padding-top: 6px; font-size: calc(15px * var(--fs)); font-weight: 600; line-height: 1.45; word-break: keep-all; }
     #notice-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding-right: 6px; }
-    #toast { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    /* 지나가는 소식은 한 번에 하나만: 소식이 떠 있는 동안 안내와 연결 상태는 잠깐 비켜 준다 */
+    #hud-stack.busy #hint, #hud-stack.busy #net-status, #notice:not(.hidden) ~ #hint { display: none; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    #boss-bar.tip .row span:first-child { color: var(--gold); }
     #toast .chip { font-size: calc(15px * var(--fs)); animation: toast-in 0.18s ease-out; }
     #toast .chip.quest { background: #fdf6e3; color: var(--ink); border-width: 3px; }
     @keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } }
@@ -263,6 +274,12 @@
       #hud-top { grid-template-columns: minmax(0, 1fr) auto; }
       #hud-actions { grid-column: 2; grid-row: 1; }
       #objective { grid-column: 1 / -1; grid-row: 2; }
+      /* 왼쪽에 자리가 없으니 남은 시간은 체력 띠 바로 밑 한 줄에. 소식은 늘 그 아래에서 뜬다 */
+      #boss-bar { order: -2; }
+      #hud-timers { position: static; order: -1; flex-flow: row wrap; justify-content: center; }
+      #rank-banner { padding: 4px 14px 4px 8px; }
+      #rank-banner svg { width: 40px; height: 40px; }
+      #rank-banner b { font-size: 19px; }
       #hotbar { left: calc(8px + var(--sl)); right: calc(8px + var(--sr)); transform: none; bottom: calc(8px + var(--sb)); }
       .slot { flex: 1; width: auto; min-width: 0; height: 52px; }
       #joy { bottom: calc(76px + var(--sb)); left: calc(12px + var(--sl)); }
@@ -662,7 +679,7 @@
       </div>
       <div class="help-grid mt16">
         <div class="k">🕹️</div>
-        <div><b>움직이기</b> — <span class="only-touch">왼쪽 아래 동그라미를 밀어요. ⬆️ 버튼은 점프예요.</span><span class="only-key"><b>W A S D</b> 또는 화살표 키, 점프는 <b>스페이스</b>예요.</span> 점프를 꾹 누르면 하늘을 날아요!</div>
+        <div><b>움직이기</b> — <span class="only-touch">큰 동그라미를 밀어요. ⬆️ 버튼은 점프예요.</span><span class="only-key"><b>W A S D</b> 또는 화살표 키, 점프는 <b>스페이스</b>예요.</span> 점프를 꾹 누르면 하늘을 날아요!</div>
         <div class="k">👀</div>
         <div><b>둘러보기</b> — <span class="only-touch">화면 빈 곳을 손가락으로 밀어요.</span><span class="only-key">마우스 버튼을 누른 채로 움직여요.</span></div>
         <div class="k">❓</div>

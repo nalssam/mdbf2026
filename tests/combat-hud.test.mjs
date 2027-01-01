@@ -21,7 +21,7 @@ function fakeDom() {
     get children() { while (this.kids.length < 5) this.kids.push(new El()); return this.kids; }
     get firstChild() { return this.children[0]; }
     appendChild(e) { (this.added ||= []).push(e); return e; }
-    getBoundingClientRect() { return { top: this.top || 0, bottom: this.bottom || 0 }; }
+    getBoundingClientRect() { const { top = 0, bottom = 0, left = 0, right = 0 } = this; return { top, bottom, left, right, height: bottom - top }; }
     setAttribute(k, v) { this.attrs[k] = v; }
     querySelector() { return (this.cross ||= new El()); }
     querySelectorAll() { return (this.arms ||= Array.from({ length: 8 }, () => new El())); }
@@ -33,12 +33,13 @@ function fakeDom() {
   }
   const stack = { offsetTop: 8, offsetHeight: 0 }; // 위쪽 알림 띠
   const byId = { 'hud-stack': stack };
-  for (const [id, top] of [['btn-roll', 222], ['btn-dash', 220], ['joy', 266]]) { byId[id] = new El(); byId[id].top = top; }
+  for (const [id, top, left] of [['btn-roll', 222, 684], ['btn-dash', 220, 762], ['joy', 266, 18]]) { byId[id] = new El(); Object.assign(byId[id], { top, left }); }
   globalThis.document = { createElement: () => new El(), getElementById: (id) => (byId[id] ||= new El()), querySelectorAll: () => [] };
   globalThis.innerWidth = 844; globalThis.innerHeight = 390;
-  globalThis.addEventListener = () => {};
+  const resized = [];
+  globalThis.addEventListener = (type, fn) => { if (type === 'resize') resized.push(fn); };
   const root = new El();
-  return { El, root, anims, stack, byId, hud: createCombatHud(root) };
+  return { El, root, anims, stack, byId, hud: createCombatHud(root), resize: () => resized.forEach((fn) => fn()) };
 }
 const xy = (el) => /translate\((-?\d+)px, (-?\d+)px\)/.exec(el.style.transform).slice(1).map(Number);
 const at = (el) => /translate\((-?\d+)px, (-?\d+)px\) rotate\((-?[\d.]+)rad\)/.exec(el.style.transform).slice(1).map(Number);
@@ -207,21 +208,56 @@ test('쿵쿵 대왕: 체력 띠는 있을 때만 보이고, 방향 표시는 화
     hud.bossArrow(a);
     const [x, y] = xy(arrow);
     assert.ok(x >= 50 && x <= 844 - 50 && y >= 74 && y <= 390 - 90, `${a}: ${x}, ${y}`);
-    if (Math.abs(x - 422) > 422 - 230) assert.ok(y <= 220 - 40, `버튼과 겹친다 ${a}: ${x}, ${y}`);
+    if (Math.abs(x - 422) > 422 - 230) assert.ok(y <= (x < 422 ? 266 : 220) - 46, `버튼과 겹친다 ${a}: ${x}, ${y}`);
   }
   hud.boss(null);
   assert.ok(bar.classList.contains('hidden') && !arrow.classList.contains('on'));
 });
 
-test('새 칭호: 창이 열려 있으면 닫힌 뒤에 보이고 스스로 사라진다', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { byId, hud } = fakeDom(), box = byId['rank-banner'];
-  box.classList.toggle('hidden', true);
-  hud.hold(true); hud.rankUp({ level: 20, name: '숲의 전사', rank: 2 });
-  assert.ok(box.classList.contains('hidden'));
-  hud.hold(false);
+test('쿵쿵 대왕: 소식이 떠 있으면 방향 표시가 그 아래로 비켜 준다', () => {
+  const { root, hud, stack, resize } = fakeDom(), arrow = root.added.find((e) => e.id === 'boss-arrow');
+  globalThis.innerHeight = 800; resize();
+  hud.bossArrow(0);
+  const before = xy(arrow)[1];
+  stack.offsetHeight = 260; resize();
+  hud.bossArrow(0);
+  assert.ok(before < 308 && xy(arrow)[1] >= 8 + 260 + 48, `${before} → ${xy(arrow)[1]}`);
+});
+
+test('쿵쿵 대왕: 싸우는 동안의 도움말은 체력 띠의 이름 자리에 적힌다', () => {
+  const { byId, hud } = fakeDom(), bar = byId['boss-bar'], name = () => bar.children[1].children[0].children[0].textContent;
+  const info = { name: '쿵쿵 대왕', hp: 900, maxHp: 900 };
+  hud.bossNote('👑 왕관이 약해요!'); hud.boss(info);
+  assert.equal(name(), '👑 왕관이 약해요!');
+  hud.boss({ ...info, dizzy: true });
+  assert.match(name(), /지금 쏴요/, '쏠 때가 먼저다');
+  hud.boss(info); hud.bossNote('');
+  assert.equal(name(), '쿵쿵 대왕');
+});
+
+test('숫자: 같은 표적을 잇따라 맞히면 하나가 올라가고, 다른 표적의 숫자와는 떨어져 뜬다', (t) => {
+  let now = 1000; t.mock.method(performance, 'now', () => now);
+  const { root, hud } = fakeDom(), nums = () => root.added.filter((e) => /^cb cb-num/.test(e.className) && e.style.transform);
+  for (let i = 0; i < 8; i++) { hud.hit({ x: 400, y: 200, amount: 20, id: 'boss' }); now += 120; }
+  assert.equal(nums().length, 1, '여덟 번 맞혀도 숫자는 하나');
+  for (let i = 0; i < 4; i++) { hud.hit({ x: 400, y: 200, amount: 20, id: 'boss' }); now += 120; }
+  assert.equal(nums().length, 2, '오래 이어지면 새로 센다');
+  hud.hit({ x: 400, y: 200, amount: 20, id: 7 });
+  const spots = nums().map(at);
+  assert.equal(spots.length, 3);
+  for (let a = 0; a < 3; a++) for (let b = a + 1; b < 3; b++) assert.ok(Math.abs(spots[a][0] - spots[b][0]) >= 24 || Math.abs(spots[a][1] - spots[b][1]) >= 22, spots.join(' / '));
+  hud.hit({ x: 400, y: 200, amount: 50, id: 7, kill: true });
+  assert.ok(nums().some((e) => /kill/.test(e.className)), '마지막 한 방은 따로 크게');
+});
+
+test('새 칭호: 레벨과 이번에 열린 총까지 한 번에 알리고, null이면 치운다', () => {
+  const { byId, hud } = fakeDom(), box = byId['rank-banner'], sub = () => box.children[1].children[1].textContent;
+  hud.rankUp({ level: 20, name: '숲의 전사', rank: 2, guns: '유탄포' });
   assert.ok(!box.classList.contains('hidden'));
-  t.mock.timers.tick(4000);
+  assert.equal(sub(), '레벨 20 · 새 기술: 공중 대시 · 새 총: 유탄포');
+  hud.rankUp({ level: 30, name: '기사', rank: 3, guns: '' });
+  assert.match(sub(), /레벨 30 · 모습이/);
+  hud.rankUp(null);
   assert.ok(box.classList.contains('hidden'));
 });
 

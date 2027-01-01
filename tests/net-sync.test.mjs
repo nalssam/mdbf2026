@@ -451,6 +451,10 @@ test('shots carry the gun id 1..8 only; old pages leave it out', async () => {
   await sim.advance(5000);
   for (const gun of [8, undefined, 9, '2']) { a.socket.emit('p:shoot', { ...shot, gun }); await sim.advance(3000); }
   assert.deepEqual(b.of('p:shoot').map((s) => [s.gun, s.level]), [[8, 3], [undefined, 3], [undefined, 3], [undefined, 3]]);
+  // 받는 쪽도 따로 확인한다: 고친 화면이 이상한 번호를 보내도 그림이 깨지지 않게
+  const from = b.of('p:shoot').length;
+  for (const id of [9, '2', 0, -1, 1.5, null]) sim.channelOf('b').broadcast.act({ payload: { id: 'a', sh: [0, 1, 0, 0, 0, 1, 3, 0, id] } });
+  assert.deepEqual(b.of('p:shoot').slice(from).map((s) => s.gun), Array(6).fill(undefined));
 });
 
 test('rapid fire does not use up the turns for movement', async () => {
@@ -512,6 +516,32 @@ test('fireworks: place checked on both ends, at most one in two seconds', async 
   assert.equal(b.of('p:fest').length, 2);
   for (let i = 0; i < 5; i++) act({ payload: { id: 'z', fe: [1, 2, i] } });
   assert.equal(b.of('p:fest').length, 3);
+});
+
+test('fireworks: the sender itself keeps the two second limit', async () => {
+  const sim = makeSim();
+  const a = sim.join('a'); sim.join('b');
+  await sim.advance(5000);
+  const sent = () => sim.log.filter((m) => m.event === 'act' && m.payload.fe).map((m) => m.payload.fe[0]);
+  for (let i = 0; i < 18; i++) { a.socket.emit('p:fest', { x: i, y: 20, z: 3 }); await sim.advance(100); }
+  assert.deepEqual(sent(), [0], 'nothing more within 1.8 s');
+  await sim.advance(300);
+  a.socket.emit('p:fest', { x: 50, y: 20, z: 3 });
+  await sim.advance(3000);
+  assert.deepEqual(sent(), [0, 50]);
+});
+
+test('levels: points learned from a world:sync raise the level of a friend already shown', async () => {
+  const sim = makeSim();
+  sim.join('a'); const b = sim.join('b');
+  await sim.advance(6000);
+  assert.equal(b.of('p:level').length, 0);
+  const sync = (points) => sim.channelOf('b').broadcast['world:sync']({ payload: { id: 'a', to: 'b', i: 0, n: 1, map: 'classic', diffs: {}, rows: [['a', 'a', 'fox', points, 0, 0, 0, 0, 0]] } });
+  sync(3000);
+  assert.equal(b.of('p:level').length, 1);
+  assert.ok(b.of('p:level')[0].lv > 1);
+  sync(10);
+  assert.equal(b.of('p:level').length, 1, 'never falls');
 });
 
 test('a full class: a firework arrives within two seconds without adding messages, and thirty at once stay under the limit', async () => {

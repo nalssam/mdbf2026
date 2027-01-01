@@ -52,6 +52,11 @@ export function dpsOf(id, step) {
   return s.damage * rate * (s.freezeHits + cold * FROZEN_DAMAGE) / (s.freezeHits + cold);
 }
 
+// 그 총으로 1분쯤 싸워서 낼 수 있는 피해 — 1단계 불꽃 소총의 몇 배인지. 탄약 100발과 쏘는 시간 60초 가운데 먼저 바닥나는 쪽을 따라요
+// 쿵쿵 대왕의 체력을 정할 때 써요 (boss.js bossHp)
+const fightDamage = (id, step) => { const s = gunStats(id, step); return Math.min(100 / s.ammo * s.damage * s.pellets, 60 * dpsOf(id, step)); };
+export const mightOf = (id, step) => fightDamage(id, step) / fightDamage(1, 1);
+
 // ---------- 무기고 규칙 ----------
 const COSTS = [0, 0, 25, 50, 90, 150], RIFLE_COSTS = [0, 0, 20, 45, 80, 140]; // 첫 총은 예전 값 그대로
 // next 단계로 올리는 값. 없는 단계면 Infinity — 코인이 아무리 많아도 살 수 없어요
