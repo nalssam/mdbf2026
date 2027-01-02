@@ -1,0 +1,18 @@
+// xs_begin
+// author : 'voxel-modeling skill'
+// arg : { var = 'm_spacing'	name = 'Spacing'	value = '6'	range = '2 64'	step = '1'	precision = '0' }
+// arg : { var = 'm_axis'	name = 'Axis'		value = '1'	range = '0 2'	step = '1'	precision = '0' }
+// arg : { var = 'm_offset'	name = 'Offset'		value = '0'	range = '0 63'	step = '1'	precision = '0' }
+// arg : { var = 'm_color'	name = 'Seam colour'	value = '2'	range = '1 255'	step = '1'	precision = '0' }
+// xs_end
+
+// Panel seams: voxels of the CURRENT colour on every Spacing-th plane across an axis (0 x, 1 y, 2 z) are repainted with
+// the seam colour, like panel lines. Run: xs vm_seams 6 1 0 2
+
+float map( vec3 v ) {
+	float c = voxel( v );
+	if ( c != i_color_index || c == 0.0 ) return c;
+	vec3 p = floor( v );
+	float a = m_axis < 0.5 ? p.x : m_axis < 1.5 ? p.y : p.z;
+	return mod( a - m_offset, m_spacing ) < 0.5 ? m_color : c;
+}

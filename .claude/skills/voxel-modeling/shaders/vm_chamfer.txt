@@ -1,0 +1,22 @@
+// xs_begin
+// author : 'voxel-modeling skill'
+// arg : { var = 'm_vertical'	name = 'Vertical edges only'	value = '0'	range = '0 1'	step = '1'	precision = '0' }
+// xs_end
+
+// Edge chamfer: removes voxels that sit on an outer edge (open on two perpendicular sides), which softens boxy shapes.
+// Only voxels of the CURRENT colour are touched, so you can chamfer one part of a model. Run it more than once for a
+// bigger bevel: xs -n 2 vm_chamfer 0
+
+float open( vec3 v, vec3 d ) {
+	return voxel( v + d ) == 0.0 ? 1.0 : 0.0;
+}
+
+float map( vec3 v ) {
+	float c = voxel( v );
+	if ( c != i_color_index || c == 0.0 ) return c;
+	float px = max( open( v, vec3( 1.0, 0.0, 0.0 ) ), open( v, vec3( -1.0, 0.0, 0.0 ) ) );
+	float py = max( open( v, vec3( 0.0, 1.0, 0.0 ) ), open( v, vec3( 0.0, -1.0, 0.0 ) ) );
+	float pz = max( open( v, vec3( 0.0, 0.0, 1.0 ) ), open( v, vec3( 0.0, 0.0, -1.0 ) ) );
+	float edge = m_vertical > 0.5 ? px * py : max( max( px * py, px * pz ), py * pz );
+	return edge > 0.5 ? 0.0 : c;
+}

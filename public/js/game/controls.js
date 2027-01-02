@@ -1,7 +1,7 @@
-// 입력 컨트롤: 가상 조이스틱(터치) + 카메라 드래그 + 키보드(WASD/스페이스) + 액션 버튼
+// 입력 컨트롤: 가상 조이스틱(터치) + 카메라 드래그 + 키보드(WASD·스페이스·Shift 대시·C 구르기·R 총 바꾸기·F 도구) + 버튼
 // 태블릿(멀티터치)과 데스크톱(마우스+키보드)을 모두 지원한다.
-export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn, callbacks }) {
-  const cb = Object.assign({ move() {}, jump() {}, jumpHold() {}, drag() {}, tap() {}, action() {}, slot() {} }, callbacks);
+export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn, rollBtn = null, dashBtn = null, callbacks }) {
+  const cb = Object.assign({ move() {}, jump() {}, jumpHold() {}, drag() {}, tap() {}, action() {}, actionHold() {}, roll() {}, dash() {}, nextGun() {}, slot() {}, interact() {}, menu() {}, inputKind() {}, keyMove() {} }, callbacks);
 
   // ---------- 가상 조이스틱 ----------
   let joyPointer = null;
@@ -75,22 +75,48 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
   canvas.addEventListener('pointercancel', endDrag);
   canvas.addEventListener('lostpointercapture', (e) => { if (e.pointerId === camPointer) { camPointer = null; camState = null; } });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  // 캔버스를 탭한 뒤 브라우저가 만드는 '유령 클릭'이 방금 열린 화면의 버튼을 누르지 않게 한다
+  canvas.addEventListener('touchend', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+
+  // 지금 쓰는 입력 방식(터치/키보드)을 알려 안내 문구를 맞춘다
+  let lastKind = '';
+  function noteKind(kind) { if (kind !== lastKind) { lastKind = kind; cb.inputKind(kind); } }
+  addEventListener('pointerdown', (e) => noteKind(e.pointerType === 'mouse' ? 'mouse' : 'touch'), true);
 
   // ---------- 버튼 ----------
   function bindButton(el, fn) {
-    el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); fn(); });
+    el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); if (!(e.button > 0)) fn(); }); // 마우스 오른쪽 버튼으로는 눌리지 않는다
+    el.addEventListener('click', (e) => { if (e.detail === 0) fn(); }); // 탭 키로 옮겨 와 Enter를 누른 경우
   }
+  // 누르고 있는 것들(손가락마다 따로, 키)을 센다. 하나라도 남아 있으면 계속 누른 것이다
+  // → 손바닥이나 다른 손가락이 스쳤다 떨어져도 날기와 이어 쏘기가 끊기지 않는다
+  function holder(tell) {
+    const held = new Set();
+    const change = (run) => { const was = held.size > 0; run(); if (was !== held.size > 0) tell(held.size > 0); };
+    return { set: (what, on) => change(() => { if (on) held.add(what); else held.delete(what); }), clear: () => change(() => held.clear()) };
+  }
+  const fly = holder((on) => cb.jumpHold(on));
+  // 길게 누르거나 오른쪽 버튼을 눌러도 브라우저 메뉴가 뜨지 않게
+  for (const el of [joystickEl, jumpBtn, actionBtn, rollBtn, dashBtn]) if (el) el.addEventListener('contextmenu', (e) => e.preventDefault());
   // 점프 버튼: 짧게 누르면 점프/이중 점프, 꾹 누르면 제트팩 (press/release 모두 전달)
   jumpBtn.addEventListener('pointerdown', (e) => {
     e.preventDefault(); e.stopPropagation();
+    if (e.button > 0) return;
     cb.jump();
-    cb.jumpHold(true);
+    fly.set('p' + e.pointerId, true);
   });
-  const jumpRelease = (e) => { e.preventDefault(); cb.jumpHold(false); };
+  const jumpRelease = (e) => { e.preventDefault(); fly.set('p' + e.pointerId, false); };
   jumpBtn.addEventListener('pointerup', jumpRelease);
   jumpBtn.addEventListener('pointercancel', jumpRelease);
   jumpBtn.addEventListener('pointerleave', jumpRelease);
+  jumpBtn.addEventListener('click', (e) => { if (e.detail === 0) cb.jump(); }); // Enter·화면 읽기 도구로 누른 경우
+  // 도구 버튼과 F 키: 누르는 순간 한 번(action), 누르고 있는 동안은 actionHold(true) → 총은 이어서 나간다
+  const fire = holder((on) => cb.actionHold(on));
   bindButton(actionBtn, () => cb.action());
+  actionBtn.addEventListener('pointerdown', (e) => { if (!(e.button > 0)) fire.set('p' + e.pointerId, true); });
+  for (const evt of ['pointerup', 'pointercancel', 'pointerleave']) actionBtn.addEventListener(evt, (e) => fire.set('p' + e.pointerId, false));
+  if (rollBtn) bindButton(rollBtn, () => cb.roll());
+  if (dashBtn) bindButton(dashBtn, () => cb.dash());
 
   // ---------- 키보드 ----------
   const keys = new Set();
@@ -106,19 +132,34 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
   }
   addEventListener('keydown', (e) => {
     if (!enabled) return;
-    if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const el = e.target;
+    if (el && /INPUT|TEXTAREA|SELECT/.test(el.tagName)) return;
+    // 탭 키로 고른 HUD 버튼 위에서는 Enter·스페이스가 그 버튼을 누른다. 다른 게임 키를 누르면 초점을 푼다.
+    const onButton = el && el.closest && el.closest('button, summary, a');
+    if (onButton && (e.code === 'Space' || e.code === 'Enter' || e.code === 'Tab')) return;
+    if (e.code === 'Tab') return;
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') { if (!e.repeat) cb.dash(); return; }
+    if (onButton) onButton.blur();
+    noteKind('key');
+    if (e.code === 'Escape' || e.code === 'KeyM') { e.preventDefault(); if (!e.repeat) cb.menu(); return; }
+    if (e.code === 'Enter' || e.code === 'KeyE') { e.preventDefault(); if (!e.repeat) cb.interact(); return; }
     if (e.code === 'Space') {
       e.preventDefault();
-      if (!e.repeat) { cb.jump(); cb.jumpHold(true); }
+      if (!e.repeat) { cb.jump(); fly.set('key', true); }
       return;
     }
-    if (/^Digit[1-6]$/.test(e.code)) { cb.slot(Number(e.code.slice(5)) - 1); return; }
-    if (e.code === 'KeyF' && !e.repeat) { cb.action(); return; }
+    if (/^Digit[1-6]$/.test(e.code)) { if (!e.repeat) cb.slot(Number(e.code.slice(5)) - 1); return; }
+    if (e.code === 'KeyF') { if (!e.repeat) { cb.action(); fire.set('key', true); } return; }
+    if (e.code === 'KeyC') { if (!e.repeat) cb.roll(); return; }
+    if (e.code === 'KeyR') { if (!e.repeat) cb.nextGun(); return; }
+    if (/^(Key[WASD]|Arrow(Up|Down|Left|Right))$/.test(e.code)) cb.keyMove();
     keys.add(e.code);
     updateKeyMove();
   });
   addEventListener('keyup', (e) => {
-    if (e.code === 'Space') cb.jumpHold(false); // 스페이스를 떼면 제트팩도 끈다
+    if (e.code === 'Space') fly.set('key', false); // 스페이스를 떼면 제트팩도 끈다
+    if (e.code === 'KeyF') fire.set('key', false);
     keys.delete(e.code);
     if (enabled) updateKeyMove();
   });
@@ -126,7 +167,8 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
     keys.clear();
     camPointer = null; camState = null;
     cb.move(0, 0);
-    cb.jumpHold(false);
+    fly.clear();
+    fire.clear();
   });
 
   return {
@@ -137,7 +179,8 @@ export function createControls({ canvas, joystickEl, knobEl, jumpBtn, actionBtn,
         joyEnd();
         camPointer = null; camState = null;
         cb.move(0, 0);
-        cb.jumpHold(false); // 오버레이가 열리면 제트팩 홀드도 해제
+        fly.clear(); // 창이 열리면 날기와 이어 쏘기도 멈춘다
+        fire.clear();
       }
     },
   };

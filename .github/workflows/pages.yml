@@ -43,6 +43,10 @@ jobs:
           SHA="${GITHUB_SHA::8}"
           find _site -maxdepth 2 -name '*.html' -exec sed -i -E \
             "s/(src|href)=\"((js|css|vendor)\/[^\"?]+\.(js|css))\"/\1=\"\2?v=$SHA\"/g" {} +
+          # 모듈끼리 부르는 주소(import)와 importmap에도 같은 표시를 붙인다.
+          # 안 붙이면 새 main.js가 캐시에 남은 옛 engine.js를 불러 게임이 멈출 수 있다.
+          sed -i -E "s#(from ')(\./[a-z-]+\.js)(')#\1\2?v=$SHA\3#g" _site/js/game/*.js
+          sed -i "s#three.module.min.js\"#three.module.min.js?v=$SHA\"#" _site/world.html
 
       - name: Add Korean War escape-room game at /korean-war-escape/
         run: |

@@ -1,16 +1,9 @@
-/* BlockQuest — 마인크래프트/로블록스 스타일 공통 테마 */
-@font-face {
-  font-family: 'DungGeunMo';
-  src: url('https://cdn.jsdelivr.net/gh/projectnoonnu/noonfonts_2001@1.1/DungGeunMo.woff') format('woff');
-  font-weight: normal;
-  font-display: swap;
-}
-
+/* BlockQuest — 블록 놀이터 느낌의 공통 테마 (첫 화면·클래식·교사·3D 월드가 함께 쓴다) */
 :root {
   --sky-top: #6ea0f2;
   --sky-bottom: #bfe0ff;
   --grass: #6fbf44;
-  --grass-dark: #4f9428;
+  --grass-dark: #3f7d1f;
   --dirt: #8a5a2b;
   --dirt-dark: #64411f;
   --stone: #8f8f8f;
@@ -23,9 +16,13 @@
   --danger: #e2504c;
   --ok: #4cc94c;
   --shadow: rgba(0, 0, 0, 0.28);
-  --font-pixel: 'DungGeunMo', 'Press Start 2P', 'Courier New', monospace;
-  --font-body: 'DungGeunMo', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+  /* 외부 글꼴 없이 기기에 있는 한글 글꼴만 쓴다. --font-pixel은 숫자·제목용(굵게) */
+  --font-body: 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Malgun Gothic', system-ui, sans-serif;
+  --font-pixel: var(--font-body);
+  --font-code: ui-monospace, 'SF Mono', 'Roboto Mono', 'Noto Sans Mono', Consolas, 'Courier New', monospace;
+  --fs: 1; /* 글자 크기 배율 — '큰 글씨' 설정에서 커진다 */
 }
+html.bq-big { --fs: 1.22; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
@@ -36,7 +33,7 @@ body {
   background: linear-gradient(var(--sky-top), var(--sky-bottom) 70%);
   min-height: 100vh;
   image-rendering: pixelated;
-  -webkit-font-smoothing: none;
+  -webkit-text-size-adjust: 100%;
 }
 
 /* ---------- 배경: 하늘 + 구름 + 잔디 스트립 ---------- */
@@ -95,7 +92,8 @@ body {
 
 .btn {
   font-family: var(--font-body);
-  font-size: 18px;
+  font-size: calc(18px * var(--fs));
+  font-weight: 700;
   cursor: pointer;
   border: 4px solid var(--ink);
   padding: 12px 20px;
@@ -104,32 +102,38 @@ body {
   box-shadow: inset -4px -4px 0 rgba(0, 0, 0, 0.25), inset 4px 4px 0 rgba(255, 255, 255, 0.45), 4px 4px 0 var(--shadow);
   transition: transform 0.05s;
   user-select: none;
+  touch-action: manipulation;
 }
 .btn:hover { filter: brightness(1.07); }
 .btn:active { transform: translate(3px, 3px); box-shadow: inset -4px -4px 0 rgba(0,0,0,.25), inset 4px 4px 0 rgba(255,255,255,.45); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.btn.grass { background: var(--grass); color: #fff; text-shadow: 1px 1px 0 var(--grass-dark); }
+.btn.grass { background: #3f7d1f; color: #fff; }
 .btn.gold { background: var(--gold); }
-.btn.stone { background: var(--stone); color: #fff; text-shadow: 1px 1px 0 #555; }
-.btn.danger { background: var(--danger); color: #fff; text-shadow: 1px 1px 0 #8c2b28; }
-.btn.big { font-size: 24px; padding: 16px 28px; width: 100%; }
-.btn.small { font-size: 14px; padding: 6px 12px; border-width: 3px; }
+.btn.stone { background: #5f5f5f; color: #fff; }
+.btn.danger { background: #b93434; color: #fff; }
+.btn.big { font-size: calc(22px * var(--fs)); padding: 16px 28px; width: 100%; }
+.btn.small { font-size: calc(14px * var(--fs)); padding: 6px 12px; border-width: 3px; min-height: 44px; min-width: 44px; white-space: nowrap; }
+/* 키보드로 옮겨 다닐 때 지금 위치가 또렷하게 보인다 */
+.btn:focus-visible, .choice:focus-visible, .avatar-pick button:focus-visible, summary:focus-visible {
+  outline: 4px solid #1f5fd0; outline-offset: 3px;
+}
 
 .input {
   font-family: var(--font-body);
-  font-size: 20px;
+  font-size: calc(20px * var(--fs));
   border: 4px solid var(--ink);
   background: #fff;
   padding: 12px 14px;
   width: 100%;
   box-shadow: inset 3px 3px 0 rgba(0, 0, 0, 0.12);
 }
-.input:focus { outline: 3px solid var(--gold); }
+.input:focus { outline: 4px solid #1f5fd0; outline-offset: 1px; }
 textarea.input { resize: vertical; min-height: 120px; font-size: 15px; }
 select.input { font-size: 16px; }
 
 .code-input {
-  font-family: var(--font-pixel);
+  font-family: var(--font-code);
+  font-weight: 700;
   font-size: 30px;
   letter-spacing: 8px;
   text-transform: uppercase;
@@ -138,22 +142,22 @@ select.input { font-size: 16px; }
 
 .pixel-title {
   font-family: var(--font-pixel);
+  font-weight: 900;
   text-shadow: 3px 3px 0 var(--shadow);
   letter-spacing: 1px;
 }
 
 .tag {
   display: inline-block;
-  font-size: 12px;
+  font-size: calc(13px * var(--fs));
   border: 2px solid var(--ink);
   padding: 2px 8px;
   background: #fff;
   box-shadow: 2px 2px 0 var(--shadow);
 }
-.tag.live { background: var(--ok); color: #fff; animation: blink 1.2s step-end infinite; }
+.tag.live { background: #2c7a2c; color: #fff; }
 .tag.draft { background: #d7d7d7; }
-.tag.closed { background: #9a9a9a; color: #fff; }
-@keyframes blink { 50% { opacity: 0.55; } }
+.tag.closed { background: #6a6a6a; color: #fff; }
 
 /* ---------- 아바타 ---------- */
 .avatar-canvas { image-rendering: pixelated; border: 3px solid var(--ink); background: #cfe8ff; }
@@ -188,7 +192,7 @@ select.input { font-size: 16px; }
 .xpbar .lbl {
   position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;
-  font-size: 13px; color: #fff; text-shadow: 1px 1px 0 #000;
+  font-size: 13px; font-weight: 700; color: #fff; text-shadow: 0 0 3px #000, 1px 1px 0 #000;
 }
 
 .timerbar {
@@ -222,9 +226,9 @@ select.input { font-size: 16px; }
 }
 .lb-row .nm { flex: 1; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lb-row .pts { font-family: var(--font-pixel); font-size: 15px; }
-.lb-row.r1 .rank { color: #b8860b; }
-.lb-row.r2 .rank { color: #7a7a7a; }
-.lb-row.r3 .rank { color: #a05a2c; }
+.lb-row.r1 .rank { color: #7a5900; }
+.lb-row.r2 .rank { color: #5c5c5c; }
+.lb-row.r3 .rank { color: #8a4a1f; }
 .dot { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--ink); background: #bbb; }
 .dot.on { background: var(--ok); }
 
@@ -237,7 +241,9 @@ select.input { font-size: 16px; }
 .choice-grid.ox { grid-template-columns: 1fr 1fr; }
 .choice {
   font-family: var(--font-body);
-  font-size: 19px;
+  font-size: calc(19px * var(--fs));
+  font-weight: 700;
+  line-height: 1.35;
   text-align: left;
   cursor: pointer;
   border: 4px solid var(--ink);
@@ -248,18 +254,35 @@ select.input { font-size: 16px; }
   transition: transform 0.05s;
   min-height: 76px;
   word-break: keep-all;
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
 }
 .choice:hover { filter: brightness(1.1); }
 .choice:active { transform: translate(3px, 3px); }
-.choice .key { font-family: var(--font-pixel); margin-right: 10px; font-size: 15px; }
-.choice.c0 { background: #d64545; }
-.choice.c1 { background: #3a76d6; }
-.choice.c2 { background: #d9a520; }
-.choice.c3 { background: #3fa53f; }
-.choice.reveal-correct { outline: 5px solid var(--xp); animation: pop 0.35s; }
-.choice.reveal-wrong { opacity: 0.45; }
-.choice.picked-wrong { outline: 5px solid var(--danger); animation: shake 0.4s; }
+.choice .key {
+  display: inline-block; min-width: 1.7em; margin-right: 10px; padding: 1px 4px;
+  font-size: 0.85em; text-align: center; background: rgba(0, 0, 0, 0.32); border: 2px solid rgba(255, 255, 255, 0.55);
+}
+/* 두 줄이 되어도 글이 글자표 밑으로 들어가지 않게 */
+.choice .key + .txt { display: inline-block; max-width: calc(100% - 2.3em); vertical-align: middle; }
+.choice.c0 { background: #b93434; }
+.choice.c1 { background: #2f66c4; }
+.choice.c2 { background: #8f6500; }
+.choice.c3 { background: #2c7a2c; }
+/* 정답·오답은 색만이 아니라 .mark 글자('✅ 정답' '❌ 내가 고른 답')로도 알린다 */
+.choice.reveal-correct { outline: 5px solid #2c7a2c; outline-offset: 2px; animation: pop 0.35s; }
+.choice.reveal-wrong { opacity: 0.55; }
+.choice.picked-wrong { outline: 5px dashed #b93434; outline-offset: 2px; animation: shake 0.4s; }
+/* 첫 오답 뒤에 지운 보기 */
+.choice.gone { background: #6a6a6a; box-shadow: none; }
+.choice.gone .txt { text-decoration: line-through; text-decoration-thickness: 1px; }
+.choice.gone.reveal-wrong { opacity: 1; } /* 정답과 견주어 볼 수 있게 또렷이 둔다 */
+.choice .mark {
+  display: block; width: fit-content; margin-bottom: 6px; padding: 2px 8px;
+  background: #fff; color: var(--ink); text-shadow: none; font-size: 0.8em; border: 2px solid var(--ink);
+}
 .choice:disabled { cursor: default; }
+.choice:disabled:hover { filter: none; }
 @keyframes pop { 50% { transform: scale(1.05); } }
 @keyframes shake {
   20% { transform: translateX(-6px); } 40% { transform: translateX(6px); }
@@ -268,20 +291,23 @@ select.input { font-size: 16px; }
 
 .hearts { display: flex; gap: 4px; flex-wrap: wrap; }
 .hearts .h {
-  width: 18px; height: 18px;
+  min-width: 24px; height: 24px; padding: 0 3px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 700; line-height: 1;
   border: 2px solid var(--ink);
-  background: #d7d7d7;
+  background: #d7d7d7; color: var(--ink);
 }
-.hearts .h.ok { background: var(--ok); }
-.hearts .h.bad { background: var(--danger); }
-.hearts .h.now { background: var(--gold); animation: blink 1s step-end infinite; }
+.hearts .h.ok { background: #2c7a2c; color: #fff; }
+.hearts .h.bad { background: #b93434; color: #fff; }
+.hearts .h.now { background: var(--gold); outline: 3px solid var(--ink); }
 
 .float-pts {
   position: fixed;
   font-family: var(--font-pixel);
-  font-size: 30px;
+  font-size: calc(28px * var(--fs));
+  font-weight: 900;
   color: var(--xp);
-  text-shadow: 2px 2px 0 #000;
+  text-shadow: 0 0 4px #000, 2px 2px 0 #000;
   pointer-events: none;
   animation: floatUp 1.2s forwards;
   z-index: 60;
@@ -314,9 +340,10 @@ select.input { font-size: 16px; }
   background: rgba(0, 0, 0, 0.55);
   display: flex; align-items: center; justify-content: center;
   z-index: 50;
-  padding: 16px;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
-.overlay .block-panel { max-width: 560px; width: 100%; max-height: 90vh; overflow: auto; }
+.overlay .block-panel { max-width: 560px; width: 100%; max-height: 90vh; max-height: 92dvh; overflow: auto; overscroll-behavior: contain; }
+.overlay .block-panel:focus { outline: none; }
 
 .hidden { display: none !important; }
 
@@ -326,7 +353,7 @@ select.input { font-size: 16px; }
 .grow { flex: 1; }
 .mt8 { margin-top: 8px; } .mt16 { margin-top: 16px; } .mt24 { margin-top: 24px; }
 .center { text-align: center; }
-.muted { opacity: 0.72; font-size: 14px; }
+.muted { word-break: keep-all; opacity: 0.8; font-size: calc(14px * var(--fs)); }
 h1, h2, h3 { margin: 0 0 12px; word-break: keep-all; }
 
 #fx-canvas {
@@ -337,6 +364,27 @@ h1, h2, h3 { margin: 0 0 12px; word-break: keep-all; }
 
 @media (max-width: 720px) {
   .choice-grid { grid-template-columns: 1fr; }
-  .choice { min-height: 60px; font-size: 17px; }
+  .choice { min-height: 60px; font-size: calc(17px * var(--fs)); }
   .block-panel { padding: 14px; }
 }
+/* 좁은 화면의 O/X: 표시가 두 줄로 갈라져 두 버튼 높이가 어긋나지 않게 */
+@media (max-width: 480px) {
+  .choice-grid.ox .choice { padding-left: 8px; padding-right: 8px; }
+  .choice-grid.ox .mark { font-size: 13px; padding: 2px 5px; white-space: nowrap; }
+}
+/* 가로로 든 휴대폰: 세로 공간이 귀하므로 버튼과 여백을 줄인다 */
+@media (max-height: 480px) {
+  .overlay { padding: max(6px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left)); }
+  .overlay .block-panel { max-height: 97vh; max-height: 97dvh; max-width: 820px; padding: 10px 12px; }
+  .overlay .choice-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .choice { min-height: 48px; padding: 8px 10px; font-size: calc(16px * var(--fs)); }
+  .btn.big { padding: 8px 12px; font-size: calc(18px * var(--fs)); }
+}
+
+/* ---------- 화면 흔들림 줄이기 (theme.js가 html.bq-calm을 붙인다) ---------- */
+html.bq-calm .cloud,
+html.bq-calm .choice,
+html.bq-calm .tag,
+html.bq-calm .hearts .h,
+html.bq-calm .float-pts { animation: none !important; }
+html.bq-calm .btn, html.bq-calm .choice, html.bq-calm .fill { transition: none !important; }

@@ -1,0 +1,74 @@
+nalssam's 분필팩 (Bunpil Pack)
+Copyright 2026 날쌤(nalssam) · 몽당분필 (사단법인 디지털미디어교육콘텐츠 교사연구협회)
+
+원안
+- gongmun 스킬과 서브에이전트 5종: 날쌤(nalssam) 「Claude Code 교사용 공문 처리 Harness 구축 문서」(2026)
+- parent-survey 스킬: 날쌤 「학기말 학부모 설문 결과 분석」 스킬
+- pumui 스킬: 날쌤 「학교 물품 품의 — G마켓 견적·장바구니 워크플로」 스킬
+- skill-maker 설계 원칙(프롬프트 5요소): 날쌤 「교사 업무 효율화를 위한 클로드 하네스팀 구축」(2026)
+
+- harness-gallery 스킬의 학교용 예시 목록: revfactory/harness-100 (Apache-2.0) 한국어판에서 고름
+- 추천 묶음 선정: 날쌤(nalssam)
+
+분필팩에 포함한 코드
+- studio/ — 예전 날쌤팩 v1.0.1(nalssam/nalssam-pack, 날쌤(nalssam), MIT)의 설치 엔진·고정 목록·스킬·회귀 시험을 가져와 이 저장소의 MIT 라이선스로 함께 배포한다. 엔진이 설치하는 도구 자체는 포함하지 않는다.
+- docs/studio/ — 같은 날쌤팩의 서비스 연결 안내. 안의 서비스 아이콘은 각 서비스의 표장이며 서비스를 알아보기 위한 용도로만 넣었다(출처는 docs/studio/icons/SOURCES.json).
+
+참고한 글 (문장을 옮기지 않고 종류와 순서만 참고해 새로 씀)
+- edu-game 스킬의 게임 규칙·캐릭터 움직임 표: AI 대장간 자료실(인스타그램 @ai.forge.kr) "AI한테 시키는 게임 규칙 이름 12개"(2026-12-25), "적 움직임 이름 12개 + 붙여 넣는 문장"(2026-12-23)
+
+함께 쓰는 외부 프로젝트 (분필팩에 포함하지 않음 — 설치 스크립트가 각 원 저장소에서 직접 설치)
+- airmang/hwpx-plugins — Apache-2.0
+- chrisryugj/kordoc — MIT
+- ZZombie04/hwpx_new — MIT
+- ZZombie04/pptx_maker — MIT
+- microsoft/markitdown — MIT
+- citrolabs/ego-lite (ego-browser 스킬) — MIT, 앱은 별도 배포
+- microsoft/playwright (@playwright/mcp) — Apache-2.0
+- firecrawl/firecrawl-mcp-server (호스팅 MCP 주소로 연결) — MIT
+- Jakeschincariol/instagram-agent-skill — MIT
+- Jakeschincariol/youtube-agent-skill — MIT
+- Leonxlnx/cinetic — MIT
+- ManimCommunity/manim — MIT (수업 영상 스킬이 필요할 때 설치)
+- rany2/edge-tts — LGPL-3.0 (수업 영상 스킬이 필요할 때 설치)
+- prompt-motion.com — 링크로만 안내(영상·프롬프트는 각 원작자 것)
+- glifxyz/glif-mcp-server — MIT
+- revfactory/harness, revfactory/harness-100 — Apache-2.0
+- nextlevelbuilder/ui-ux-pro-max-skill — MIT
+- Leonxlnx/taste-skill — MIT
+- pbakaus/impeccable — Apache-2.0
+- bradautomates/claude-video — MIT
+- aldegad/sprite-gen — Apache-2.0
+- obra/superpowers-marketplace — MIT
+- multica-ai/andrej-karpathy-skills — 라이선스 파일 없음(원 저장소에서 설치만 함)
+- JuliusBrussee/caveman — Apache-2.0
+- openai/codex-plugin-cc — Apache-2.0
+- Panniantong/Agent-Reach — MIT
+- Google-Antigravity/antigravity-sdk-python — Apache-2.0 (스킬 1개만 설치. SDK 자체는 사용자가 pip로 따로 설치)
+- affaan-m/ECC — MIT
+- wshobson/agents — MIT
+- google/skills — Apache-2.0
+- thedotmack/claude-mem — Apache-2.0
+- nalssam/voxcel_Edugame_studio — 날쌤 저장소. 묶음마다 원작자와 라이선스(MIT·Apache-2.0·CC0)가 다르며 저장소의 docs/materials.md에 정리(gamify 기본·선택)
+- htdt/godogen — MIT (gamify에서 고를 때만)
+- Coding-Solo/godot-mcp — MIT (gamify에서 고를 때만)
+- gamedev-skills/awesome-gamedev-agent-skills — Apache-2.0 (gamify에서 고를 때만)
+- vercel-labs skills CLI (npx skills) — 설치 도구로 사용
+- studio 묶음이 설치하는 도구(ZZombie04/motion, revfactory/showreel, Leonxlnx/cinetic, Barty-Bart/motion-graphics, nalssam/rea, nalssam/aftereffects-mcp, Claude 네이티브 플러그인 등) — 각자의 라이선스를 따름. 전체 목록과 고정 커밋은 studio/pack.lock.json
+
+설치 스크립트가 없을 때만 내려받아 실행하는 공식 설치 프로그램·배포본 (분필팩에 포함하지 않음)
+- Claude Code 설치 프로그램 (https://claude.ai/install.sh, install.ps1) — Anthropic
+- Codex CLI 설치 프로그램 (https://chatgpt.com/codex/install.sh, install.ps1) — OpenAI
+- Node.js 공식 배포본 (https://nodejs.org/dist) — MIT 등, SHA-256 확인 후 설치
+- uv 설치 프로그램 (https://astral.sh/uv) — Apache-2.0/MIT
+- Git for Windows (winget Git.Git) — GPL-2.0
+
+웹사이트
+- 글꼴: Black Han Sans, Gaegu, IBM Plex Sans KR, IBM Plex Mono (Google Fonts, SIL Open Font License 1.1)
+- QR 코드: segno(BSD-3-Clause)로 빌드할 때 생성
+링크만 안내: hesreallyhim/awesome-claude-code (CC BY-NC-ND 4.0), zhuyansen/awesome-claude-video-skills (목록은 CC0 1.0)
+각 프로젝트의 라이선스·약관은 원 저장소를 따른다. 라이선스 정보는 2026-10-14 기준이다(youtube-agent-skill, antigravity-sdk-python, awesome-claude-video-skills는 2026-11-24 기준).
+
+상표
+"몽당분필", "디미교연"과 로고는 몽당분필의 표장이며 위 라이선스로 허락되지 않습니다.
+"Claude"는 Anthropic, "ChatGPT"·"Codex"는 OpenAI의 상표입니다. 분필팩은 두 회사와 제휴하지 않은 독립 프로젝트입니다.
